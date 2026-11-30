@@ -149,6 +149,13 @@ glyphs. PDF rendering (pdfium) and OpenCV come from the Python wheels.
 dependency:
 
 ```bash
+apk upgrade --no-cache       # bring the base image's packages up to date first
+# glib: Alpine 3.24 ships glib 2.88.4, which has CVE-2026-58016 (critical;
+# fixed upstream in 2.90, never backported to 2.88). LibreOffice and py3-opencv
+# both depend on glib, so take the fixed build from Alpine v3.25 main, pinned by
+# version. Only glib comes from v3.25 (the tagged repo is used for nothing else).
+echo '@v325 https://dl-cdn.alpinelinux.org/alpine/v3.25/main' >> /etc/apk/repositories
+apk add 'glib@v325=2.90.2-r0'
 apk add python3 py3-pip py3-opencv libstdc++ libgcc \
         libreoffice-writer libreoffice-calc libreoffice-impress ttf-liberation
 python3 -m venv --system-site-packages /venv
@@ -159,6 +166,22 @@ python3 -m venv --system-site-packages /venv
 /venv/bin/pip install --no-deps .
 VLM_URL=http://<model server>:8000 VLM_MODEL=<served name> /venv/bin/shrew serve
 ```
+
+Check the glib fix in the finished image:
+
+```bash
+apk info -e -v glib    # must print glib-2.90.2-r0
+apk info -r glib       # the installed packages that need glib (LibreOffice, OpenCV, ...)
+grype <image> --only-fixed --fail-on critical   # no glib finding
+```
+
+On Alpine 3.25 or later, glib 2.90 is already in main: leave out the two glib
+lines. On 3.24, drop the pin once 3.24's own glib carries the fix.
+
+Checked on Alpine 3.24 for v0.5.4 (Python 3.14, system OpenCV 4.12, glib
+2.90.2 as above): the test suite passes, and a one-page PDF and a .docx
+(through LibreOffice) convert. The byte-identity check below was not repeated
+on OpenCV 4.12.
 
 Checked on Alpine 3.21 (Python 3.12, system OpenCV 4.10.0 in place of the
 pinned 5.0 wheel): the test suite passes, office conversion works, and the

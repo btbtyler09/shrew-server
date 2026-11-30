@@ -359,7 +359,7 @@ async def _body_parse_full_handler(request: Request, exc: HTTPException):
 app = FastAPI(
     title="Shrew",
     description="Document to markdown + structured JSON",
-    version="0.5.3",
+    version="0.5.4",
     lifespan=lifespan,
 )
 from starlette.exceptions import HTTPException as _StarletteHTTPException  # noqa: E402

@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.5.4 — 2026-11-30
+
+Security update for Alpine builds: glib CVE-2026-58016 (critical). No code, API or
+output changes.
+
+- **Alpine / musl recipe (README):** Alpine 3.24 ships glib 2.88.4, which has
+  CVE-2026-58016 (an out-of-bounds read in GDBus introspection XML parsing). The fix is in
+  glib 2.90 and was never backported to 2.88. LibreOffice and `py3-opencv` both depend on
+  glib, so the recipe now installs glib 2.90.2-r0 from Alpine v3.25 main, pinned by
+  version, before anything else. It also runs `apk upgrade` first, so an older base
+  image's packages (for example zlib) are brought up to date.
+- The README adds a check: which installed packages need glib, the installed glib
+  version, and a grype command that must show no glib finding.
+- Checked on Alpine 3.24 (Python 3.14, Alpine OpenCV 4.12): the test suite passes, a
+  one-page PDF and a .docx (through LibreOffice) convert, and grype reports no glib
+  finding.
+- **Known, not fixed here:** on Alpine 3.24, `py3-opencv` also pulls in ffmpeg 8.1.3,
+  which grype reports with two critical CVEs (fixed upstream in FFmpeg 9.1). Alpine's
+  9.1 build (v3.25) changes the library major versions that 3.24's OpenCV links
+  against, so it cannot be pinned in the way glib is. shrew-server does not use
+  OpenCV's video I/O; an OpenCV build without `videoio` avoids ffmpeg entirely.
+- **Docker image (Debian):** not affected. Debian fixed this CVE in trixie's glib
+  2.84.4-3~deb13u4; the image upgrades its packages at build time and already carries
+  deb13u5.
+
 ## v0.5.3 — 2026-11-21
 
 Uploaded documents stay in memory only (README "Data handling").
