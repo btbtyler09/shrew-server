@@ -11,7 +11,8 @@ from app.structured_page import enforcement_params
 def test_first_pass_is_greedy_plus_mild_presence_penalty():
     p = get_generation_params("shrew-ocr-preview", "structured_page")
     assert p["temperature"] == 0
-    assert p["extra_params"] == {"presence_penalty": 0.3}   # and NOTHING else
+    assert p["extra_params"] == {"presence_penalty": 0.3,
+                                 "vllm_xargs": {"filler_max_run": 3}}   # pp + filler ban, NOTHING else
 
 
 def test_retry_composes_enforcement_with_the_retry_penalty():
@@ -65,7 +66,9 @@ def test_env_zero_disables_penalties(monkeypatch):
     importlib.reload(g)
     importlib.reload(sp)
     try:
-        assert g.get_generation_params("m", "structured_page")["extra_params"] is None
+        # pp off leaves only the filler ban (SHREW_FILLER_MAX_RUN default 3)
+        assert g.get_generation_params("m", "structured_page")["extra_params"] == {
+            "vllm_xargs": {"filler_max_run": 3}}
         assert "presence_penalty" not in sp.enforcement_params()
     finally:
         monkeypatch.delenv("SHREW_TRY1_PP")

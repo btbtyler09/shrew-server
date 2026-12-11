@@ -105,7 +105,7 @@ def test_first_pass_sampling_is_the_v040_recipe():
     call = c.calls[0]
     assert call["temperature"] == 0.4
     assert call["max_tokens"] == MAX_TOKENS == 20000
-    assert set(call["extra_params"]) == {"presence_penalty", "seed"}
+    assert set(call["extra_params"]) == {"presence_penalty", "seed", "vllm_xargs"}
     assert call["extra_params"]["presence_penalty"] == 0.3
     assert isinstance(call["extra_params"]["seed"], int)
 
@@ -117,7 +117,7 @@ def test_first_pass_under_the_v0315_ladder_is_greedy_and_bare(v0315_env):
     extract_page("/tmp/fake.png", c)
     call = c.calls[0]
     assert call["temperature"] == 0
-    assert call["extra_params"] == {"presence_penalty": 0.3}
+    assert call["extra_params"] == {"presence_penalty": 0.3, "vllm_xargs": {"filler_max_run": 3}}
 
 
 def test_no_sampling_knobs_leak_in_for_qwen_named_models():
@@ -126,7 +126,7 @@ def test_no_sampling_knobs_leak_in_for_qwen_named_models():
     c = FakeClient([(GOOD, "stop")])
     c.model = "qwen3.5-35b"
     extract_page("/tmp/fake.png", c)
-    assert set(c.calls[0]["extra_params"]) == {"presence_penalty", "seed"}
+    assert set(c.calls[0]["extra_params"]) == {"presence_penalty", "seed", "vllm_xargs"}
     assert c.calls[0]["extra_params"]["presence_penalty"] == 0.3
 
 

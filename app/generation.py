@@ -33,6 +33,25 @@ def _qwen3x_flags() -> dict:
     }
 
 
+def _structured_page_extra() -> dict:
+    """Env-driven extras for the structured_page stage.
+
+    presence_penalty: SHREW_TRY1_PP (default 0.3; 0 omits it).
+    vllm_xargs.filler_max_run: SHREW_FILLER_MAX_RUN (default 3; 0 omits
+    vllm_xargs entirely). The vLLM-side filler-ban plugin reads it from the
+    request body and bans a (filler_max_run + 1)-th consecutive dot in a
+    dot-leader run.
+    """
+    extra: dict = {}
+    pp = float(os.environ.get("SHREW_TRY1_PP", "0.3"))
+    if pp:
+        extra["presence_penalty"] = pp
+    filler_max_run = int(os.environ.get("SHREW_FILLER_MAX_RUN", "3"))
+    if filler_max_run:
+        extra["vllm_xargs"] = {"filler_max_run": filler_max_run}
+    return extra
+
+
 _STAGE_PARAMS = {
     "transcribe": {
         "temperature": 0.7,
@@ -50,7 +69,8 @@ _STAGE_PARAMS = {
         "extra": {"top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
     },
     # shrew-ocr-preview §3, revised 2026-08-16: first pass is temperature 0
-    # plus presence_penalty 0.3 and NOTHING else — no top_p/top_k/min_p, no
+    # plus presence_penalty 0.3 (and the vllm_xargs filler ban, see
+    # _structured_page_extra) and NOTHING else — no top_p/top_k/min_p, no
     # frequency/repetition penalties, no structured-output enforcement, no
     # template kwargs. The penalty was adopted from a 900-run decode matrix on
     # the production stack: one-shot 0.887 vs 0.880
@@ -65,8 +85,7 @@ _STAGE_PARAMS = {
     # the operator points VLM_MODEL at a Qwen-named endpoint.
     "structured_page": {
         "temperature": 0,
-        "extra": ({"presence_penalty": float(os.environ.get("SHREW_TRY1_PP", "0.3"))}
-                  if float(os.environ.get("SHREW_TRY1_PP", "0.3")) else {}),
+        "extra": _structured_page_extra(),
         "no_model_flags": True,
     },
 }
@@ -84,7 +103,10 @@ def get_generation_params(model_name: str, stage: str) -> dict:
         Dict with "temperature" and "extra_params" keys.
     """
     cfg = _STAGE_PARAMS[stage]
-    extra = dict(cfg["extra"])
+    # structured_page extras are env-driven; rebuild them per call so an env
+    # change applies without reloading the module (the _STAGE_PARAMS entry
+    # above is the import-time snapshot of the same helper).
+    extra = _structured_page_extra() if stage == "structured_page" else dict(cfg["extra"])
 
     if is_qwen3x(model_name) and not cfg.get("no_model_flags"):
         extra.update(_qwen3x_flags())

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Sends vllm_xargs {filler_max_run: 3} on every structured page so a vLLM server with the shrew filler-ban plugin blocks a 4th dot in a leader run (SHREW_FILLER_MAX_RUN, 0 = off).
+
 ## v0.5.4 — 2026-11-30
 
 Security update for Alpine builds: glib CVE-2026-58016 (critical). No code, API or

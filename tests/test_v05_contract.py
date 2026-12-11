@@ -223,8 +223,10 @@ def test_v05_and_v04_send_identical_sampling_params(tmp_path, monkeypatch):
             assert c.calls[0]["max_tokens"] == 30000 - 1920 - 18
     assert views["v0.5"] == views["v0.4"]
     first, retry = views["v0.5"]
-    assert first == {"temperature": 0.4, "extra": {"presence_penalty": 0.3}, "seeded": True}
-    assert retry == {"temperature": 0.4, "extra": {"presence_penalty": 0.3}, "seeded": True}
+    assert first == {"temperature": 0.4, "extra": {"presence_penalty": 0.3,
+                                                   "vllm_xargs": {"filler_max_run": 3}}, "seeded": True}
+    assert retry == {"temperature": 0.4, "extra": {"presence_penalty": 0.3,
+                                                   "vllm_xargs": {"filler_max_run": 3}}, "seeded": True}
 
 
 def test_greedy_is_opt_in_only(tmp_path, monkeypatch):
@@ -234,7 +236,8 @@ def test_greedy_is_opt_in_only(tmp_path, monkeypatch):
     c = _Rec([(json.dumps(v05_label()), "stop")])
     dec = DecodePolicy.from_env(ct.V05).with_overrides(temperature="0")
     assert sp.extract_page(str(img), c, decode=dec)["ok"]
-    assert c.calls[0]["temperature"] == 0 and c.calls[0]["extra_params"] == {"presence_penalty": 0.3}
+    assert c.calls[0]["temperature"] == 0 and c.calls[0]["extra_params"] == {
+        "presence_penalty": 0.3, "vllm_xargs": {"filler_max_run": 3}}
 
 
 def test_v05_opt_in_enforced_retry_uses_quad_schema(monkeypatch):
