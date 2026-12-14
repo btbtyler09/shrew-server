@@ -35,6 +35,7 @@ from .structured import (
     patch_chunk_headings,
     semantic_chunk,
 )
+from . import rotation
 from .vlm_client import VLMClient, make_image_content, make_text_content
 
 
@@ -466,6 +467,7 @@ def _process_one_page(
     figure_converter,
     output_dir: str,
     metrics: PageMetrics | None = None,
+    orientation_log: dict | None = None,
 ) -> tuple[int, str, list[dict]]:
     """Process a single page: parallel VLM transcription + figure detection.
 
@@ -481,9 +483,17 @@ def _process_one_page(
     error_type = None
     timeout = int(metrics.timeout) if metrics else None
 
+    # Auto-rotation: the VLM gets the page turned upright when the detector is
+    # confident. Figure detection and cropping stay on the original display
+    # page, so no box needs mapping in this path.
+    vlm_path, orient = rotation.orient_file(
+        hires_path, os.path.join(output_dir, "pages"), page_no)
+    if orientation_log is not None:
+        orientation_log[page_no] = orient
+
     with ThreadPoolExecutor(max_workers=2) as mini_pool:
         vlm_future = mini_pool.submit(
-            _vlm_transcribe_one_page, page_no, hires_path,
+            _vlm_transcribe_one_page, page_no, vlm_path,
             total_pages, config, timeout=timeout,
         )
 
@@ -517,7 +527,7 @@ def _process_one_page(
             )
             try:
                 markdown, elapsed = _vlm_transcribe_one_page(
-                    page_no, hires_path, total_pages, config,
+                    page_no, vlm_path, total_pages, config,
                     timeout=retry_timeout,
                 )
                 error_type = None
@@ -548,7 +558,7 @@ def _process_one_page(
         )
         try:
             retry_text, retry_elapsed = _vlm_transcribe_one_page(
-                page_no, hires_path, total_pages, config,
+                page_no, vlm_path, total_pages, config,
                 timeout=timeout, max_tokens=24576,
             )
         except VLMTranscriptionError as e:
@@ -848,6 +858,7 @@ def run_pipeline(
             _local_pool = ThreadPoolExecutor(max_workers=config.vlm_concurrency)
             vlm_pool = _local_pool
         process_start = time.time()
+        orientation_log: dict[int, dict] = {}
 
         page_results: dict[int, tuple[str, list[dict], bool]] = {}
         n_pages = len(page_numbers)
@@ -1040,6 +1051,7 @@ def run_pipeline(
             fut = vlm_pool.submit(
                 _process_one_page, pno, display_path, hires_path, dims,
                 total_pages, config, figure_converter, output_dir, metrics,
+                orientation_log,
             )
             futures[fut] = pno
 
@@ -1382,6 +1394,7 @@ def run_pipeline(
                 "high_dpi": config.high_dpi,
                 "vlm_concurrency": config.vlm_concurrency,
             },
+            "orientation": {str(k): v for k, v in sorted(orientation_log.items())},
         }
 
         log_path = os.path.join(output_dir, "processing_log.json")

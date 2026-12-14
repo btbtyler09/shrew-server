@@ -36,6 +36,7 @@ from PIL import Image
 logger = logging.getLogger("shrew.structured_pipeline")
 
 from . import rasterizer
+from . import rotation
 from . import telemetry
 from .assembly import assemble_document, build_table_composite
 from .doc_summary import apply_document_summary
@@ -203,13 +204,19 @@ def _process_one_page(page_no: int, hires_path, config, output_dir: str, client,
     pages_dir = os.path.join(output_dir, "pages")
     os.makedirs(pages_dir, exist_ok=True)
 
-    with Image.open(hires_path) as img:
+    # Auto-rotation: the page the model sees is turned upright when the detector
+    # is confident. work_path is the hires page in that frame; hires_path stays
+    # the original. Boxes are mapped back below.
+    work_path, orient = rotation.orient_file(hires_path, pages_dir, page_no)
+    applied_cw = orient["applied_cw"]
+
+    with Image.open(work_path) as img:
         if IMAGE_TRANSFORM == "bucket":
             # §2.1: route on this page's own measured text size. Works on the
             # NATIVE render, which is why no DPI normalization is needed here —
             # a 400-DPI upload and a 200-DPI rasterization of the same page have
             # different pixel counts but land at the same effective glyph size.
-            enh, bucket = prepare_image_bucketed(img, cached_glyph_height(img, hires_path))
+            enh, bucket = prepare_image_bucketed(img, cached_glyph_height(img, work_path))
         else:
             src_dpi = _model_input_src_dpi(img.size, config, input_class)
             enh, bucket = prepare_image(img, config.low_dpi, src_dpi), "dpi"
@@ -239,10 +246,10 @@ def _process_one_page(page_no: int, hires_path, config, output_dir: str, client,
     # upgrade a page; on any fallback failure the primary record stands.
     if not result["ok"] and fallback_client is not None:
         from . import fallback as fb
-        with Image.open(hires_path) as _hires_img:
-            glyph_px = cached_glyph_height(_hires_img, hires_path)
+        with Image.open(work_path) as _hires_img:
+            glyph_px = cached_glyph_height(_hires_img, work_path)
         data = fb.extract_page_fallback(
-            hires_path, glyph_px,
+            work_path, glyph_px,
             fallback_client,
             output_path=os.path.join(pages_dir, f"page_{page_no:04d}_fallback.png"),
             page_no=page_no,
@@ -260,6 +267,13 @@ def _process_one_page(page_no: int, hires_path, config, output_dir: str, client,
             result["fallback"] = True
             result["rescued_by"] = "fallback"
             result["model_calls"] = shrew_calls + 1     # the shrew rungs + the fallback call
+    # Both the primary and the fallback model saw the turned page: their boxes
+    # are in the turned frame. Everything downstream (crops, stitching, the
+    # response) works on the original frame.
+    if applied_cw:
+        rotation.map_page_data_to_original(result.get("data"), applied_cw)
+        result["turned"] = (work_path, applied_cw)
+    result["orientation"] = orient
     result["seconds"] = round(time.time() - _t0, 2)
     return result
 
@@ -306,7 +320,7 @@ _REFINE_TIMEOUT_S = 120
 
 
 def make_table_refiner(hires_images: dict, output_dir: str, client, stats: dict,
-                       decode=None, doc_id=None):
+                       decode=None, doc_id=None, turned: dict | None = None):
     """Build the stitch_tables refine hook: re-extract a detected cross-page
     table from a composite of its two fragment crops.
 
@@ -334,8 +348,18 @@ def make_table_refiner(hires_images: dict, output_dir: str, client, stats: dict,
         if not prev_hires or not next_hires:
             return None
 
+        # A page that was turned for the model is cut from its turned copy, so
+        # the composite is upright too; its boxes move to that frame.
+        prev_box, next_box = prev["bbox"], nxt["bbox"]
+        if turned and prev["page"] in turned:
+            prev_hires, a = turned[prev["page"]]
+            prev_box = rotation.map_box_to_turned(prev_box, a)
+        if turned and nxt["page"] in turned:
+            next_hires, a = turned[nxt["page"]]
+            next_box = rotation.map_box_to_turned(next_box, a)
+
         with Image.open(prev_hires) as pi, Image.open(next_hires) as ni:
-            composite = build_table_composite(pi, prev["bbox"], ni, nxt["bbox"])
+            composite = build_table_composite(pi, prev_box, ni, next_box)
             # Measured on the source page while it is open: the composite is
             # built from native-scale crops of it, so it inherits that page's
             # glyph height. Measuring the composite itself would be skewed by
@@ -776,7 +800,7 @@ def attempt_counts(page_results: list[dict]) -> dict:
 
 _PAGE_FIELDS = ("page", "ok", "status", "bucket", "rescued_by", "model_calls",
                 "repetition_abort", "degenerate", "json_close", "schema_coerced",
-                "seconds", "error", "trail", "near_blank")
+                "seconds", "error", "trail", "near_blank", "orientation")
 
 
 def page_telemetry(page_results: list[dict]) -> list[dict]:
@@ -1141,8 +1165,9 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # only (text-modality tables have null bboxes and never stitch anyway).
     trace.phase("assemble_start")
     stitch_stats: dict = {}
+    turned_pages = {pr["page"]: pr["turned"] for pr in page_results if pr.get("turned")}
     table_refiner = (make_table_refiner(hires_images, output_dir, client, stitch_stats,
-                                        decode=decode, doc_id=doc_id)
+                                        decode=decode, doc_id=doc_id, turned=turned_pages)
                      if hires_images else None)
 
     doc = assemble_document(

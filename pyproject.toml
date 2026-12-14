@@ -46,7 +46,7 @@ all = ["shrew[figures,server]"]
 shrew = "app.cli:main"
 
 [tool.setuptools.package-data]
-app = ["pipelines/*.json", "data/*.json"]
+app = ["pipelines/*.json", "data/*.json", "orientation/*.npz"]
 
 [tool.setuptools.packages.find]
 where = ["."]

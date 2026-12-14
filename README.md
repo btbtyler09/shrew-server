@@ -295,6 +295,7 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_CONTRACT_ALIASES` | Extra names accepted for a contract, e.g. `old=v0.4,new=v0.5` (for older tooling) | — |
 | `SHREW_FIGURE_CHECK` | v0.5: ask the model whether each figure crop is a real figure or a page artifact, and drop artifacts | `1` |
 | `SHREW_HEADING_FIX` | v0.5: let the model repair heading levels over the document outline | `1` |
+| `SHREW_AUTO_ROTATE` | turn sideways or upside-down pages upright before the VLM call (confidence threshold 8.27, fixed); `0` = off | `1` |
 | `SHREW_LATEX_WRAP` | v0.5: wrap bare LaTeX in math delimiters (`SHREW_LATEX_WRAP_MIXED=inline\|display`) | `1` |
 | `SHREW_V05_TOKEN_BUDGET` | v0.5: prompt + image + output tokens per request (the model's trained budget) | `30000` |
 | `SHREW_V05_TEXT_PAGE_TOKENS` | v0.5: text-page bound in tokens (next to the 11,000-character bound) | `3500` |
