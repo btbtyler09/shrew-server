@@ -42,11 +42,8 @@ services:
       # falls back to disk. tmpfs is a cap, not a reservation: RAM is used only
       # while documents are in flight.
       - /scratch:size=${SHREW_SCRATCH_SIZE:-4g},mode=1777
-      # Backstop for anything that ignores TMPDIR; measured peak use 0.1 MB (v0.5.3).
-      # TODO(v0.6 release): /tmp size NOT yet measured for v0.6. 64m is the v0.5.4
-      # value. The release lead sets the measured size here and in README
-      # ("Docker: give the scratch dir a tmpfs" and "Running without Compose").
-      - /tmp:size=64m,mode=1777
+      # work-control files only (slot locks, leases, telemetry counters); measured peak 48 KB (v0.6)
+      - /tmp:size=${SHREW_TMP_SIZE:-1g},mode=1777
     volumes:
       - shrew-telemetry:/var/lib/shrew
     # tmpfs pages can be swapped to disk. Disable swap for the container by

@@ -4,6 +4,8 @@
 
 New model contract `v0.6`, for the model published as shrew-ocr-preview v0.6. It behaves exactly like `v0.5` (same prompts, decode settings and gates; the model was evaluated under the round name `r09`, which is also accepted and means `v0.6`). `v0.6` is the default. `v0.5` and `v0.4` stay accepted; `SHREW_CONTRACT=v0.5` serves a v0.5 model. `/health` and `processing_log.decode` name the active contract.
 
+/tmp tmpfs default raised from 64m to 1g (measured peak 48 KB; no document data).
+
 Filler-ban plugin pin: the xarg below needs `shrew-vllm-filler-ban` v0.1.1 (commit 629889b0) on the vLLM server. A server without the plugin ignores the field.
 
 Sends vllm_xargs {filler_max_run: 3} on every structured page so a vLLM server with the shrew filler-ban plugin blocks a 4th dot in a leader run (SHREW_FILLER_MAX_RUN, 0 = off).

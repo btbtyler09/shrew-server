@@ -257,9 +257,8 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.vulkan.yml 
 ```bash
 # Build and run server only
 docker build -f docker/Dockerfile.server -t shrew-server .
-# TODO(v0.6 release): the /tmp size below is the v0.5.4 value, not yet measured for v0.6.
 docker run -p 8080:8080 --read-only \
-  --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=64m \
+  --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=1g,mode=1777 \
   -e SHREW_SCRATCH_DIR=/scratch/shrew \
   -e VLM_URL=http://host.docker.internal:8000 \
   -e VLM_MODEL=shrew-ocr-preview \
@@ -499,16 +498,14 @@ mounts a dedicated tmpfs:
       - SHREW_TELEMETRY_DIR=/var/lib/shrew/telemetry
     tmpfs:
       - /scratch:size=${SHREW_SCRATCH_SIZE:-4g},mode=1777
-      - /tmp:size=64m,mode=1777
+      - /tmp:size=${SHREW_TMP_SIZE:-1g},mode=1777
     volumes:
       - shrew-telemetry:/var/lib/shrew   # content-free run traces
 ```
 
-> **TODO(v0.6 release): `/tmp` size.** The `64m` above is the v0.5.4 value. The
-> measured `/tmp` size for v0.6 is not yet known; the release lead adds it here, in
-> "Running without Compose" and in `docker/docker-compose.yml`.
+`/tmp` (1 GB) holds no document data: only small work-control files (VLM slot locks and job leases in `/tmp/shrew-concurrency`, page counters and timings in `/tmp/shrew-telemetry`, and the LibreOffice IPC pipe). The measured `/tmp` peak was 48 KB (a 3,501-page PDF, pages 1-300 converted); 1 GB is a cap, not a reservation, so RAM is used only as files are written.
 
-With plain `docker run`: `--read-only --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=64m -e SHREW_SCRATCH_DIR=/scratch/shrew`.
+With plain `docker run`: `--read-only --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=1g,mode=1777 -e SHREW_SCRATCH_DIR=/scratch/shrew`.
 
 ### Sizing scratch RAM
 
