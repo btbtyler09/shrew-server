@@ -37,7 +37,7 @@ def v0315_env(monkeypatch):
 # the v0.4 recipe and response shape, so it runs with SHREW_CONTRACT=v0.4: the
 # server default follows the current model release, the v0.4 behaviour must not
 # move, and these tests are what holds it in place.
-_V05_MODULES = ("test_v05_", "test_latex_wrap")
+_V05_MODULES = ("test_v05_", "test_v06_", "test_latex_wrap")
 
 
 @pytest.fixture(autouse=True)

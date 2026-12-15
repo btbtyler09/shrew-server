@@ -46,7 +46,7 @@ from .preprocess import glyph_height, prepare_image, prepare_image_bucketed
 from .rasterizer import classify_file, prepare_pages
 from . import v05_tools
 from .latex_wrap import wrap_bare_latex
-from .contract import V05, V04, normalize_v05
+from .contract import V05, V04, is_v05, normalize_v05
 from .structured_page import DecodePolicy, extract_page, extract_text_page, paginate_text, parse_bool
 from .text_extract import extract_text
 from .vlm_client import VLMClient
@@ -254,7 +254,7 @@ def _process_one_page(page_no: int, hires_path, config, output_dir: str, client,
             output_path=os.path.join(pages_dir, f"page_{page_no:04d}_fallback.png"),
             page_no=page_no,
         )
-        if data is not None and decode is not None and decode.contract == V05:
+        if data is not None and decode is not None and is_v05(decode.contract):
             # The fallback speaks the v0.4 teacher schema (2-point boxes); v0.5
             # ships one box shape, so convert before it joins the document.
             normalize_v05(data)
@@ -479,7 +479,7 @@ def build_structured_json(doc: dict, total_pages: int, contract: str = V04) -> d
             "format": "png" if data else None,
             "data": data,
         })
-        if contract == V05:
+        if is_v05(contract):
             tables[-1]["description"] = t.get("description")
 
     images = []
@@ -496,7 +496,7 @@ def build_structured_json(doc: dict, total_pages: int, contract: str = V04) -> d
             "page": f["page"],
             "bbox": f["bbox"],
         })
-        if contract == V05 and f.get("chart_data") is not None:
+        if is_v05(contract) and f.get("chart_data") is not None:
             images[-1]["chart_data"] = f["chart_data"]
 
     return {
@@ -975,13 +975,13 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
         progress.emit(5, f"Reading {input_class} input...")
 
     text = extract_text(file_path, input_class, output_dir)
-    from .contract import V05, V05_TEXT_PAGE_MAX_TOKENS
+    from .contract import V05_TEXT_PAGE_MAX_TOKENS
     from .structured_page import DecodePolicy as _DecodePolicy
-    is_v05 = (decode or _DecodePolicy.from_env()).contract == V05
-    blocks = paginate_text(text, max_tokens=V05_TEXT_PAGE_MAX_TOKENS if is_v05 else None,
+    text_v05 = is_v05((decode or _DecodePolicy.from_env()).contract)
+    blocks = paginate_text(text, max_tokens=V05_TEXT_PAGE_MAX_TOKENS if text_v05 else None,
                            stats=pagination)
     total_pages = len(blocks)
-    if is_v05 and pagination is not None:
+    if text_v05 and pagination is not None:
         pagination.update(pages=total_pages, max_tokens=V05_TEXT_PAGE_MAX_TOKENS,
                           split_oversize_line=pagination.get("split_oversize_line", 0),
                           data_uri_payloads_removed=pagination.get("data_uri_payloads_removed", 0))
@@ -1184,7 +1184,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     latex_wrap_report = None
     from .latex_wrap import env_settings as _latex_env
     _latex_on, mixed = _latex_env()
-    if decode.contract == V05 and _latex_on:
+    if is_v05(decode.contract) and _latex_on:
         changed = 0
         for chunk in doc["chunks"]:
             new_content = wrap_bare_latex(chunk.get("content"), mixed=mixed)
@@ -1196,12 +1196,12 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # v0.5 tool passes: on by default in v0.5, switchable.
     # Before the media append: only model-transcribed figures are classified.
     figure_check_report = heading_fix_report = None
-    if decode.contract == V05 and decode.figure_check:
+    if is_v05(decode.contract) and decode.figure_check:
         trace.phase("figure_check")
         figure_check_report = v05_tools.figure_check(doc, client,
                                                      concurrency=config.vlm_concurrency,
                                                      decode=decode)
-    if decode.contract == V05 and decode.heading_fix:
+    if is_v05(decode.contract) and decode.heading_fix:
         trace.phase("heading_fix")
         heading_fix_report = v05_tools.heading_fix(doc, client, decode=decode)
 
@@ -1273,7 +1273,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         },
     }
 
-    if decode.contract == V05:
+    if is_v05(decode.contract):
         processing_log["pages"] = page_telemetry(page_results)
         if input_class in TEXT_CLASSES and text_pagination:
             # split_oversize_line: lines over the page bound that were split, not refused

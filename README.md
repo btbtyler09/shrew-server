@@ -32,11 +32,14 @@ and multi-page assembly. You do not hand-build any of the model card's
 preprocessing — point the server at a vLLM endpoint serving the model and POST
 documents:
 
-> **Which model version?** shrew-server 0.5 defaults to the **v0.5** model
-> contract (`SHREW_CONTRACT=v0.5`). To serve a v0.4 or v0.4.1 model, set
+> **Which model version?** This server defaults to the **v0.6** model
+> contract (`SHREW_CONTRACT=v0.6`). `v0.6` behaves exactly like `v0.5` (same
+> prompts, decode settings and gates); the name follows the model release. The
+> round name `r09` is accepted and means `v0.6`. To serve a v0.5 model, set
+> `SHREW_CONTRACT=v0.5`. To serve a v0.4 or v0.4.1 model, set
 > `SHREW_CONTRACT=v0.4`. A model served under the wrong contract returns
 > failed or empty pages; the server names the active contract in a banner at
-> startup (and, under v0.5, in `/health` as `contract`). Benchmark scores for each model version are on the
+> startup (and, under v0.5 and v0.6, in `/health` as `contract`). Benchmark scores for each model version are on the
 > [model card](https://huggingface.co/btbtyler09/shrew-ocr-preview).
 
 ```bash
@@ -254,6 +257,7 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.vulkan.yml 
 ```bash
 # Build and run server only
 docker build -f docker/Dockerfile.server -t shrew-server .
+# TODO(v0.6 release): the /tmp size below is the v0.5.4 value, not yet measured for v0.6.
 docker run -p 8080:8080 --read-only \
   --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=64m \
   -e SHREW_SCRATCH_DIR=/scratch/shrew \
@@ -291,11 +295,12 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_DOC_SUMMARY_BLOCK_CHARS` | `contract_sos` block size in characters (the model's trained text-page bound; larger values are clamped to the context capacity and logged) | `11000` |
 | `SHREW_DOC_SUMMARY_CONCURRENCY` | `contract_sos` block calls in flight per level | `4` |
 | `SHREW_DOC_SUMMARY_LONG_DOC_PAGES` | Above this many pages, `deterministic` uses abstract-labelled pages only (reference manuals label body pages "introduction") | `30` |
-| `SHREW_CONTRACT` | Model contract: `v0.5` or `v0.4` (the model's release line). Also a per-request form field `contract` — see "Model contracts" | `v0.5` |
+| `SHREW_CONTRACT` | Model contract: `v0.6`, `v0.5` or `v0.4` (the model's release line; `r09` = `v0.6`). Also a per-request form field `contract` — see "Model contracts" | `v0.6` |
 | `SHREW_CONTRACT_ALIASES` | Extra names accepted for a contract, e.g. `old=v0.4,new=v0.5` (for older tooling) | — |
 | `SHREW_FIGURE_CHECK` | v0.5: ask the model whether each figure crop is a real figure or a page artifact, and drop artifacts | `1` |
 | `SHREW_HEADING_FIX` | v0.5: let the model repair heading levels over the document outline | `1` |
-| `SHREW_AUTO_ROTATE` | turn sideways or upside-down pages upright before the VLM call (confidence threshold 8.27, fixed); `0` = off | `1` |
+| `SHREW_AUTO_ROTATE` | turn sideways or upside-down pages upright before the VLM call (orientation detector CNN v4, confidence threshold 6.366, fixed; the detected turn is written to `processing_log.pages[].orientation`); `0` = off | `1` |
+| `SHREW_FILLER_MAX_RUN` | Sent as `vllm_xargs {"filler_max_run": N}` on every structured page. A vLLM server with the `shrew-vllm-filler-ban` plugin blocks the (N+1)-th dot in a dot-leader run; a server without the plugin ignores the field. `0` = not sent. **Plugin pin: `shrew-vllm-filler-ban` v0.1.1 (commit 629889b0, home GitLab `btbtyler09/shrew-vllm-filler-ban`).** | `3` |
 | `SHREW_LATEX_WRAP` | v0.5: wrap bare LaTeX in math delimiters (`SHREW_LATEX_WRAP_MIXED=inline\|display`) | `1` |
 | `SHREW_V05_TOKEN_BUDGET` | v0.5: prompt + image + output tokens per request (the model's trained budget) | `30000` |
 | `SHREW_V05_TEXT_PAGE_TOKENS` | v0.5: text-page bound in tokens (next to the 11,000-character bound) | `3500` |
@@ -363,7 +368,7 @@ expects back; it is named after the model's release line.
 0.4.1. The contract can be set per request (`-F contract=v0.4`), so one server
 can serve both. **Upgrading with a v0.4 model: set `SHREW_CONTRACT=v0.4`**
 (a full version such as `v0.4.1` is accepted and means `v0.4`).
-Clients that read `bbox` must handle the four-corner form under `v0.5`.
+Clients that read `bbox` must handle the four-corner form under `v0.5` and `v0.6`.
 Under `v0.5` the summary modes `model` and `summary_of_summaries` run as
 `contract_sos` (the report carries `requested_mode`), because every v0.5
 prompt is a command.
@@ -498,6 +503,10 @@ mounts a dedicated tmpfs:
     volumes:
       - shrew-telemetry:/var/lib/shrew   # content-free run traces
 ```
+
+> **TODO(v0.6 release): `/tmp` size.** The `64m` above is the v0.5.4 value. The
+> measured `/tmp` size for v0.6 is not yet known; the release lead adds it here, in
+> "Running without Compose" and in `docker/docker-compose.yml`.
 
 With plain `docker run`: `--read-only --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=64m -e SHREW_SCRATCH_DIR=/scratch/shrew`.
 

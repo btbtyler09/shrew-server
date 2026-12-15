@@ -257,7 +257,7 @@ def test_v05_opt_in_enforced_retry_uses_quad_schema(monkeypatch):
 def test_policy_contract_switch_and_guards(monkeypatch):
     monkeypatch.delenv("SHREW_CONTRACT", raising=False)
     monkeypatch.delenv("SHREW_CONTRACT_ALIASES", raising=False)
-    assert ct.default_contract() == "v0.5" == DecodePolicy.from_env().contract      # the current release
+    assert ct.default_contract() == "v0.6" == DecodePolicy.from_env().contract      # the current release
     monkeypatch.setenv("SHREW_CONTRACT", "v0.4")
     v4 = DecodePolicy.from_env()
     assert v4.contract == "v0.4" and v4.try1_temp == 0.4 and not v4.figure_check
@@ -276,12 +276,12 @@ def test_policy_contract_switch_and_guards(monkeypatch):
 def test_contract_aliases_are_opt_in(monkeypatch):
     """A deployment can accept extra names for a contract; none exist by default."""
     monkeypatch.delenv("SHREW_CONTRACT_ALIASES", raising=False)
-    for bad in ("legacy", "v05", "v04", "0.5", "", "v0.6.1", "v0.5.x"):
+    for bad in ("legacy", "v05", "v04", "0.5", "", "v0.7.1", "v0.5.x"):
         with pytest.raises(ValueError):
             ct.validate_contract(bad)
     assert ct.validate_contract("v0.4.1") == "v0.4" and ct.validate_contract("V0.5.0") == "v0.5"   # release line
     monkeypatch.setenv("SHREW_CONTRACT", "")                     # an unset ${SHREW_CONTRACT} in compose
-    assert ct.default_contract() == "v0.5"
+    assert ct.default_contract() == "v0.6"
     monkeypatch.setenv("SHREW_CONTRACT", "v0.4.1")
     assert ct.default_contract() == "v0.4"
     assert ct.validate_contract(" V0.5 ") == "v0.5" and ct.validate_contract("v0.4") == "v0.4"

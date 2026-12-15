@@ -1,6 +1,6 @@
 """Model contracts: what the server sends the OCR model and what it expects back.
 
-Two contracts are served side by side so one server can A/B either model.
+Three contracts are served side by side so one server can A/B either model.
 The names are the model's release line (semver major.minor):
 
 ``v0.4``            shrew-ocr-preview v0.4.x. Byte-identical to v0.4.1: the
@@ -8,7 +8,11 @@ The names are the model's release line (semver major.minor):
                    2-point ``[x0, y0, x1, y1]`` table/figure boxes, the sampled
                    v0.4 decode recipe.
 
-``v0.5`` (default)  shrew-ocr-preview v0.5.x. Prompts are commands:
+``v0.6`` (default)  shrew-ocr-preview v0.6.x. Exactly the v0.5 behaviour
+                   below (the model was evaluated under the round name r09,
+                   which is also accepted and means v0.6). Only the name is new.
+
+``v0.5``            shrew-ocr-preview v0.5.x. Prompts are commands:
                    the system turn is the bare command and nothing
                    else; the user turn is a list of content parts (image only
                    for pages and figure crops, one text part for text input).
@@ -32,7 +36,19 @@ import re
 
 V04 = "v0.4"
 V05 = "v0.5"
-CONTRACTS = (V04, V05)
+V06 = "v0.6"
+CONTRACTS = (V04, V05, V06)
+# v0.6 is the model published after v0.5; it was evaluated under the contract
+# the round-name "r09" stood for. Its prompts, decode settings and gates are the
+# v0.5 ones, so every behaviour check asks is_v05(), never `== V05`.
+V05_FAMILY = (V05, V06)
+# Names accepted for a contract in every deployment (no env needed).
+BUILTIN_ALIASES = {"r09": V06}
+
+
+def is_v05(contract) -> bool:
+    """True for a contract that uses the v0.5 behaviour (v0.5 and v0.6)."""
+    return contract in V05_FAMILY
 
 # v0.5 commands (the whole system turn). The server sends only these three.
 CMD_EXTRACT = "structured_extraction"
@@ -221,15 +237,15 @@ def validate_contract(value) -> str:
     if m and m.group(1) in CONTRACTS:
         v = m.group(1)
     if v not in CONTRACTS:
-        v = _aliases().get(v, v)
+        v = BUILTIN_ALIASES.get(v) or _aliases().get(v, v)
     if v not in CONTRACTS:
         raise ValueError(f"contract must be one of {list(CONTRACTS)}, got {value!r}")
     return v
 
 
-# The server default follows the current model release. A deployment that still
-# serves a v0.4 model sets SHREW_CONTRACT=v0.4.
-DEFAULT_CONTRACT = V05
+# The server default follows the current model release (v0.6). A deployment
+# that still serves a v0.5 or v0.4 model sets SHREW_CONTRACT=v0.5 or v0.4.
+DEFAULT_CONTRACT = V06
 
 
 def default_contract() -> str:

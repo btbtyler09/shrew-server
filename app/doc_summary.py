@@ -96,6 +96,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from .contract import is_v05
 from .generation import get_generation_params
 from .structured import _load_pipeline, _section_document
 from .structured_page import (MAX_TOKENS, STREAM_WALL_CLOCK_S, TEXT_PAGE_MAX_CHARS, RepetitionGuard,
@@ -477,7 +478,7 @@ def _contract_call(text: str, client, contract: str = "v0.4") -> tuple[str | Non
     messages = build_text_messages(text, contract)
     params = get_generation_params(client.model, "structured_page")   # same for both contracts
     max_tokens = MAX_TOKENS
-    if contract == "v0.5":
+    if is_v05(contract):
         from .contract import CMD_EXTRACT, V05BudgetError, v05_max_tokens
         try:
             max_tokens = v05_max_tokens(CMD_EXTRACT, text=text)
@@ -612,7 +613,7 @@ def summarize_via_contract(page_summaries: str, client, *, max_chars: int | None
     while True:
         from .contract import V05_TEXT_PAGE_MAX_TOKENS
         blocks = _pack_blocks(items, block_chars,
-                              V05_TEXT_PAGE_MAX_TOKENS if contract == "v0.5" else None)
+                              V05_TEXT_PAGE_MAX_TOKENS if is_v05(contract) else None)
         is_root = len(blocks) == 1
         prefix = ROOT_PREFIX if root_prefix is None else root_prefix
         if is_root and level > 0 and prefix:
@@ -690,7 +691,7 @@ def apply_document_summary(doc: dict, markdown: str, client, *,
     if max_chars is not None:
         max_chars = validate_max_chars(max_chars)
     substituted = None
-    if contract == "v0.5" and mode in ("model", "summary_of_summaries"):
+    if is_v05(contract) and mode in ("model", "summary_of_summaries"):
         # v0.5: prompts are commands. These two modes send a prose system
         # prompt, so they run as contract_sos — the structured_extraction text
         # command — and the report says so.

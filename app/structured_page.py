@@ -35,7 +35,7 @@ from pathlib import Path
 
 from . import contract as _ct
 from . import loop_content
-from .contract import V05, V04
+from .contract import V05, V04, is_v05
 from .generation import get_generation_params
 from .section_types import SECTION_SET, canonical
 from .vlm_client import make_image_content
@@ -391,7 +391,7 @@ def enforcement_params(contract: str = V04) -> dict:
     backend rejects the unknown field.
     """
     dialect = os.environ.get("SHREW_ENFORCE_DIALECT", "both").lower()
-    schema = ENFORCEMENT_SCHEMA_V05 if contract == V05 else ENFORCEMENT_SCHEMA
+    schema = ENFORCEMENT_SCHEMA_V05 if is_v05(contract) else ENFORCEMENT_SCHEMA
     pp = RETRY_PP
     out: dict = {}
     if dialect in ("both", "vllm"):
@@ -491,8 +491,8 @@ class DecodePolicy:
         default: it is an explicit opt-in only (temperature=0 per request, or
         the env knobs). v0.5 adds figure_check and heading_fix, on by default."""
         contract = _ct.validate_contract(contract) if contract is not None else _ct.default_contract()
-        if contract == V05:
-            return replace(cls.from_env(V04), contract=V05,
+        if is_v05(contract):
+            return replace(cls.from_env(V04), contract=contract,
                            figure_check=parse_bool(os.environ.get("SHREW_FIGURE_CHECK", "1"), "SHREW_FIGURE_CHECK"),
                            heading_fix=parse_bool(os.environ.get("SHREW_HEADING_FIX", "1"), "SHREW_HEADING_FIX"))
         return cls(
@@ -521,8 +521,8 @@ class DecodePolicy:
         self = base
         fc = self.figure_check if figure_check is None else parse_bool(figure_check, "figure_check")
         hf = self.heading_fix if heading_fix is None else parse_bool(heading_fix, "heading_fix")
-        if self.contract != V05 and (fc or hf):
-            raise ValueError("figure_check / heading_fix require contract=v0.5")
+        if not is_v05(self.contract) and (fc or hf):
+            raise ValueError("figure_check / heading_fix require contract=v0.5 or v0.6")
         return replace(
             self,
             figure_check=fc,
@@ -564,9 +564,9 @@ class DecodePolicy:
                "try1_pp": fp.get("presence_penalty", 0.0),
                "retry_pp": RETRY_PP,
                "try2_enforce": self.try2_enforce}
-        if self.contract == V05:
+        if is_v05(self.contract):
             # v0.4 keeps the v0.4.1 keys exactly; v0.5 names itself.
-            out.update(contract=V05, max_tokens="budget", token_budget=_ct.V05_TOKEN_BUDGET,
+            out.update(contract=self.contract, max_tokens="budget", token_budget=_ct.V05_TOKEN_BUDGET,
                        figure_check=self.figure_check, heading_fix=self.heading_fix)
         return out
 
@@ -1074,7 +1074,7 @@ def build_command_messages(command: str, *, image_path=None, text=None) -> list[
 
 def build_image_messages(image_path: str | Path, contract: str = V04) -> list[dict]:
     """§2 image modality: sentinel system prompt, user content = image ONLY."""
-    if contract == V05:
+    if is_v05(contract):
         return build_command_messages(_ct.CMD_EXTRACT, image_path=image_path)
     return [
         {"role": "system", "content": SENTINEL},
@@ -1089,7 +1089,7 @@ def build_text_messages(text: str, contract: str = V04) -> list[dict]:
     shape the v0.4 text arm was trained and Gate-F'd on. v0.5 trains on a list
     holding ONE text part.
     """
-    if contract == V05:
+    if is_v05(contract):
         return build_command_messages(_ct.CMD_EXTRACT, text=text)
     return [
         {"role": "system", "content": SENTINEL},
@@ -1262,7 +1262,7 @@ def _gate(text: str, finish_reason: str | None, guard: "RepetitionGuard | None" 
     # Degeneration is checked on the RAW string before parsing — a loop often
     # still parses (a chunk list repeating the same block) and would otherwise
     # sail through the schema gate.
-    if is_degenerate_v05(text) if contract == V05 else is_degenerate(text):
+    if is_degenerate_v05(text) if is_v05(contract) else is_degenerate(text):
         return None, "degenerate", f"zlib ratio {zlib_ratio(text):.2f} > {ZLIB_GATE_RATIO}"
     parsed, perr = parse_json_lenient(text)
     if parsed is None:
@@ -1271,7 +1271,7 @@ def _gate(text: str, finish_reason: str | None, guard: "RepetitionGuard | None" 
     # signal, not a failed page. Normalize BEFORE validate_schema so the
     # vendored gate stays byte-identical to the eval copy and never sees it.
     normalize_section_types(parsed)
-    if contract == V05:
+    if is_v05(contract):
         for note in _ct.normalize_v05(parsed):
             logger.info("v0.5 output repaired: %s", note)
         schema_ok, serrs = _ct.validate_schema_v05(parsed)
@@ -1423,9 +1423,9 @@ def _call(messages, client, *, max_tokens, temperature, extra_params, timeout,
         choice = result["choices"][0]
         return choice["message"].get("content") or "", choice.get("finish_reason"), None
 
-    v05_ext = v05_guard_params() if contract == V05 else {}
+    v05_ext = v05_guard_params() if is_v05(contract) else {}
     # Only a client that can pass usage on (VLMClient); any other keeps the character cap.
-    by_tokens = (contract == V05 and V05_STREAM_USAGE and bool(token_cap)
+    by_tokens = (is_v05(contract) and V05_STREAM_USAGE and bool(token_cap)
                  and "on_usage" in inspect.signature(client.chat_completion_stream).parameters)
     if by_tokens:
         v05_ext["token_cap"] = min(token_cap, max_tokens)
@@ -1437,7 +1437,7 @@ def _call(messages, client, *, max_tokens, temperature, extra_params, timeout,
         extra_params=extra_params, timeout=timeout, on_delta=guard,
         wall_clock_s=STREAM_WALL_CLOCK_S, **more,
     )
-    if contract == V05 and token_cap:
+    if is_v05(contract) and token_cap:
         _note_v05_stream(rep, by_tokens)
     choice = result["choices"][0]
     text = choice["message"].get("content") or ""
@@ -1537,7 +1537,7 @@ _dump_lock = threading.Lock()
 
 
 def _dump_raw(contract, doc_id, page_no, rung, text, finish_reason, verdict) -> None:
-    if not RAW_DUMP_DIR or contract != V05:
+    if not RAW_DUMP_DIR or not is_v05(contract):
         return
     try:
         os.makedirs(RAW_DUMP_DIR, exist_ok=True)
@@ -1721,7 +1721,7 @@ def _extract_ladder(messages: list[dict], client, *, max_tokens: int, timeout=No
                 and _cc < COERCED_MIN_RATIO * len(text)):
             # v0.5: a page too bare to hold min_content_chars of text honestly
             # rescues to almost nothing (BLANK_INK_MAX). Measured only here.
-            ink = _blank_page_ink(ink_source) if decode.contract == V05 else None
+            ink = _blank_page_ink(ink_source) if is_v05(decode.contract) else None
             if ink is None or ink >= BLANK_INK_MAX:
                 ink_note = ("" if ink is None else
                             f"; page ink {ink:.4f} >= {BLANK_INK_MAX:g} near-blank bound")
@@ -1789,7 +1789,7 @@ def extract_page(image_path: str | Path, client, *, max_tokens: int | None = Non
     # legitimately coerces to a tiny result.
     decode = decode or DecodePolicy.from_env()
     token_cap = None
-    if decode.contract == V05:
+    if is_v05(decode.contract):
         # The size is read from the very file that is sent, so the image-token
         # count is exact on every image path (pages, cross-page composites).
         # It is unknown only when that file cannot be opened, and then the call
@@ -1828,7 +1828,7 @@ def extract_text_page(text: str, client, *, max_tokens: int | None = None,
     minified HTML blob).
     """
     decode = decode or DecodePolicy.from_env()
-    if decode.contract == V05:
+    if is_v05(decode.contract):
         # The v0.5 budget is derived per call from the text itself, so the only
         # size bound is the distribution one (TEXT_PAGE_MAX_CHARS).
         limit = max_chars
@@ -1843,7 +1843,7 @@ def extract_text_page(text: str, client, *, max_tokens: int | None = None,
                        f"text-page bound; filtered rather than truncated",
                        0, len(text))
     token_cap = None
-    if decode.contract == V05:
+    if is_v05(decode.contract):
         from . import v05_tokens
         n_tok = v05_tokens.text_tokens(text)
         if n_tok > _ct.V05_TEXT_PAGE_MAX_TOKENS:

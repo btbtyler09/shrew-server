@@ -47,7 +47,7 @@ from .rasterizer import (
     classify_file,
 )
 from .progress import ProgressReporter
-from .contract import V05, V05_TOKEN_BUDGET, default_contract
+from .contract import V05_TOKEN_BUDGET, default_contract, is_v05
 from .structured_page import (
     DecodePolicy,
     EMPTY_200_ALERT_THRESHOLD,
@@ -220,12 +220,12 @@ async def lifespan(app: FastAPI):
     _c = default_contract()
     logger.warning("=" * 72)
     logger.warning("ACTIVE MODEL CONTRACT: %s  (%s)", _c,
-                   "for the shrew-ocr-preview v0.5 model" if _c == V05 else
-                   "for the shrew-ocr-preview v0.4 / v0.4.1 models; the v0.5 model needs SHREW_CONTRACT=v0.5")
+                   f"for the shrew-ocr-preview {_c} model" if is_v05(_c) else
+                   "for the shrew-ocr-preview v0.4 / v0.4.1 models; the v0.5 / v0.6 models need SHREW_CONTRACT=v0.5 / v0.6")
     logger.warning("A model served under the wrong contract returns failed or empty pages. "
-                   "Set SHREW_CONTRACT=v0.4|v0.5, or send the form field 'contract' per request.")
+                   "Set SHREW_CONTRACT=v0.4|v0.5|v0.6, or send the form field 'contract' per request.")
     logger.warning("=" * 72)
-    if _c == V05:
+    if is_v05(_c):
         if (_served_max_model_len or MAX_MODEL_LEN) < V05_TOKEN_BUDGET:
             logger.error("v0.5 contract: served max_model_len %s is below the %s-token "
                          "in-distribution budget; long pages will truncate",
@@ -504,11 +504,11 @@ async def health():
     # like a loop downstream. That is a misconfiguration, not a runtime fault,
     # so it degrades the probe too.
     served = _served_max_model_len or MAX_MODEL_LEN
-    v05_default = default_contract() == V05
+    v05_default = is_v05(default_contract())
     if v05_default:
         # v0.5 bounds each call by its own prompt inside the 30,000-token
         # in-distribution budget; the serve must hold that whole budget.
-        capacity = {"contract": V05, "max_model_len": served,
+        capacity = {"contract": default_contract(), "max_model_len": served,
                     "token_budget": V05_TOKEN_BUDGET, "ok": served >= V05_TOKEN_BUDGET}
     else:
         capacity = check_output_budget(served)
@@ -530,7 +530,7 @@ async def health():
         "scratch": scratch,
     }
     if v05_default:
-        body["contract"] = V05        # v0.4 keeps the v0.4.1 body exactly
+        body["contract"] = default_contract()        # v0.4 keeps the v0.4.1 body exactly
         body["loop_guard_v05"] = {**v05_guard_params(), "runaway_cut": v05_runaway_cut_status()}
         from .contract import v05_budget_status
         body["budget_v05"] = v05_budget_status()
@@ -736,7 +736,7 @@ async def convert(
     retry_temperature: Optional[str] = Form(None),   # per-request SHREW_TRY2_TEMP (400 if invalid)
     seed_policy: Optional[str] = Form(None),         # per-request SHREW_SEED_POLICY (400 if invalid)
     retry_enforce: Optional[str] = Form(None),       # per-request SHREW_TRY2_ENFORCE (400 if invalid)
-    contract: Optional[str] = Form(None),            # per-request SHREW_CONTRACT: v0.4 | v0.5 (400 if invalid)
+    contract: Optional[str] = Form(None),            # per-request SHREW_CONTRACT: v0.4 | v0.5 | v0.6 (400 if invalid)
     figure_check: Optional[str] = Form(None),        # v0.5 only: SHREW_FIGURE_CHECK (default on)
     heading_fix: Optional[str] = Form(None),         # v0.5 only: SHREW_HEADING_FIX (default on)
 ):
@@ -959,7 +959,7 @@ async def convert_stream(
     retry_temperature: Optional[str] = Form(None),   # per-request SHREW_TRY2_TEMP (400 if invalid)
     seed_policy: Optional[str] = Form(None),         # per-request SHREW_SEED_POLICY (400 if invalid)
     retry_enforce: Optional[str] = Form(None),       # per-request SHREW_TRY2_ENFORCE (400 if invalid)
-    contract: Optional[str] = Form(None),            # per-request SHREW_CONTRACT: v0.4 | v0.5 (400 if invalid)
+    contract: Optional[str] = Form(None),            # per-request SHREW_CONTRACT: v0.4 | v0.5 | v0.6 (400 if invalid)
     figure_check: Optional[str] = Form(None),        # v0.5 only: SHREW_FIGURE_CHECK (default on)
     heading_fix: Optional[str] = Form(None),         # v0.5 only: SHREW_HEADING_FIX (default on)
 ):
