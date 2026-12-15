@@ -23,7 +23,7 @@ RUN python -c "from transformers import RTDetrV2ForObjectDetection, RTDetrImageP
 ENV HF_HUB_OFFLINE=1
 
 # Which source this image was built from:
-#   docker build --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.5.2 ...
+#   docker build --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.0 ...
 ARG GIT_SHA=unknown
 ARG VERSION=unknown
 LABEL org.opencontainers.image.title="shrew-server" \

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (v0.6 server release branch)
+## v0.6.0 — 2026-12-15
 
 New model contract `v0.6`, for the model published as shrew-ocr-preview v0.6. It behaves exactly like `v0.5` (same prompts, decode settings and gates; the model was evaluated under the round name `r09`, which is also accepted and means `v0.6`). `v0.6` is the default. `v0.5` and `v0.4` stay accepted; `SHREW_CONTRACT=v0.5` serves a v0.5 model. `/health` and `processing_log.decode` name the active contract.
 
