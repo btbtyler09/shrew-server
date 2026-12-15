@@ -1,6 +1,6 @@
 """Page auto-rotation before the VLM call.
 
-The vendored detector (app/orientation, CNN v3 from shrew-training work item
+The vendored detector (app/orientation, CNN v4 from shrew-training work item
 #791) names the clockwise turn that makes a page upright. A page is turned only
 when that turn is not 0 and the confidence is at least AUTO_ROTATE_THRESHOLD.
 The threshold comes from the #791 eval; it is a constant, not an env knob.
@@ -28,7 +28,7 @@ from .orientation.cnn import detect_cnn
 
 logger = logging.getLogger(__name__)
 
-AUTO_ROTATE_THRESHOLD = 8.27
+AUTO_ROTATE_THRESHOLD = 6.366
 
 
 def auto_rotate_enabled() -> bool:

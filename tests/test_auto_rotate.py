@@ -1,8 +1,8 @@
 """Page auto-rotation before the VLM call (v0.5.5).
 
-The vendored detector (app/orientation, CNN v3 from shrew-training #791) names
+The vendored detector (app/orientation, CNN v4 from shrew-training #791) names
 the clockwise turn that makes a page upright. A page is turned only when that
-turn is not 0 and the confidence is at least 8.27. Boxes the model returns for
+turn is not 0 and the confidence is at least 6.366. Boxes the model returns for
 a turned page are mapped back into the ORIGINAL page frame. The real CNN is not
 run here: the detector is stubbed.
 """
@@ -28,14 +28,16 @@ ORI_DIR = Path(orientation_pkg.__file__).parent
 
 # ── a. vendor identity ──────────────────────────────────────────────────────
 
+# These sha256 values equal the files inside the evaluated image
+# shrew-server-private:v0.5.0.dev0-10504c4-rotv4-ab857e2 (checked with docker run sha256sum).
 VENDORED_SHA256 = {
     "__init__.py": "97798e6399ffc12eedb7838f6d164e527e42fee4aeae48e09993d0885b8d8ffe",
     "core.py": "a923e2518fb8689e456a4215b06f7ca1ca5afa63794fad541015b38452a7bdc2",
     "cnn.py": "c5ac982daad4011dc429609bd6df80d3894bf6031f0adb303015cd5f20efbd9a",
-    "orient_cnn.npz": "31b7aa4604e1ebfdc493ea9c6b8b9d7d7d519e3a8a3630c4978b0431f7c97e83",
-    "README.md": "ab5a6f45666c995cbbc718318ae11a7b007525dd8de03176e5755513dba2d40d",
+    "orient_cnn.npz": "3c2400222753a362e2e84e117c2caaab6d7ebcf504434586b5c105b5641846c5",
+    "README.md": "4758723f559fe043cc8030da3711a37dab953d5c3f5d14d5bb24aada49da2e96",
 }
-WEIGHTS_SHA256 = "31b7aa4604e1ebfdc493ea9c6b8b9d7d7d519e3a8a3630c4978b0431f7c97e83"
+WEIGHTS_SHA256 = "3c2400222753a362e2e84e117c2caaab6d7ebcf504434586b5c105b5641846c5"
 
 
 def _sha(p):
@@ -58,8 +60,8 @@ def test_weights_sha256():
 
 def test_vendored_note_records_source_and_weights():
     note = (ORI_DIR / "VENDORED.md").read_text()
-    for needle in ("shrew-training", "791-page-orientation",
-                   "788c31097880756d1bf7af2de3f2de2d84963724", WEIGHTS_SHA256):
+    for needle in ("shrew-training", "791-cnn-v4",
+                   "5cf127b644b8d42bb5f175a84a3aef98fa4a18e0", WEIGHTS_SHA256):
         assert needle in note
 
 
@@ -194,7 +196,7 @@ def _run_page(tmp_path, arr, det, reply=None, **kw):
 
 @pytest.mark.parametrize("angle", [90, 180, 270])
 def test_confident_detection_turns_the_page_before_the_vlm_call(tmp_path, monkeypatch, record_model_input, angle):
-    monkeypatch.setattr(rotation, "detect_cnn", _det(angle, 8.27))
+    monkeypatch.setattr(rotation, "detect_cnn", _det(angle, 6.366))
     arr = _page_with_block()
     pr, client = _run_page(tmp_path, arr, None)
     assert np.array_equal(record_model_input[0], rotate_image(arr, angle))
@@ -214,7 +216,7 @@ def test_turned_page_reaches_the_vlm_with_swapped_aspect(tmp_path, monkeypatch):
     assert s90.width > s90.height          # 1000x1400 turned 90 -> 1400x1000 landscape
 
 
-@pytest.mark.parametrize("det", [_det(90, 8.26), _det(90, 0.0), _det(180, 3.0)])
+@pytest.mark.parametrize("det", [_det(90, 6.365), _det(90, 0.0), _det(180, 3.0)])
 def test_low_confidence_page_is_sent_as_is(tmp_path, monkeypatch, record_model_input, det):
     monkeypatch.setattr(rotation, "detect_cnn", det)
     arr = _page_with_block()
@@ -232,10 +234,10 @@ def test_angle_zero_is_sent_as_is_even_when_confident(tmp_path, monkeypatch, rec
     assert pr["orientation"]["acted"] is False
 
 
-def test_threshold_is_the_8_27_constant_and_not_an_env_knob(monkeypatch):
-    assert rotation.AUTO_ROTATE_THRESHOLD == 8.27
+def test_threshold_is_the_6_366_constant_and_not_an_env_knob(monkeypatch):
+    assert rotation.AUTO_ROTATE_THRESHOLD == 6.366
     monkeypatch.setenv("SHREW_AUTO_ROTATE_THRESHOLD", "1")
-    assert rotation.AUTO_ROTATE_THRESHOLD == 8.27
+    assert rotation.AUTO_ROTATE_THRESHOLD == 6.366
     src = Path(rotation.__file__).read_text()
     assert "SHREW_AUTO_ROTATE_THRESHOLD" not in src
 
@@ -377,7 +379,7 @@ def test_log_for_an_acted_page(tmp_path, monkeypatch):
     o = pr["orientation"]
     assert LOG_KEYS <= set(o)
     assert (o["detected_cw"], o["confidence"], o["acted"], o["applied_cw"], o["threshold"]) == \
-        (180, 12.5, True, 180, 8.27)
+        (180, 12.5, True, 180, 6.366)
 
 
 def test_log_for_a_page_that_was_not_acted_on(tmp_path, monkeypatch):
@@ -386,11 +388,11 @@ def test_log_for_a_page_that_was_not_acted_on(tmp_path, monkeypatch):
     o = pr["orientation"]
     assert LOG_KEYS <= set(o)
     assert (o["detected_cw"], o["confidence"], o["acted"], o["applied_cw"], o["threshold"]) == \
-        (270, 4.0, False, 0, 8.27)
+        (270, 4.0, False, 0, 6.366)
 
 
 def test_page_telemetry_carries_orientation():
-    rec = {"detected_cw": 90, "confidence": 9.0, "acted": True, "applied_cw": 90, "threshold": 8.27}
+    rec = {"detected_cw": 90, "confidence": 9.0, "acted": True, "applied_cw": 90, "threshold": 6.366}
     out = page_telemetry([{"page": 1, "orientation": rec}])
     assert out[0]["orientation"] == rec
 

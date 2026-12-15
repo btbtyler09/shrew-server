@@ -4,7 +4,7 @@
 
 Sends vllm_xargs {filler_max_run: 3} on every structured page so a vLLM server with the shrew filler-ban plugin blocks a 4th dot in a leader run (SHREW_FILLER_MAX_RUN, 0 = off).
 
-Pages are turned upright before the VLM call when the orientation detector (CNN v3, shrew-training #791) is confident (turn not 0, confidence at least 8.27). Boxes for a turned page are mapped back into the original page frame. Each page records its detection in `processing_log.pages[].orientation` (v0.5). `SHREW_AUTO_ROTATE=0` turns the detector off.
+Pages are turned upright before the VLM call when the orientation detector (CNN v4, shrew-training #791) is confident (turn not 0, confidence at least 6.366). Boxes for a turned page are mapped back into the original page frame. Each page records its detection in `processing_log.pages[].orientation` (v0.5). `SHREW_AUTO_ROTATE=0` turns the detector off.
 
 ## v0.5.4 — 2026-11-30
 

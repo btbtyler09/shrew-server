@@ -34,8 +34,10 @@ goes to the model as it is.
 `core.page_patches` from shrew TRAIN pages (never val, never eval sets). The training record (pages,
 patches, epochs, hold-out accuracy, sha256 of the file) is in the #791 report.
 
-Current file: CNN v3 (#791, 12-14), widths 24/48/64/96, 12 epochs, hold-out patch accuracy 0.857,
-sha256 `31b7aa4604e1ebfdc493ea9c6b8b9d7d7d519e3a8a3630c4978b0431f7c97e83`.
+Current file: CNN v4 (#791, 12-14), widths 24/48/64/96, 12 epochs, hold-out patch accuracy 0.865,
+sha256 `3c2400222753a362e2e84e117c2caaab6d7ebcf504434586b5c105b5641846c5`. Training data = the v3 data plus
+synthetic hard negatives (upright TRAIN pages with a sideways furniture block pasted in) and more printout pages.
+Strict threshold 6.366. CNN v3 (sha 31b7aa46..., threshold 8.27) stays at commit 788c3109.
 
 ## Determinism
 
