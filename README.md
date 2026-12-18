@@ -149,7 +149,7 @@ glyphs. PDF rendering (pdfium) and OpenCV come from the Python wheels.
 
 **Alpine / musl.** Every dependency has a musl wheel or is pure Python except
 `opencv-python-headless`. Use Alpine's own OpenCV instead and skip that one
-dependency:
+dependency. Keep `tokenizers` below 1.0 (1.0 removed `Tokenizer.encode`):
 
 ```bash
 apk upgrade --no-cache       # bring the base image's packages up to date first

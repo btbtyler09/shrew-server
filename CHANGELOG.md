@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.1 — 2026-12-18
+
+Fix: the `tokenizers` requirement is now `>=0.20,<1`. tokenizers 1.0 removed `Tokenizer.encode`, which the blank-page gate and the token budget call, so a fresh install of v0.6.0 could fail on those. No other change. The v0.6.0 Docker image is unaffected.
+
 ## v0.6.0 — 2026-12-15
 
 New model contract `v0.6`, for the model published as shrew-ocr-preview v0.6. It behaves exactly like `v0.5` (same prompts, decode settings and gates; the model was evaluated under the round name `r09`, which is also accepted and means `v0.6`). `v0.6` is the default. `v0.5` and `v0.4` stay accepted; `SHREW_CONTRACT=v0.5` serves a v0.5 model. `/health` and `processing_log.decode` name the active contract.
