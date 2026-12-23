@@ -148,6 +148,7 @@ def _clamped_scale(page, dpi: float) -> float:
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp", ".webp", ".gif"}
 OFFICE_EXTENSIONS = {".docx", ".pptx", ".doc", ".ppt", ".odt", ".odp"}
+SLIDE_EXTENSIONS = {".pptx", ".ppt", ".odp"}
 SPREADSHEET_EXTENSIONS = {".xlsx", ".xlsm", ".xls", ".ods"}
 TEXT_EXTENSIONS = {".txt", ".md", ".rtf", ".html", ".htm", ".eml", ".msg"}
 CSV_EXTENSION = ".csv"
@@ -178,6 +179,35 @@ def classify_file(file_path: str) -> str:
     raise ValueError(f"Unsupported file type: {ext}")
 
 
+# Calibri and Cambria are in no free image. Without these rules fontconfig gives
+# a typewriter font for each unknown name, and LibreOffice then puts the letters
+# of another font at its widths: gaps in the words, and letters on each other.
+_FONT_RULES = """<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">{system}</include>
+  <alias binding="same"><family>Calibri</family>
+    <accept><family>Carlito</family><family>Liberation Sans</family></accept></alias>
+  <alias binding="same"><family>Cambria</family>
+    <accept><family>Caladea</family><family>Liberation Serif</family></accept></alias>
+  <match target="pattern">
+    <test qual="all" name="family" compare="not_eq"><string>monospace</string></test>
+    <edit name="family" mode="append_last"><string>Liberation Sans</string></edit>
+  </match>
+</fontconfig>
+"""
+
+
+def font_rules(folder: str) -> str:
+    """Write the font rules for LibreOffice into the folder and give their path.
+    The rules of the system come first."""
+    from html import escape
+    path = os.path.join(folder, "shrew-fonts.conf")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(_FONT_RULES.format(system=escape(os.environ.get("FONTCONFIG_FILE") or "/etc/fonts/fonts.conf")))
+    return path
+
+
 def run_libreoffice(convert_to: str, src_path: str, outdir: str,
                     timeout: float = 120.0, binary: str = "libreoffice") -> None:
     """Run ONE isolated LibreOffice headless conversion. Shared by the
@@ -204,7 +234,8 @@ def run_libreoffice(convert_to: str, src_path: str, outdir: str,
             # writes dconf/config state under the real HOME on disk.
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, start_new_session=True, env=_scratch.child_env(home=profile))
+                text=True, start_new_session=True,
+                env={**_scratch.child_env(home=profile), "FONTCONFIG_FILE": font_rules(profile)})
         except FileNotFoundError:
             raise RuntimeError(
                 "LibreOffice is not installed. "
@@ -237,7 +268,10 @@ def convert_office_to_pdf(office_path: str, output_dir: str) -> str:
     basename = os.path.basename(office_path)
     logger.info(f"Converting {basename} to PDF via LibreOffice")
 
-    run_libreoffice("pdf", office_path, output_dir)
+    slides = os.path.splitext(basename)[1].lower() in SLIDE_EXTENSIONS
+    # Without this option a hidden slide is left out, and nothing says so.
+    run_libreoffice('pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}' if slides else "pdf",
+                    office_path, output_dir)
 
     stem = os.path.splitext(basename)[0]
     pdf_path = os.path.join(output_dir, f"{stem}.pdf")

@@ -131,7 +131,8 @@ def _format_email_preamble(
     if date:
         lines.append(f"**Date:** {date}")
     if attachments:
-        lines.append(f"**Attachments:** {', '.join(attachments)}")
+        # The reader must see that their text is not here.
+        lines.append(f"**Attachments (content not converted):** {', '.join(attachments)}")
     return "\n".join(lines)
 
 
@@ -155,7 +156,8 @@ def extract_eml(path: str) -> str:
             body_text = content.strip()
 
     attachments = [
-        a.get_filename() for a in msg.iter_attachments() if a.get_filename()
+        a.get_filename() or "forwarded message" for a in msg.iter_attachments()
+        if a.get_filename() or a.get_content_type() == "message/rfc822"
     ]
     preamble = _format_email_preamble(
         msg.get("subject"),

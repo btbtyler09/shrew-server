@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage
+from . import cell_pages, coverage, ooxml
 from .assembly import assemble_document, build_table_composite
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -1393,6 +1393,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     for chunk in added_chunks:
         _insert_chunk(doc["chunks"], chunk)
     fidelity_report = _fidelity_check(doc, file_path, output_dir, input_class)
+    if input_class == "office":
+        notes, notes_cut = _speaker_notes(file_path, output_dir, page_results)
+        cuts = [*cuts, *notes_cut]
+        for chunk in notes:
+            _insert_chunk(doc["chunks"], chunk)
 
     # Fail fast on an assembly defect (e.g. a figure with no figure_id) with a
     # descriptive error rather than a bare KeyError inside the projection.
@@ -1666,6 +1671,32 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         "incomplete_pages": [n for n, c in checks.items() if c.incomplete],
         "not_compared_pages": [n for n, c in checks.items() if not c.usable],
     }, chunks
+
+
+def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], list[dict]]:
+    """(a chunk for each slide with speaker notes, and for each hidden slide; what
+    could not be read). The page picture does not show them, so the model cannot."""
+    stem, ext = os.path.splitext(os.path.basename(file_path))
+    if ext.lower() not in rasterizer.SLIDE_EXTENSIONS:
+        return [], []
+    try:
+        if ext.lower() != ".pptx":
+            rasterizer.run_libreoffice("pptx", file_path, output_dir)
+            file_path = os.path.join(output_dir, f"{stem}.pptx")
+        slides = ooxml.slide_notes(file_path)
+    except Exception as e:  # noqa: BLE001 - the notes must never cost the slides
+        logger.warning("the speaker notes cannot be read: %s", type(e).__name__)
+        return [], [{"sheet": None, "what": "speaker_notes", "kept": 0, "total": 1}]
+    chunks = []
+    for n, slide in enumerate(slides, start=1):
+        if not any(pr["page"] == n for pr in page_results):
+            continue
+        for title, text in (("Hidden slide", "This slide is hidden in the presentation." if slide["hidden"] else ""),
+                            ("Speaker notes", slide["notes"])):
+            if text:
+                chunks.append({"chunk_id": f"p{n}_{title.split()[0].lower()}", "pages": [n], "page": n, "title": title,
+                               "content": text, "keywords": [], "section_type": "other"})
+    return chunks, []
 
 
 def _insert_chunk(chunks: list[dict], chunk: dict) -> None:

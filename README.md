@@ -734,7 +734,8 @@ Notes on the shape:
   `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000), `columns`
   (`SPREADSHEET_MAX_COLS`, 256), `images` (20 in a workbook, and pictures that
   cannot be read), `formula_values`, `pivot_data` (pivot tables whose hidden
-  copy of data is in no sheet), or `text_boxes` (they cannot be read). The text of the sheet has the same information.
+  copy of data is in no sheet), `text_boxes`, or
+  `speaker_notes` of a presentation (they cannot be read). The text of the sheet has the same information.
 - `server_version`, `model` and `contract` at the top level name what made the
   answer.
 - `processing_log.fidelity` (born-digital PDFs and office docs only) is a
@@ -969,7 +970,7 @@ output/
 | WebP | `.webp` | Single page |
 | GIF | `.gif` | First frame only |
 | Word | `.docx`, `.doc` | Converted to PDF via LibreOffice |
-| PowerPoint | `.pptx`, `.ppt` | One slide per page |
+| PowerPoint | `.pptx`, `.ppt` | One slide per page, with its speaker notes; hidden slides too |
 | OpenDocument text/presentation | `.odt`, `.odp` | Converted to PDF via LibreOffice |
 | Excel / OpenDocument spreadsheet | `.xlsx`, `.xlsm`, `.xls`, `.ods` | Extracted deterministically via openpyxl (per-sheet markdown tables + chart metadata); no transcription; semantic chunking skipped |
 | CSV | `.csv` | Rendered directly as a markdown table; no transcription; semantic chunking skipped |

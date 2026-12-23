@@ -779,44 +779,24 @@ def _pivot_data_without_source(path: str, sheet_names: list[str]) -> int:
 
 
 def _text_boxes(path: str) -> dict[str, list[str]]:
-    """{sheet name: the text of each text box or shape on it}. openpyxl does not
-    read them. The XML names are compared without namespace, so the strict format
-    is read too."""
-    import posixpath
+    """{sheet name: the text of each text box or shape on it}. openpyxl does not read them."""
     import xml.etree.ElementTree as ET
     import zipfile
 
-    def named(element, name):
-        """All elements with this name, without the second copy for old programs."""
-        for child in element:
-            local = child.tag.rsplit("}", 1)[-1]
-            if local == name:
-                yield child
-            elif local != "Fallback":
-                yield from named(child, name)
-
+    from . import ooxml
+    found: dict[str, list[str]] = {}
     with zipfile.ZipFile(path) as z:
-        names = set(z.namelist())
+        names, start = set(z.namelist()), "xl/workbook.xml"
         if not any(n.startswith("xl/drawings/") and n.endswith(".xml") for n in names):
             return {}
-
-        def links(part):
-            """{relationship id: (type, part)} of one part of the file."""
-            folder, base = posixpath.split(part)
-            rels = f"{folder}/_rels/{base}.rels"
-            return {r.get("Id"): (r.get("Type") or "", posixpath.normpath(posixpath.join("/" + folder, r.get("Target") or ""))[1:])
-                    for r in (ET.fromstring(z.read(rels)) if rels in names else ())}
-
-        found: dict[str, list[str]] = {}
-        sheets = links("xl/workbook.xml")
-        for sheet in named(ET.fromstring(z.read("xl/workbook.xml")), "sheet"):
-            _, part = sheets.get(next((v for k, v in sheet.attrib.items() if k.endswith("}id")), None), ("", ""))
-            for kind, drawing in links(part).values():
+        sheets = ooxml.links(z, start)
+        for sheet in ooxml.named(ET.fromstring(z.read(start)), "sheet"):
+            _, part = sheets.get(ooxml.relation_id(sheet), ("", ""))
+            for kind, drawing in ooxml.links(z, part).values():
                 if not kind.endswith("/drawing") or drawing not in names:
                     continue
-                for body in named(ET.fromstring(z.read(drawing)), "txBody"):
-                    lines = ["".join(t.text or "" for t in named(p, "t")) for p in named(body, "p")]
-                    text = "\n".join(line for line in lines if line.strip())
+                for body in ooxml.named(ET.fromstring(z.read(drawing)), "txBody"):
+                    text = ooxml.shape_text(body)
                     if text:
                         found.setdefault(sheet.get("name"), []).append(text)
     return found
