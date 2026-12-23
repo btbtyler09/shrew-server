@@ -477,14 +477,14 @@ async def health():
         if transport.get("tripped"):
             return JSONResponse(
                 status_code=503,
-                content={"status": "degraded", "unavailable": unavailable,
+                content={"server_version": __version__, "status": "degraded", "unavailable": unavailable,
                          "detail": (f"model backend unreachable: {transport.get('consecutive')} "
                                     "consecutive transport errors and the socket probe failed"),
                          "transport_errors": transport, "concurrency": concurrency, "scratch": scratch},
             )
         return JSONResponse(
             status_code=503,
-            content={"status": "unhealthy", "unavailable": unavailable,
+            content={"server_version": __version__, "status": "unhealthy", "unavailable": unavailable,
                      "transport_errors": transport, "concurrency": concurrency, "scratch": scratch},
         )
 
@@ -495,7 +495,7 @@ async def health():
     if streak >= EMPTY_200_ALERT_THRESHOLD:
         return JSONResponse(
             status_code=503,
-            content={"status": "degraded", "empty_200_streak": streak,
+            content={"server_version": __version__, "status": "degraded", "empty_200_streak": streak,
                      "detail": "consecutive empty completions — restart the model server",
                      "concurrency": concurrency, "scratch": scratch},
         )
@@ -515,6 +515,7 @@ async def health():
     else:
         capacity = check_output_budget(served)
     body = {
+        "server_version": __version__,
         "status": "ok",
         "empty_200_streak": streak,
         "image_transform": IMAGE_TRANSFORM,

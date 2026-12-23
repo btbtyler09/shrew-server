@@ -20,6 +20,7 @@ Fix: text that the server holds is no longer lost.
 - **Text boxes and shapes** on a sheet are read. Before, their text was lost, and nothing named it.
 - **A file with content never gives an empty answer with HTTP 200:** the new reason `no_text` (HTTP 422) names it, also for a scan of one page.
 - **Large workbooks** are read faster: hidden copies of pivot data are no longer loaded (two budgets: 30 s and 22 s before, 8 s now). A copy whose data is in no sheet is named in `content_cut`.
+- **`/health` shows `server_version`**, in every state.
 - **New fields:** `server_version`, `model`, `contract` at the top level; `processing_log.failed_page_numbers`, `fallback_page_numbers`, `content_cut`, `workbook`, `missing_text`, `missing_text_lines`, `picture_text`, `picture_text_lines`, `incomplete_pages`, `not_compared_pages`; `processing_log.pages[].source`, `model_status`, `asked_again` and `incomplete`. No field changed its name. `gates.fallback_pages` now also counts text pages that have the file's own text.
 - `SPREADSHEET_MAX_ROWS` can be set. It is also the limit for CSV.
 - The version stands in one place, `app/__init__.py`.

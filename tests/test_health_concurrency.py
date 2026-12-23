@@ -300,3 +300,15 @@ def test_vlm_gate_serializes_across_clients(monkeypatch, tmp_path):
         for f in futs:
             f.result(timeout=30)
     assert overlap == [], f"calls overlapped despite VLM_CONCURRENCY=1: {overlap}"
+
+
+@pytest.mark.parametrize("state", ["ok", "unhealthy", "degraded"])
+def test_health_names_the_version_in_every_state(api_client, monkeypatch, state):
+    """After an update, one look must say which version runs."""
+    from app import __version__
+    if state == "unhealthy":
+        monkeypatch.setattr(FakeVLMClient, "ready", False)
+    if state == "degraded":
+        monkeypatch.setattr(server_module, "empty_200_streak", lambda: 10_000)
+    body = api_client.get("/health").json()
+    assert body["status"] == state and body["server_version"] == __version__
