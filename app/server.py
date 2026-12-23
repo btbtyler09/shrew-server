@@ -69,6 +69,7 @@ from .doc_summary import validate_mode as validate_summary_mode
 from .structured_pipeline import (
     IMAGE_TRANSFORM,
     ModelBackendDownError,
+    ModelEmptyAnswersError,
     run_structured_pipeline,
 )
 from .ui import UI_HTML
@@ -923,6 +924,14 @@ async def convert(
             status_code=503,
             content={"error": str(e), "reason": "model_backend_unavailable"},
         )
+    except ModelEmptyAnswersError as e:
+        # Not a 503: the model server is up, so a caller must not hold its queue.
+        logger.error(f"Empty answers: {e}")
+        trace_status = "failed"
+        return JSONResponse(
+            status_code=502,
+            content={"error": str(e), "reason": "model_empty_answers"},
+        )
     except Exception as e:
         trace_status = "failed"
         trace.died(trace.current_phase, e)  # phase + category, never content
@@ -1068,6 +1077,10 @@ async def convert_stream(
             logger.error(f"Model backend down: {e}")
             trace_status = "failed"
             progress.emit_error(f"model_backend_unavailable: {e}")
+        except ModelEmptyAnswersError as e:
+            logger.error(f"Empty answers: {e}")
+            trace_status = "failed"
+            progress.emit_error(f"model_empty_answers: {e}")
         except Exception as e:
             trace_status = "failed"
             trace.died(trace.current_phase, e)  # phase + category, never content

@@ -137,6 +137,23 @@ def test_convert_skip_stage3_omits_stage3_keys_and_tables(api_client):
         assert key not in body
 
 
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/convert/stream"])
+def test_empty_answers_have_a_reason_of_their_own_and_are_no_outage(api_client, monkeypatch, endpoint):
+    """loader2 holds its whole queue when Shrew is away; one strange document must not do that."""
+    from app.structured_pipeline import ModelEmptyAnswersError
+
+    def run(*args, **kwargs):
+        raise ModelEmptyAnswersError("an empty answer for 2 of 2 pages")
+    monkeypatch.setattr(server_module, "run_structured_pipeline", run)
+    resp = api_client.post(endpoint, files=_upload_png())
+    assert "backend_unavailable" not in resp.text
+    if endpoint.endswith("stream"):
+        assert "model_empty_answers: an empty answer for 2 of 2 pages" in resp.text
+    else:
+        assert resp.status_code == 502
+        assert resp.json() == {"error": "an empty answer for 2 of 2 pages", "reason": "model_empty_answers"}
+
+
 def test_rasterize_lock_is_shared_between_legacy_and_structured_pipelines():
     """Proves the thread-safety fix: pipeline.py's legacy lock and the
     module-level RASTERIZE_LOCK that structured_pipeline.py wraps

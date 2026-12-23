@@ -840,7 +840,7 @@ Telemetry is advisory — a failure to write it never fails a conversion.
 
 ### Failure handling (large-document resilience)
 
-Two behaviors keep a long conversion honest when things go wrong mid-run:
+Three behaviors keep a long conversion honest when things go wrong mid-run:
 
 - **Circuit-break on a dead backend.** If the model backend (the VLM engine)
   becomes unreachable, shrew-server does **not** grind through every remaining
@@ -851,6 +851,14 @@ Two behaviors keep a long conversion honest when things go wrong mid-run:
   the failure mode of a 3,500-page book on a 12 GB GPU: vLLM's engine OOMs and
   dies ~2/3 of the way through — size `--max-num-seqs` / `--gpu-memory-utilization`
   to your VRAM to avoid it.)
+- **Empty answers for every page.** When the model server is up but gives an
+  empty answer for every page, the request ends with **HTTP 502**
+  `{"reason": "model_empty_answers"}` (on `/v1/convert/stream`: an `error`
+  event that starts with `model_empty_answers:`). Only pages with text or ink
+  count, and there must be two or more of them. A document with one such page
+  keeps the file's own text, and the page is in `fallback_page_numbers`. This is
+  not a 503: one document can cause it, so a caller should mark that document as
+  failed and go on with the next one.
 - **Readiness fails closed after transport errors.** `/health` keeps a cached
   readiness stamp so a merely *busy* backend never rejects queued work — but a
   backend whose socket has gone away (a model-serve swap, an engine crash)

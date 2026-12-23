@@ -20,13 +20,14 @@ def production_contract(monkeypatch):
     monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
 
 
-def _pdf(path, pages, mode=0):
+def _pdf(path, pages, mode=0, footer=True):
     """A small PDF with real text: one list of lines for each page."""
     objects = ["<</Type/Catalog/Pages 2 0 R>>", None, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
     kids = []
     for lines in pages:
         ops = "".join(f"BT /F1 11 Tf {mode} Tr 60 {720 - 24 * i} Td ({t}) Tj ET\n" for i, t in enumerate(lines))
-        ops += "BT /F1 8 Tf 60 20 Td (Example plant page 1) Tj ET\n"
+        if footer:
+            ops += "BT /F1 8 Tf 60 20 Td (Example plant page 1) Tj ET\n"
         objects.append(f"<</Length {len(ops)}>>stream\n{ops}endstream")
         objects.append(f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {len(objects)} 0 R"
                        "/Resources<</Font<</F1 3 0 R>>>>>>")
@@ -179,3 +180,66 @@ def test_the_added_line_stands_before_the_next_page(tmp_path):
     answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE], second]), tmp_path, client)
     text = answer["markdown"]
     assert text.index(BODY[-1]) < text.index(DATE) < text.index(second[0])
+
+
+# ---- the model answers, but with nothing (contract with loader2: this is a fault
+# of one document, never "the model server is away")
+
+SECOND = [f"Pump {n} delivers {n * 13} litres at {n * 17} bar." for n in range(1, 20)]
+
+
+def test_empty_answers_for_every_page_end_the_request(tmp_path):
+    from app.structured_pipeline import ModelBackendDownError, ModelEmptyAnswersError
+    with pytest.raises(ModelEmptyAnswersError) as e:
+        _convert(_pdf(tmp_path / "a.pdf", [BODY, SECOND]), tmp_path, Client(""))
+    assert not isinstance(e.value, ModelBackendDownError)
+    assert "2 of 2 pages" in str(e.value) and "empty" in str(e.value)
+    assert BODY[0] not in str(e.value)                                # no text of the document
+
+
+def test_empty_answers_for_every_block_of_a_text_file_end_the_request(tmp_path):
+    from app.structured_pipeline import ModelEmptyAnswersError
+    path = tmp_path / "a.txt"
+    path.write_text("\n\n".join(f"Paragraph {n}. " + " ".join(BODY) for n in range(1, 40)))
+
+    class Empty(Client):
+        def chat_completion(self, messages, **kwargs):
+            return {"choices": [{"finish_reason": "stop", "message": {"content": ""}}]}
+    with pytest.raises(ModelEmptyAnswersError):
+        _convert(path, tmp_path, Empty(""))
+
+
+def test_a_file_of_blank_pages_does_not_fail(tmp_path):
+    log = _convert(_pdf(tmp_path / "a.pdf", [[], [], []], footer=False), tmp_path, Client(""))["processing_log"]
+    assert log["total_pages"] == 3
+
+
+def test_blank_pages_do_not_count(tmp_path):
+    """One page with text and two blank ones: like a document of one page."""
+    answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE], [], []], footer=False), tmp_path, Client(""))
+    assert DATE in answer["markdown"] and answer["processing_log"]["fallback_page_numbers"] == [1]
+
+
+def test_a_page_with_only_a_few_words_counts(tmp_path):
+    from app.structured_pipeline import ModelEmptyAnswersError
+    with pytest.raises(ModelEmptyAnswersError):
+        _convert(_pdf(tmp_path / "a.pdf", [["Annex A"], ["Annex B"]], footer=False), tmp_path, Client(""))
+
+
+def test_one_page_with_empty_answers_keeps_its_text_and_is_named(tmp_path):
+    answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE]]), tmp_path, Client(""))
+    assert DATE in answer["markdown"] and answer["processing_log"]["fallback_page_numbers"] == [1]
+
+
+def test_one_good_page_is_enough_to_go_on(tmp_path):
+    client = Client(_reply(BODY), "")
+    answer = _convert(_pdf(tmp_path / "a.pdf", [BODY, SECOND]), tmp_path, client)
+    assert answer["processing_log"]["fallback_page_numbers"] == [2]
+    assert SECOND[-1] in answer["markdown"]
+
+
+def test_the_check_for_empty_answers_does_not_need_the_missing_text_check(tmp_path, monkeypatch):
+    from app.structured_pipeline import ModelEmptyAnswersError
+    monkeypatch.setenv("SHREW_MISSING_TEXT", "0")
+    with pytest.raises(ModelEmptyAnswersError):
+        _convert(_pdf(tmp_path / "a.pdf", [BODY, SECOND]), tmp_path, Client(""))

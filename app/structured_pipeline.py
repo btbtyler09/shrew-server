@@ -51,7 +51,8 @@ from .rasterizer import classify_file, prepare_pages
 from . import v05_tools
 from .latex_wrap import wrap_bare_latex
 from .contract import V05, V04, is_v05, normalize_v05
-from .structured_page import DecodePolicy, extract_page, extract_text_page, paginate_text, parse_bool
+from .structured_page import (
+    BLANK_INK_MAX, DecodePolicy, _blank_page_ink, extract_page, extract_text_page, paginate_text, parse_bool)
 from .text_extract import extract_text, read_csv
 from .spreadsheet_extract import read_workbook
 from .vlm_client import VLMClient
@@ -63,6 +64,12 @@ class ModelBackendDownError(RuntimeError):
     misleadingly-successful, mostly-empty document (GitLab #25: the vLLM
     engine died at page ~2014 of a 3,500-page book, and shrew-server ran the
     remaining ~1,490 pages into transport_error then returned HTTP 200)."""
+
+
+class ModelEmptyAnswersError(RuntimeError):
+    """The model server is up, and gave an empty answer for every page that has
+    something to read. The document is not good, and the caller must hear it. It is
+    not an outage: the server answers, and one strange document can cause this too."""
 
 
 # How many CONSECUTIVE transport failures mean the backend is gone (vs a
@@ -1274,6 +1281,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
 
     # Before pages are joined: is all text of the file in the page that has it?
     trace.phase("missing_text")
+    _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hires_images)
     ask_again = None
     if hires_images:
         other_seed = replace(decode, try1_temp=decode.try1_temp or 0.4,
@@ -1464,6 +1472,39 @@ def _source_lines(page_results, file_path, output_dir, input_class) -> dict[int,
     pages = rasterizer.extract_pdf_lines(pdf, [pr["page"] for pr in page_results])
     coverage.single_margin_lines({n: p["lines"] for n, p in pages.items()})
     return pages
+
+
+def _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hires_images) -> None:
+    """Raise ModelEmptyAnswersError when the model gave an empty answer for every
+    page with text or ink, and there are two or more of them. One page is not
+    enough to say so; it keeps its own text and is named in the answer."""
+    def is_empty(pr):
+        return (pr.get("model_status") or pr["status"]) == "empty_completion"
+
+    asked = [pr for pr in page_results if pr.get("source") != "cells"]
+    empty = [pr for pr in asked if is_empty(pr)]
+    if len(empty) < 2:
+        return
+    try:
+        source = _source_lines(page_results, file_path, output_dir, input_class) or {}
+    except Exception as e:  # noqa: BLE001 - then the ink of the page decides
+        logger.warning("empty answers: the file's own text cannot be read: %s", type(e).__name__)
+        source = {}
+
+    def has_content(pr):
+        if any(line["kind"] in ("body", "once") for line in (source.get(pr["page"]) or {}).get("lines", [])):
+            return True
+        ink = _blank_page_ink((hires_images or {}).get(pr["page"]))
+        return ink is not None and ink >= BLANK_INK_MAX
+
+    if any(not is_empty(pr) and has_content(pr) for pr in asked):
+        return
+    expected = sum(has_content(pr) for pr in empty)
+    if expected >= 2:
+        raise ModelEmptyAnswersError(
+            f"the model gave an empty answer for {expected} of {expected} pages that have text or a picture; "
+            f"the model server is up. Convert the document again; when other documents fail in the same way, "
+            f"restart the model server")
 
 
 def _compare(lines: list[dict], data: dict) -> coverage.PageCheck:
