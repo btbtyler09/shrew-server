@@ -477,3 +477,18 @@ def test_text_that_is_turned_is_not_scrambled(tmp_path, turn, matrix):
     path = _pdf(tmp_path / "a.pdf", [[f") Tj {matrix} 300 400 Tm (E-4410 REV 7"]], footer=False, turn=turn)
     lines = extract_pdf_lines(str(path), [1])[1]["lines"]
     assert [(line["text"], line["scrambled"]) for line in lines] == [("E-4410 REV 7", False)]
+
+
+def test_a_scan_with_text_and_empty_answers_for_every_page_is_an_error(tmp_path):
+    """The form of the answer decides: nothing at all is an error, a complete
+    answer without content says that there is nothing to read. The server cannot
+    see from the picture alone whether that is true, so the note stands in the text."""
+    from PIL import Image
+    from app.structured_pipeline import ModelEmptyAnswersError
+    _scan(tmp_path / "a.png")
+    page = Image.open(tmp_path / "a.png")
+    page.save(tmp_path / "a.pdf", save_all=True, append_images=[page])
+    with pytest.raises(ModelEmptyAnswersError):
+        _convert(tmp_path / "a.pdf", tmp_path, Client(""))
+    answer = _convert(tmp_path / "a.pdf", tmp_path, Client(_reply([])))
+    assert answer["markdown"].count("the model found no text on this page") == 2 == len(answer["images"])
