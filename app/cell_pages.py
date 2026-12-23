@@ -158,6 +158,9 @@ def build_pages(sheets: list[Sheet]) -> tuple[list[dict], list[dict]]:
         if sheet.notes:
             own[-1]["semantic_chunks"].append(_chunk(
                 f"Cell notes of {label}" if label else "Cell notes", "\n".join(f"- {t}" for t in sheet.notes)))
+        if sheet.texts:
+            own[-1]["semantic_chunks"].append(_chunk(
+                f"Text boxes of {label}" if label else "Text boxes", "\n\n".join(sheet.texts)))
         for i, chart in enumerate(sheet.charts):
             own += _chart_pages(chart, f"s{n}_c{i}")
         report.append({

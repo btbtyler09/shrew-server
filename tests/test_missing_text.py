@@ -386,3 +386,54 @@ def test_a_wrong_number_is_named_and_a_tag_in_a_picture_is_not_rewritten(tmp_pat
     assert answer["images"][0]["description"] == text
     named = {f["token"]: (f["closest"], f["corrected"]) for f in answer["processing_log"]["fidelity"]["flagged"]}
     assert named["9900112"] == ("990011", False) and not any(done for _, done in named.values())
+
+
+# ---- a file that has content never gives an empty answer without an error
+
+def _scan(path, blank=False):
+    from PIL import Image, ImageDraw
+    page = Image.new("RGB", (1240, 1754), "white")
+    if not blank:
+        for i, line in enumerate(BODY):
+            ImageDraw.Draw(page).text((120, 140 + 44 * i), line, fill="black", font_size=26)
+    page.save(path)
+    return path
+
+
+@pytest.mark.parametrize("reply", ["", "no JSON", _reply([])])
+def test_a_scan_of_one_page_without_an_answer_is_an_error(tmp_path, reply):
+    from app.structured_pipeline import ModelEmptyAnswersError
+    with pytest.raises(ModelEmptyAnswersError) as e:
+        _convert(_scan(tmp_path / "a.pdf"), tmp_path, Client(reply))
+    assert e.value.reason == ("model_empty_answers" if reply == "" else "no_text")
+
+
+def test_a_blank_scan_is_no_error(tmp_path):
+    answer = _convert(_scan(tmp_path / "a.png", blank=True), tmp_path, Client(""))
+    assert answer["processing_log"]["total_pages"] == 1
+
+
+def test_a_picture_without_text_is_no_error(tmp_path):
+    page = json.loads(_reply([])) | {"figures": [{"figure_id": "1", "caption": None, "description": "A pump.", "bbox": [0, 0, 1000, 1000]}]}
+    assert _convert(_scan(tmp_path / "a.png"), tmp_path, Client(json.dumps(page)))["images"][0]["description"] == "A pump."
+
+
+def test_a_text_file_with_content_and_no_text_is_an_error(tmp_path):
+    from app.structured_pipeline import NoTextError
+    page = tmp_path / "a.html"
+    page.write_text("<html><body><script>show('Pump P-3 is open')</script></body></html>")
+    with pytest.raises(NoTextError, match="no text"):
+        _convert(page, tmp_path, Client(_reply(BODY)))
+    empty = tmp_path / "b.txt"
+    empty.write_text(" \n\n")
+    assert _convert(empty, tmp_path, Client(_reply(BODY)))["processing_log"]["total_pages"] == 0
+
+
+def test_a_scan_of_one_page_without_a_model_server_is_an_outage(tmp_path):
+    from app.structured_pipeline import ModelBackendDownError
+
+    class Down(Client):
+        def chat_completion(self, *args, **kwargs):
+            raise ConnectionError("refused")
+    with pytest.raises(ModelBackendDownError):
+        _convert(_scan(tmp_path / "a.pdf"), tmp_path, Down(""))

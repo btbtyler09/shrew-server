@@ -70,6 +70,13 @@ class ModelEmptyAnswersError(RuntimeError):
     """The model server is up, and gave an empty answer for every page that has
     something to read. The document is not good, and the caller must hear it. It is
     not an outage: the server answers, and one strange document can cause this too."""
+    reason = "model_empty_answers"
+
+
+class NoTextError(ModelEmptyAnswersError):
+    """The file has content, and the answer would have no text and no picture. An
+    empty answer looks like an empty file, so the caller gets an error."""
+    reason = "no_text"
 
 
 # How many CONSECUTIVE transport failures mean the backend is gone (vs a
@@ -1219,6 +1226,10 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         )
         trace.mark_pages_done(len(page_results))
         trace.phase("transcribe_done")
+        if not total_pages and os.path.getsize(file_path):
+            with open(file_path, "rb") as f:
+                if f.read().strip():
+                    raise NoTextError("the file has content, and no text was found in it")
     else:
         trace.phase("rasterize_start")
         with rasterizer.RASTERIZE_LOCK:
@@ -1307,6 +1318,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                                      input_class, fallback_client, other_seed, doc_id)
     missing_text_report, added_chunks = _check_missing_text(
         page_results, file_path, output_dir, input_class, ask_again, config.vlm_concurrency)
+    if not added_chunks:
+        _stop_without_content(page_results, hires_images)
 
     # Model-refined table stitching needs the hires renders — image modality
     # only (text-modality tables have null bboxes and never stitch anyway).
@@ -1518,6 +1531,28 @@ def _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hir
             f"the model gave an empty answer for {expected} of {expected} pages that have text or a picture; "
             f"the model server is up. Convert the document again; when other documents fail in the same way, "
             f"restart the model server")
+
+
+def _stop_without_content(page_results, hires_images) -> None:
+    """The last check: raise when no page has text or a picture in the answer, and
+    one of them has ink on it. A blank scan is no error."""
+    if not hires_images or not page_results:
+        return
+    if any(pr["ok"] and (coverage.page_text(pr["data"]).strip() or pr["data"].get("figures")) for pr in page_results):
+        return
+    inks = [_blank_page_ink(hires_images.get(pr["page"])) for pr in page_results]
+    with_ink = sum(ink is not None and ink >= BLANK_INK_MAX for ink in inks)
+    if not with_ink:
+        return
+    kinds = sorted({str(pr.get("model_status") or pr["status"]) for pr in page_results})
+    if kinds == ["transport_error"]:
+        raise ModelBackendDownError("model backend unreachable: no page got an answer")
+    if kinds == ["empty_completion"]:
+        raise ModelEmptyAnswersError(
+            f"the model gave an empty answer for {with_ink} of {with_ink} pages that have text or a picture; "
+            f"the model server is up")
+    raise NoTextError(f"the answer would be empty, but {with_ink} of {len(page_results)} pages have text or a picture "
+                      f"(page status: {', '.join(kinds)})")
 
 
 def _compare(lines: list[dict], data: dict) -> coverage.PageCheck:

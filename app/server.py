@@ -931,7 +931,7 @@ async def convert(
         trace_status = "failed"
         return JSONResponse(
             status_code=422,
-            content={"error": str(e), "reason": "model_empty_answers"},
+            content={"error": str(e), "reason": e.reason},
         )
     except Exception as e:
         trace_status = "failed"
@@ -1081,7 +1081,7 @@ async def convert_stream(
         except ModelEmptyAnswersError as e:
             logger.error(f"Empty answers: {e}")
             trace_status = "failed"
-            progress.emit_error(f"model_empty_answers: {e}")
+            progress.emit_error(f"{e.reason}: {e}")
         except Exception as e:
             trace_status = "failed"
             trace.died(trace.current_phase, e)  # phase + category, never content

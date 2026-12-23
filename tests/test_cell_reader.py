@@ -169,3 +169,98 @@ def test_pivot_data_that_is_in_no_sheet_is_reported(tmp_path, source, total):
         z.writestr("xl/pivotCache/pivotCacheRecords1.xml", "<pivotCacheRecords/>")
     sheet = read_workbook(str(path), str(tmp_path))[-1]
     assert sheet.cut == ([{"sheet": None, "what": "pivot_data", "kept": 0, "total": 1}] if total else [])
+
+
+def _strict(source, target):
+    """The same workbook as Excel saves it with "Strict Open XML Spreadsheet"."""
+    import re
+    import zipfile
+    with zipfile.ZipFile(source) as a, zipfile.ZipFile(target, "w") as b:
+        for name in a.namelist():
+            data = a.read(name)
+            if name.startswith("xl/") or name == "_rels/.rels":
+                data = re.sub(rb'((?:xmlns(?::\w+)?|Type)=")http://schemas\.openxmlformats\.org/(?!package)(\w+)/2006/',
+                              rb"\1http://purl.oclc.org/ooxml/\2/", data)
+            b.writestr(name, data)
+
+
+def test_a_workbook_in_the_strict_format_is_read(tmp_path):
+    """openpyxl finds no sheet in such a file, and the answer was empty, with no error."""
+    from datetime import date
+    from openpyxl import Workbook, load_workbook
+    from openpyxl.chart import BarChart, Reference
+    link = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+    book = Workbook()
+    book.iso_dates = True                                       # the strict format has its dates as text
+    book.active.title = "Costs"
+    for row in (["Item", "Amount", "Due"], ["Pump P-3", 1250.4, date(2031, 3, 14)], [link, -75.1, None]):
+        book.active.append(row)
+    chart = BarChart()
+    chart.add_data(Reference(book.active, min_col=2, min_row=1, max_row=3), titles_from_data=True)
+    book.active.add_chart(chart, "F2")
+    book.create_sheet("Old prices").append(["Tank 007", 990])
+    book["Old prices"].sheet_state = "hidden"
+    book.save(tmp_path / "usual.xlsx")
+    _strict(tmp_path / "usual.xlsx", tmp_path / "strict.xlsx")
+    assert load_workbook(tmp_path / "strict.xlsx").sheetnames == []       # the fault of the library
+    usual, strict = (read_workbook(str(tmp_path / f"{n}.xlsx"), str(tmp_path)) for n in ("usual", "strict"))
+    assert strict == usual
+    assert [s.name for s in strict] == ["Costs", "Old prices"] and link in str(strict[0]) and "2031-03-14" in str(strict[0])
+    assert strict[0].charts and strict[1].hidden
+
+
+def test_a_workbook_without_a_readable_sheet_is_an_error(tmp_path):
+    import zipfile
+    from openpyxl import Workbook
+    Workbook().save(tmp_path / "a.xlsx")
+    with zipfile.ZipFile(tmp_path / "a.xlsx") as a, zipfile.ZipFile(tmp_path / "b.xlsx", "w") as b:
+        for name in a.namelist():
+            b.writestr(name, a.read(name).replace(b"http://schemas.openxmlformats.org/officeDocument/2006/relationships", b"urn:unknown")
+                       if name == "xl/workbook.xml" else a.read(name))
+    with pytest.raises(RuntimeError, match="no sheet"):
+        read_workbook(str(tmp_path / "b.xlsx"), str(tmp_path))
+
+
+def _with_text_box(source, target, shape):
+    """The first sheet gets a drawing with the shape."""
+    import zipfile
+    ns = ('xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+          'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"')
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    with zipfile.ZipFile(source) as a, zipfile.ZipFile(target, "w") as b:
+        for name in a.namelist():
+            data = a.read(name).decode()
+            if name == "xl/worksheets/sheet1.xml":
+                data = data.replace("</worksheet>", f'<drawing xmlns:r="{rel}" r:id="rId1"/></worksheet>')
+            b.writestr(name, data)
+        b.writestr("xl/drawings/drawing1.xml", f"<xdr:wsDr {ns}><xdr:absoluteAnchor>{shape}</xdr:absoluteAnchor></xdr:wsDr>")
+        b.writestr("xl/worksheets/_rels/sheet1.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   f'<Relationship Id="rId1" Type="{rel}/drawing" Target="../drawings/drawing1.xml"/></Relationships>')
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_the_text_of_a_text_box_is_read(tmp_path, strict):
+    from app import cell_pages
+    wb = openpyxl.Workbook()
+    wb.active.title = "Costs"
+    wb.active.append(["Pump P-3", 990])
+    wb.create_sheet("Other").append(["x"])
+    wb.save(tmp_path / "a.xlsx")
+    box = "<xdr:sp><xdr:txBody>{}</xdr:txBody></xdr:sp>"
+    _with_text_box(tmp_path / "a.xlsx", tmp_path / "b.xlsx", "<xdr:grpSp>" + box.format(
+        "<a:p><a:r><a:t>Approved by the </a:t></a:r><a:r><a:t>board</a:t></a:r></a:p><a:p><a:r><a:t>on 9 June 2031 &amp; later</a:t></a:r></a:p>")
+        + box.format("<a:p/>") + "</xdr:grpSp><AlternateContent><Choice/><Fallback>"
+        + box.format("<a:p><a:r><a:t>This chart is not available in your version.</a:t></a:r></a:p>") + "</Fallback></AlternateContent>")
+    if strict:
+        _strict(tmp_path / "b.xlsx", tmp_path / "c.xlsx")
+    sheets = read_workbook(str(tmp_path / ("c.xlsx" if strict else "b.xlsx")), str(tmp_path))
+    assert [s.texts for s in sheets] == [["Approved by the board\non 9 June 2031 & later"], []]
+    pages, _ = cell_pages.build_pages(sheets)
+    assert "Approved by the board\non 9 June 2031 & later" in str(pages[0]["semantic_chunks"][-1]["content"])
+
+
+def test_text_boxes_that_cannot_be_read_cost_no_cell_and_are_named(tmp_path, monkeypatch):
+    from app.spreadsheet_extract import cut_text
+    monkeypatch.setattr(se, "_text_boxes", lambda path: 1 / 0)
+    sheet = _read(tmp_path, lambda wb, ws: ws.append(["Pump P-3", 990]))[0]
+    assert sheet.rows == [["Pump P-3", "990"]] and "text boxes" in " ".join(cut_text(sheet))

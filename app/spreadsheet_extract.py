@@ -32,6 +32,33 @@ SPREADSHEET_MAX_UNCOMPRESSED_MB = float(
     os.environ.get("SPREADSHEET_MAX_UNCOMPRESSED_MB", "512"))
 
 
+_STRICT = b"http://purl.oclc.org/ooxml/"
+_STRICT_NAME = re.compile(rb"""((?:xmlns(?::[\w.-]+)?|Type|uri)\s*=\s*["'])http://purl\.oclc\.org/ooxml/(\w+)/""")
+
+
+def _usual_names(path: str):
+    """The path, or for a workbook in the "Strict Open XML" format a copy in
+    memory with the usual XML names. openpyxl knows only those: it finds no sheet
+    in a strict file, and says nothing. The text of the cells is not changed."""
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            if "xl/workbook.xml" not in z.namelist() or _STRICT not in z.read("xl/workbook.xml"):
+                return path
+            copy = io.BytesIO()
+            with zipfile.ZipFile(copy, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+                for item in z.infolist():
+                    data = z.read(item)
+                    if item.filename.endswith((".xml", ".rels", ".vml")):
+                        data = _STRICT_NAME.sub(rb"\1http://schemas.openxmlformats.org/\2/2006/", data)
+                    out.writestr(item.filename, data)
+    except (zipfile.BadZipFile, OSError):
+        return path                     # the loader has its own error for this
+    copy.seek(0)
+    return copy
+
+
 def load_book(path: str, data_only: bool = False):
     """openpyxl's load_workbook without the pivot caches.
 
@@ -50,7 +77,7 @@ def load_book(path: str, data_only: bool = False):
             super().read_workbook()
             self.parser.__class__ = Parser
 
-    reader = Reader(path, data_only=data_only)
+    reader = Reader(_usual_names(path), data_only=data_only)
     reader.read()
     return reader.wb
 
@@ -255,6 +282,7 @@ class Sheet:
     rows: list[list[str]] = field(default_factory=list)
     charts: list[str] = field(default_factory=list)    # markdown, see _render_chart
     notes: list[str] = field(default_factory=list)     # "B2: text of the cell note"
+    texts: list[str] = field(default_factory=list)     # the text of text boxes and shapes
     cut: list[dict] = field(default_factory=list)      # {"what", "kept", "total"}
     hidden_rows: int = 0                               # kept in ``rows``, counted here
     hidden_columns: int = 0
@@ -700,6 +728,8 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
         raise RuntimeError(
             f"Failed to load workbook {os.path.basename(path)}: {e}"
         )
+    if not wb.sheetnames:               # an empty answer would look like an empty file
+        raise RuntimeError(f"Failed to load workbook {os.path.basename(path)}: no sheet could be read")
     formulas = _formula_texts(work_path) if _has_formula_without_value(work_path) else {}
 
     sheets: list[Sheet] = []
@@ -711,6 +741,12 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
             sheets.append(sheet)
     finally:
         wb.close()
+    try:
+        for name, texts in _text_boxes(work_path).items():
+            next(s for s in sheets if s.name == name).texts = texts
+    except Exception as e:  # noqa: BLE001 - a strange drawing must not cost the cells
+        logger.warning("the text boxes of the workbook cannot be read: %s", type(e).__name__)
+        sheets[0].cut.append({"sheet": None, "what": "text_boxes", "kept": 0, "total": 1})
     pivots = _pivot_data_without_source(work_path, [s.name for s in sheets])
     if pivots:
         sheets[-1].cut.append({"sheet": None, "what": "pivot_data", "kept": 0, "total": pivots})
@@ -742,6 +778,50 @@ def _pivot_data_without_source(path: str, sheet_names: list[str]) -> int:
     return count
 
 
+def _text_boxes(path: str) -> dict[str, list[str]]:
+    """{sheet name: the text of each text box or shape on it}. openpyxl does not
+    read them. The XML names are compared without namespace, so the strict format
+    is read too."""
+    import posixpath
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    def named(element, name):
+        """All elements with this name, without the second copy for old programs."""
+        for child in element:
+            local = child.tag.rsplit("}", 1)[-1]
+            if local == name:
+                yield child
+            elif local != "Fallback":
+                yield from named(child, name)
+
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        if not any(n.startswith("xl/drawings/") and n.endswith(".xml") for n in names):
+            return {}
+
+        def links(part):
+            """{relationship id: (type, part)} of one part of the file."""
+            folder, base = posixpath.split(part)
+            rels = f"{folder}/_rels/{base}.rels"
+            return {r.get("Id"): (r.get("Type") or "", posixpath.normpath(posixpath.join("/" + folder, r.get("Target") or ""))[1:])
+                    for r in (ET.fromstring(z.read(rels)) if rels in names else ())}
+
+        found: dict[str, list[str]] = {}
+        sheets = links("xl/workbook.xml")
+        for sheet in named(ET.fromstring(z.read("xl/workbook.xml")), "sheet"):
+            _, part = sheets.get(next((v for k, v in sheet.attrib.items() if k.endswith("}id")), None), ("", ""))
+            for kind, drawing in links(part).values():
+                if not kind.endswith("/drawing") or drawing not in names:
+                    continue
+                for body in named(ET.fromstring(z.read(drawing)), "txBody"):
+                    lines = ["".join(t.text or "" for t in named(p, "t")) for p in named(body, "p")]
+                    text = "\n".join(line for line in lines if line.strip())
+                    if text:
+                        found.setdefault(sheet.get("name"), []).append(text)
+    return found
+
+
 def cut_text(sheet: Sheet) -> list[str]:
     """One sentence for each cut of a sheet, for the reader of the text."""
     where = f"Sheet {sheet.name}: " if sheet.name else ""
@@ -750,6 +830,8 @@ def cut_text(sheet: Sheet) -> list[str]:
         if c["what"] == "pivot_data":
             out.append(f"{c['total']} pivot tables of this workbook have a hidden copy of data that is in no sheet. "
                        "That data is not in this text.")
+        elif c["what"] == "text_boxes":
+            out.append("The text boxes of this workbook cannot be read. Their text is not in this text.")
         elif c["what"] == "formula_values":
             out.append(f"{where}{c['total']} formulas have no stored value in the file. "
                        f"The cells are marked with \"no stored value\".")

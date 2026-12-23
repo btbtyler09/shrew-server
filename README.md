@@ -733,8 +733,8 @@ Notes on the shape:
   when nothing is cut: `{"sheet", "what", "kept", "total"}`, where `what` is
   `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000), `columns`
   (`SPREADSHEET_MAX_COLS`, 256), `images` (20 in a workbook, and pictures that
-  cannot be read), `formula_values`, or `pivot_data` (pivot tables whose hidden
-  copy of data is in no sheet). The text of the sheet has the same information.
+  cannot be read), `formula_values`, `pivot_data` (pivot tables whose hidden
+  copy of data is in no sheet), or `text_boxes` (they cannot be read). The text of the sheet has the same information.
 - `server_version`, `model` and `contract` at the top level name what made the
   answer.
 - `processing_log.fidelity` (born-digital PDFs and office docs only) is a
@@ -866,11 +866,17 @@ Three behaviors keep a long conversion honest when things go wrong mid-run:
   empty answer for every page, the request ends with **HTTP 422**
   `{"reason": "model_empty_answers"}` (on `/v1/convert/stream`: an `error`
   event that starts with `model_empty_answers:`). Only pages with text or ink
-  count, and there must be two or more of them. A document with one such page
-  keeps the file's own text, and the page is in `fallback_page_numbers`. This is
+  count. A document with one such page keeps the file's own text, and the page is
+  in `fallback_page_numbers`; without a text of its own (a scan) it is this error
+  too. This is
   not a 5xx: one document can cause it, so a caller should mark that document as
   failed and go on with the next one. A gateway may also give every 5xx the
   meaning "cannot be reached".
+- **A file with content never gives an empty answer.** When the answer would have
+  no text and no picture for another reason (the model gave no usable answer for
+  any page, or no text was found in an HTML file), the request ends with **HTTP
+  422** `{"reason": "no_text"}`. A workbook without a readable sheet is an error
+  too. An empty file and a blank scan are no errors.
 - **Readiness fails closed after transport errors.** `/health` keeps a cached
   readiness stamp so a merely *busy* backend never rejects queued work — but a
   backend whose socket has gone away (a model-serve swap, an engine crash)
