@@ -8,7 +8,8 @@ holds the text itself, each line is compared with the page:
   be added, because it is certain that the page does not have it.
 - "doubtful": the words are there, but not in this order, or a number of the line
   is gone. The model may have written the line in another form ("4 March 2031"
-  for "03/04/2031"). Such a line is only reported.
+  for "03/04/2031"). Such a line is only reported, unless it is a sentence whose
+  words stand far apart: then they belong to other sentences.
 
 Only words and numbers count. Markup, punctuation, letter case and the targets of
 links do not.
@@ -30,14 +31,32 @@ _TAG = re.compile(r"</?[A-Za-z][^<>]{0,1000}>")
 _CODE_MARK = re.compile(r"\s*(?:```+|~~~+)[^`]*$")
 _WORD = re.compile(r"[^\W_]+")
 _MIN_SAME_ORDER = 0.8       # share of the word triples of a line that make it "present"
-_MIN_JOINED = 12            # letters: shorter lines are only compared word by word
+_MAX_CLOSE = 0.75           # share of the words that a lost sentence has close together
+_TABLE = re.compile(r"<table.*?</table>", re.I | re.S)
+_MIN_JOINED = 8             # letters: shorter lines are only compared word by word
 
 
+# Formulas: the answer has LaTeX ("$W_2\\sigma$") where the file has "W2σ".
+_GREEK = {name: chr(0x3B1 + i) for i, name in enumerate(
+    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho - sigma tau upsilon phi chi psi omega".split())
+    if name != "-"}
+_LATEX_SIGN = {"times": "×", "pm": "±", "cdot": "·", "to": "→", "rightarrow": "→", "in": "∈", "approx": "≈", "leq": "≤", "geq": "≥"}
+_LATEX_NAMES = {**_GREEK, **{k.capitalize(): v for k, v in _GREEK.items()}, "varepsilon": "ε", "varphi": "φ", **_LATEX_SIGN, **dict.fromkeys(
+    "mathcal mathbf mathbb mathrm mathit mathsf boldsymbol bm text textbf textit textrm operatorname left right frac dfrac tfrac "
+    "sqrt sum prod int cdots ldots dots mp neq ne sim equiv notin leftarrow infty partial nabla hat bar tilde vec quad qquad "
+    "ast star oplus otimes top ell prime".split(), " ")}
+_LATEX = re.compile(r"\\(" + "|".join(sorted(_LATEX_NAMES, key=len, reverse=True)) + r")(?![A-Za-z])")
+_SUBSCRIPT = re.compile(r"(?<=[^\W_])_\{?([^\W_]+)\}?")
+_ESCAPED = re.compile(r"\\([_*#\[\]()~`])")      # "MAX\\_FLOW" in Markdown
+# Signs of a formula: one of these signs, Greek letters beside Latin ones ("λcoord"),
+# or a single small word on its line ("noobj").
+_FORMULA = re.compile(r"[=×±→←∈≈≤≥∑∏∫√∂∇∞]|[A-Za-z].*[\u0370-\u03ff]|[\u0370-\u03ff].*[A-Za-z]|^\s*[a-z]+\s*$")
 _WRITTEN_BREAK = re.compile(r"\\[nrt]")      # a backslash and a letter, as in program code
 
 
 def words(text: str) -> list[str]:
-    text = _WRITTEN_BREAK.sub(" ", text or "")
+    text = _ESCAPED.sub(r"\1", _LATEX.sub(lambda m: _LATEX_NAMES[m[1]], text or ""))
+    text = _SUBSCRIPT.sub(r"\1", _WRITTEN_BREAK.sub(" ", text))
     text = _TAG.sub(" ", _LINK_TARGET.sub("] ", text))
     return _WORD.findall(unicodedata.normalize("NFKC", html.unescape(text)).casefold())
 
@@ -73,6 +92,8 @@ class PageIndex:
         self.spaced = f" {' '.join(found)} "
         self.joined = "".join(found)
         self.triples = set(zip(found, found[1:], found[2:]))
+        self.words = found
+        self.table_words = set(words(" ".join(_TABLE.findall(text))))
 
     def state(self, line: str) -> str:
         parts = words(line)
@@ -105,6 +126,29 @@ _VOWELS = "aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýœąęėě�
 _NO_VOWEL_RUN = re.compile(f"[^{_VOWELS}]{{5,}}")
 _LONG_WORD = 40
 _PAGE_NUMBER = re.compile(r"\bpage\s*\d+|\b\d+\s*(?:of|/)\s*\d+\b|^\W*\d+\W*$", re.I)
+
+
+def _is_lost_sentence(index: PageIndex, line: str) -> bool:
+    """A sentence whose words are all in the page, but nowhere close together:
+    they belong to other sentences. A date or a name in another form leaves most
+    words close together. A line across the cells of a table does not, so a line
+    whose words are in a table is never sure."""
+    parts = words(line)
+    if len(parts) < 10 or len(_SMALL_WORD.findall(line)) < 4 or line.count("|") > 1:
+        return False
+    if sum(w in index.table_words for w in parts) >= 0.7 * len(parts):
+        return False
+    need, have, size = Counter(parts), Counter(), len(parts) + max(3, len(parts) // 4)
+    hit = best = 0
+    for i, word in enumerate(index.words):
+        have[word] += 1
+        hit += have[word] <= need[word]
+        if i >= size:
+            old = index.words[i - size]
+            hit -= have[old] <= need[old]
+            have[old] -= 1
+        best = max(best, hit)
+    return best < _MAX_CLOSE * len(parts)
 
 
 def is_sound(text: str) -> bool:
@@ -195,15 +239,37 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
             size += len(text)
             gone += len(text) if state != PRESENT else 0
         if state != PRESENT:
-            found.append({"text": text, "sure": state == MISSING and kind == "body"})
+            sure = not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, line.get("compare", text)))
+            found.append({"text": text, "sure": sure and kind == "body"})
     return PageCheck(True, found, gone / size if size else 0.0, labels)
 
 
 def single_margin_lines(pages: dict[int, list[dict]]) -> None:
-    """A line in the header or footer place that stands on one page only, and has
-    no page number, is perhaps text of the page: its kind becomes "once"."""
+    """Settle what is a running header or footer.
+
+    A line just inside the page that stands at the same place on three pages or
+    more, or on both pages of a document with two, is one too: its kind becomes "margin". A line in the header or footer
+    place that stands on one page only, and has no page number, is perhaps text
+    of the page: its kind becomes "once"."""
     def key(line):
         return re.sub(r"\d+", "#", line["text"])
+
+    def spots(line):
+        """The text with its height on the page, and the next step up and down."""
+        y = line["at"][1]
+        return [(key(line), y // 10 + step) for step in (-1, 0, 1)]
+    near = {id(line): n for n, lines in pages.items() for line in lines
+            if line["kind"] == "body" and line.get("at") and not 120 < line["at"][1] < 880}
+    where: dict[tuple, set] = {}
+    for n, lines in pages.items():
+        for line in lines:
+            if id(line) in near:
+                for spot in spots(line):
+                    where.setdefault(spot, set()).add(n)
+    for lines in pages.values():
+        for line in lines:
+            if id(line) in near and len(where[spots(line)[1]]) >= min(3, max(2, len(pages))):
+                line["kind"] = "margin"
     margin = [(key(line), n) for n, lines in pages.items() for line in lines if line["kind"] == "margin"]
     count = Counter(k for k, _ in set(margin))
     for lines in pages.values():

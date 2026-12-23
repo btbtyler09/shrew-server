@@ -186,3 +186,105 @@ SHIFTED = "".join(chr(ord(c) - 29) if c.isalpha() else c for c in " ".join(GOOD[
 ])
 def test_text_that_can_be_read_is_sound_in_any_language(text, sound):
     assert is_sound(text) is sound
+
+
+# ---- a lost sentence whose words all stand in other sentences of the page
+
+ALIKE = ["The design lead confirms the access dates with the owner before the next gate.",
+         "The cost engineer holds a readiness review with all trades at the end of each reporting period.",
+         "The safety manager closes the inspection points and names one person for each step.",
+         "The quality manager records each open point in the action register when the package is complete.",
+         "The site superintendent updates the forecast before the monthly review as part of the weekly routine."]
+LOST = "The quality manager holds a readiness review with all trades and names one person for each step."
+
+
+def test_a_lost_sentence_made_of_known_words_is_sure():
+    assert _missing(_lines(*ALIKE, LOST), _page(" ".join(ALIKE))) == [(LOST, True)]
+
+
+def test_a_sentence_in_another_form_is_not_added():
+    line = "The completion date of the new pump house changes from 02/05/2031 to 09/06/2031 as agreed."
+    answer = "The completion date of the new pump house changes from 2 May 2031 to 9 June 2031 as agreed."
+    assert all(not sure for _, sure in _missing(_lines("Clean the tank.", line), _page("Clean the tank. " + answer)))
+
+
+CELLS = ["The supplier delivers twelve new pumps and sends a copy of each test report to the plant",
+         "The owner checks every report within ten days and tells the supplier about each open point",
+         "The payment follows in thirty days after the last report without any open point"]
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_a_row_across_long_cells_is_not_added(inline):
+    """The PDF gives "first line of cell 1, first line of cell 2, ..." as one line."""
+    parts = [c.split() for c in CELLS]
+    rows = [" ".join(" ".join(p[i:i + 5]) for p in parts) for i in (0, 5, 10)]
+    table = "<table><tr>" + "".join(f"<td>{c}</td>" for c in CELLS) + "</tr></table>"
+    data = _page("Terms of the order. " + (table if inline else ""))
+    if not inline:
+        data["tables"] = [{"caption": None, "html": table, "description": None}]
+    assert all(not sure for _, sure in _missing(_lines("Terms of the order.", *rows), data))
+
+
+def test_a_row_of_a_markdown_table_is_not_added():
+    row = "| the pump house and the tank | checks every report within ten days | the payment follows after the report |"
+    answer = "the pump house and the tank " + "x " * 60 + "checks every report within ten days " + "x " * 60 + "the payment follows after the report"
+    assert all(not sure for _, sure in _missing(text_lines("Terms.\n" + row), _page("Terms. " + answer)))
+
+
+# ---- formulas, running headers
+
+@pytest.mark.parametrize("line, answer", [
+    ("that has two layers, F = W2σ(W1x) in which σ denotes the gate", r"that has two layers, $\mathcal{F} = W_2\sigma(W_{1}\mathbf{x})$ in which $\sigma$ denotes the gate"),
+    ("where wc : Ω → R is the weight map", r"where $w_c : \Omega \rightarrow \mathbb{R}$ is the weight map"),
+    ("queries of dimension dk and values", "queries of dimension $d_k$ and values"),
+    ("filters of 3×3 and 60 ± 4 steps", r"filters of $3\times3$ and $60 \pm 4$ steps"),
+    ("the file pump_list and the path C:\\new\\tables", "the file pump_list and the path C:\\new\\tables"),
+])
+def test_a_formula_in_latex_is_the_same_text(line, answer):
+    assert _missing(_lines("Clean the tank.", line), _page("Clean the tank. " + answer)) == []
+
+
+@pytest.mark.parametrize("line", ["z0 = [xclass; x", "1×1, 1024", "vt−1 ≈ (1 − β2)·gradient"])
+def test_a_line_with_a_formula_is_never_sure(line):
+    assert all(not sure for _, sure in _missing(_lines("Clean the tank.", line), _page("Clean the tank.")))
+
+
+def test_a_header_below_the_margin_that_repeats_is_a_header():
+    pages = {n: [_placed("Example conference report 2031", 200, 58), _placed(f"Text of page {n}.", 100, 200 + n),
+                 _placed(str(n), 500, 921)] for n in range(1, 5)}
+    single_margin_lines(pages)
+    assert [[line["kind"] for line in lines] for lines in pages.values()] == [["margin", "body", "margin"]] * 4
+
+
+def test_a_line_that_repeats_in_the_middle_or_on_two_pages_is_text():
+    pages = {n: [_placed("Purchases placed this month", 100, 400)] + ([_placed("Annex of the order", 100, 70)] if n < 3 else [])
+             for n in range(1, 5)}
+    single_margin_lines(pages)
+    assert {line["kind"] for lines in pages.values() for line in lines} == {"body"}
+
+
+def test_an_escaped_mark_in_markdown_is_no_letter():
+    block = "Terms.\n### pump.\\_\\_(str, arg)\nSet `MAX\\_FLOW` first."
+    assert _text_missing(block, "Terms. pump.__(str, arg) Set MAX_FLOW first.") == []
+
+
+@pytest.mark.parametrize("line", ["λcoordXS2", "+ λnoobjXS2", "noobj"])
+def test_a_piece_of_a_formula_is_never_sure(line):
+    assert all(not sure for _, sure in _missing(_lines("Clean the tank.", line), _page("Clean the tank.")))
+
+
+@pytest.mark.parametrize("line", ["Duties", "APPROVED", "PMP-4711"])
+def test_a_heading_of_one_word_is_sure(line):
+    assert _missing(_lines("Clean the tank.", line), _page("Clean the tank.")) == [(line, True)]
+
+
+def test_a_word_header_on_both_pages_of_a_short_document_is_a_header():
+    pages = {n: [_placed("Example plant - weekly report", 120, 54), _placed(f"Text of page {n}.", 120, 300)] for n in (1, 2)}
+    single_margin_lines(pages)
+    assert [[line["kind"] for line in lines] for lines in pages.values()] == [["margin", "body"]] * 2
+
+
+def test_gaps_inside_words_do_not_matter():
+    """The PDF of a slide can have them."""
+    lines = _lines("Clean the tank.", "$6. 80 mi l l i on", "i n Mar ch 2031", "Saf et y f i r st")
+    assert _missing(lines, _page("Clean the tank. Cost: $6.80 million, state in March 2031. Safety first")) == []

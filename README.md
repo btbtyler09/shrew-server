@@ -692,9 +692,11 @@ Notes on the shape:
     the answer. **Added lines stand at the end of their page, not in their
     place**, in a chunk with the title "From the file's own text: left out by
     the conversion". `"added": false`: the line is only named, because its
-    words are on the page in another order, or because it is white text or
+    words are on the page in another order (a sentence whose words stand far
+    apart is added), or because it is white text or
     stands once in the header or footer place, or because only a few letters are
-    missing ("dk" can be `$d_k$` in the answer). In a text file, HTML code and the
+    missing ("dk" can be `$d_k$` in the answer), or because the line has a
+    formula. In a text file, HTML code and the
     addresses of links do not count as text.
   - `picture_text` names the labels inside a figure that the answer does not
     have, for example the tags on a drawing or the numbers on the axis of a plot

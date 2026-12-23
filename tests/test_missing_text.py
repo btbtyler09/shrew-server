@@ -310,3 +310,10 @@ def test_the_place_of_a_line_is_where_its_ink_is_on_the_shown_page(tmp_path, tur
     y, x = ink.mean(axis=0) / [height, width] * 1000
     x0, y0, x1, y1 = extract_pdf_lines(str(path), [1])[1]["lines"][0]["at"]
     assert abs((x0 + x1) / 2 - x) < 12 and abs((y0 + y1) / 2 - y) < 12
+
+
+def test_a_word_divided_at_the_end_of_a_line_is_one_word(tmp_path):
+    """The PDF text has an invisible hyphen in such a word."""
+    from app.rasterizer import clean_line
+    assert clean_line("sug\x02gesting that iden\ufffetity map\u00adpings") == "suggesting that identity mappings"
+    assert clean_line("  Pump \x00 P-3  ") == "Pump P-3"

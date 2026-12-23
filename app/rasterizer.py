@@ -516,6 +516,12 @@ def _pdftext_worker(pdf_path: str) -> str:
 _HEADER_END, _FOOTER_START = 0.05, 0.93
 
 
+def clean_line(text: str) -> str:
+    """One line of PDF text: a word that is divided at the end of a line has an
+    invisible hyphen (U+0002, U+FFFE or the soft hyphen), which goes out."""
+    return " ".join(text.translate({0: None, 2: None, 0xFFFE: None, 0xAD: None}).split())
+
+
 def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     """{page: {"scan", "lines"}}: the lines of the text layer, each with
     ``kind``: "body", "margin" (running header or footer place), "white" (white
@@ -571,7 +577,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                             current.append(char)
                             continue
                         if first is not None:
-                            lines.append({"text": " ".join("".join(current).split()), "kind": kind(first),
+                            lines.append({"text": clean_line("".join(current)), "kind": kind(first),
                                           "at": [round(1000 * v) for v in (*spot(first), *spot(last))]})
                         current, first = [], None
                 finally:
