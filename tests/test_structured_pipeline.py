@@ -289,7 +289,8 @@ def test_csv_routes_through_the_text_modality_not_rasterization(tmp_path):
     assert result.structured_json["semantic_chunks"]
 
 
-def test_large_text_input_is_paginated_into_page_sized_requests(tmp_path):
+def test_large_text_input_is_paginated_into_page_sized_requests(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHREW_MISSING_TEXT", "0")      # the stand-in's page has none of the text
     """The text arm only ever saw page-sized input, so a big extraction is
     split into several requests rather than sent as one giant message."""
     doc_path = tmp_path / "big.md"
@@ -320,7 +321,8 @@ def _numbered_blocks_doc(tmp_path, n=10):
     return doc_path
 
 
-def test_text_modality_honors_page_range_before_scheduling(tmp_path):
+def test_text_modality_honors_page_range_before_scheduling(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHREW_MISSING_TEXT", "0")      # the stand-in's page has none of the text
     """pages=1-3 on a many-block workbook must schedule model work for blocks
     1-3 only, never the whole document (prod: an .xlsm expanded to ~3,500 text
     pages and every block was submitted, exhausting OCR capacity)."""
@@ -358,7 +360,8 @@ def test_text_modality_page_range_preserves_original_page_numbers(tmp_path):
     assert "MARK01" not in seen and "MARK04" not in seen
 
 
-def test_text_modality_page_range_clamps_past_the_end(tmp_path):
+def test_text_modality_page_range_clamps_past_the_end(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHREW_MISSING_TEXT", "0")      # the stand-in's page has none of the text
     """A range that runs past the last block clamps to the document, and one
     that starts past the end schedules nothing (no error)."""
     doc_path = _numbered_blocks_doc(tmp_path, n=4)

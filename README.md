@@ -692,11 +692,13 @@ Notes on the shape:
     place**, in a chunk with the title "From the file's own text: left out by
     the conversion". `"added": false`: the line is only named, because its
     words are on the page in another order, or because it is white text or
-    stands once in the header or footer place. Lines of text files are only
-    named.
+    stands once in the header or footer place. In a text file, HTML code and the
+    addresses of links do not count as text.
   - `incomplete_pages`: the file's text is good, and the answer has less than
     half of it. The model was asked a second time, and the better answer is
-    used. These pages are also in `fallback_page_numbers`.
+    used. These pages are also in `fallback_page_numbers`. A block of a text
+    file that stays incomplete gets the file's own text (`model_status`
+    `incomplete`).
   - `not_compared_pages`: there is nothing to compare with. The page is a scan,
     has no text, or its text is broken (no letters, no spaces, a wrong
     character table).
@@ -852,13 +854,14 @@ Three behaviors keep a long conversion honest when things go wrong mid-run:
   dies ~2/3 of the way through — size `--max-num-seqs` / `--gpu-memory-utilization`
   to your VRAM to avoid it.)
 - **Empty answers for every page.** When the model server is up but gives an
-  empty answer for every page, the request ends with **HTTP 502**
+  empty answer for every page, the request ends with **HTTP 422**
   `{"reason": "model_empty_answers"}` (on `/v1/convert/stream`: an `error`
   event that starts with `model_empty_answers:`). Only pages with text or ink
   count, and there must be two or more of them. A document with one such page
   keeps the file's own text, and the page is in `fallback_page_numbers`. This is
-  not a 503: one document can cause it, so a caller should mark that document as
-  failed and go on with the next one.
+  not a 5xx: one document can cause it, so a caller should mark that document as
+  failed and go on with the next one. A gateway may also give every 5xx the
+  meaning "cannot be reached".
 - **Readiness fails closed after transport errors.** `/health` keeps a cached
   readiness stamp so a merely *busy* backend never rejects queued work — but a
   backend whose socket has gone away (a model-serve swap, an engine crash)

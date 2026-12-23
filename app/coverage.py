@@ -23,16 +23,31 @@ from dataclasses import dataclass, field
 
 PRESENT, MISSING, DOUBTFUL = "present", "missing", "doubtful"
 
-_LINK_TARGET = re.compile(r"\]\([^)\s]*(?:\s+\"[^\"]*\")?\)")
-_TAG = re.compile(r"</?[A-Za-z][^<>]*>")
+_LINK_TARGET = re.compile(r"\]\(\s*[^)\s]*(?:\s+\"[^\"]*\")?\)")
+_TAG = re.compile(r"</?[A-Za-z][^<>]{0,1000}>")
 _WORD = re.compile(r"[^\W_]+")
 _MIN_SAME_ORDER = 0.8       # share of the word triples of a line that make it "present"
 _MIN_JOINED = 12            # letters: shorter lines are only compared word by word
 
 
+_WRITTEN_BREAK = re.compile(r"\\[nrt]")      # a backslash and a letter, as in program code
+
+
 def words(text: str) -> list[str]:
-    text = _TAG.sub(" ", _LINK_TARGET.sub("] ", text or ""))
+    text = _WRITTEN_BREAK.sub(" ", text or "")
+    text = _TAG.sub(" ", _LINK_TARGET.sub("] ", text))
     return _WORD.findall(unicodedata.normalize("NFKC", html.unescape(text)).casefold())
+
+
+def text_lines(block: str) -> list[dict]:
+    """The lines of a text file for check_page. HTML code and link addresses can
+    go over more than one line, so they are taken out before the text is split;
+    "text" stays the line as it stands in the file."""
+    def out(match):
+        return " " + "\n" * match[0].count("\n")
+    plain = _TAG.sub(out, _LINK_TARGET.sub(lambda m: "]" + out(m), block))
+    return [{"text": line.strip(), "compare": bare, "kind": "body"}
+            for line, bare in zip(block.split("\n"), plain.split("\n")) if line.strip()]
 
 
 def page_text(data: dict) -> str:
@@ -139,7 +154,7 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
         if kind not in ("body", "white", "once") or text in seen:
             continue
         seen.add(text)
-        state = index.state(text)
+        state = index.state(line.get("compare", text))
         if kind == "body":
             size += len(text)
             gone += len(text) if state != PRESENT else 0

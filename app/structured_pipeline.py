@@ -1282,12 +1282,15 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # Before pages are joined: is all text of the file in the page that has it?
     trace.phase("missing_text")
     _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hires_images)
+    other_seed = replace(decode, try1_temp=decode.try1_temp or 0.4,
+                         seed_policy=decode.seed_policy + 1 if isinstance(decode.seed_policy, int)
+                         else "random" if decode.seed_policy == "random" else _SECOND_ASK_SEED)
+    blocks = {pr["page"]: pr["block"] for pr in page_results if pr.get("block")}
     ask_again = None
-    if hires_images:
-        other_seed = replace(decode, try1_temp=decode.try1_temp or 0.4,
-                             seed_policy=decode.seed_policy + 1 if isinstance(decode.seed_policy, int)
-                             else "random" if decode.seed_policy == "random" else _SECOND_ASK_SEED)
-
+    if blocks:
+        def ask_again(page_no):
+            return _process_one_text_page(page_no, blocks[page_no], client, other_seed, doc_id)
+    elif hires_images:
         def ask_again(page_no):
             return _process_one_page(page_no, hires_images[page_no], config, output_dir, client,
                                      input_class, fallback_client, other_seed, doc_id)
@@ -1463,8 +1466,7 @@ _SECOND_ASK_SEED = 622
 def _source_lines(page_results, file_path, output_dir, input_class) -> dict[int, dict] | None:
     """{page: {"scan", "lines"}} from the file itself; None for a picture."""
     if input_class in TEXT_CLASSES:
-        return {pr["page"]: {"scan": False, "lines": [{"text": line.strip(), "kind": "body"}
-                                                      for line in pr["block"].splitlines() if line.strip()]}
+        return {pr["page"]: {"scan": False, "lines": coverage.text_lines(pr["block"])}
                 for pr in page_results if pr.get("block")}
     pdf = _text_layer_pdf(file_path, output_dir, input_class)
     if pdf is None:
@@ -1529,8 +1531,9 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
       (``ask_again``), and the better answer is used. When it is still incomplete,
       it is named in ``incomplete_pages`` and with the fallback pages.
     - A failed page of a PDF with good text gets that text.
+    - A block of a text file that stays incomplete gets the text of the file.
     - A line that is surely missing goes on the returned list of chunks, for the
-      end of its page. Other lines are only reported. Text files: only reported.
+      end of its page. Other lines are only reported.
 
     Page results are changed in place. Returns (report, chunks); the report is
     None when the file has no text of its own to compare. Never fails a
@@ -1539,7 +1542,8 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     mode = os.environ.get("SHREW_MISSING_TEXT", "add").strip().lower()
     if mode in ("0", "off", "false"):
         return None, []
-    add = mode != "report" and input_class not in TEXT_CLASSES
+    add = mode != "report"
+    is_text = input_class in TEXT_CLASSES
     try:
         source = _source_lines(page_results, file_path, output_dir, input_class)
     except Exception as e:  # noqa: BLE001 - a check must never cost the document
@@ -1554,7 +1558,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         page = source.get(pr["page"]) or {"scan": True, "lines": []}
         if pr["ok"] and pr["source"] == "model":
             checks[pr["page"]] = coverage.PageCheck() if page["scan"] else _compare(page["lines"], pr["data"])
-        elif not pr["ok"] and add and not outage and not page["scan"]:
+        elif not pr["ok"] and add and not is_text and not outage and not page["scan"]:
             text = coverage.own_text(page["lines"])
             if coverage.is_sound(text):
                 _use_own_text(pr, text)
@@ -1585,7 +1589,14 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         if check is None:
             continue
         pr["incomplete"] = check.incomplete
+        if check.incomplete and is_text and add:
+            # The block is exact and in order: better than a short answer with lines after it.
+            pr.update(status="file_text", source="file_text", model_status="incomplete",
+                      data=cell_pages.text_page(pr["block"]))
+            continue
         sure = [line["text"] for line in check.lines if line["sure"]] if add else []
+        if is_text:                         # "## Parts" would be a new heading at the end of the page
+            sure = [re.sub(r"^#{1,6}\s+", "", text) for text in sure]
         if sure:
             chunks.append({"chunk_id": f"p{n}_added", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
                            "content": "\n\n".join(sure), "keywords": [], "section_type": "other"})

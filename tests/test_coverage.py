@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.coverage import DOUBTFUL, MISSING, PRESENT, PageIndex, check_page, single_margin_lines
+from app.coverage import DOUBTFUL, MISSING, PRESENT, PageIndex, check_page, single_margin_lines, text_lines
 
 PAGE = PageIndex(
     "The supplier delivers twelve pumps to the harbor. Payment follows within 30 days.\n"
@@ -91,3 +91,30 @@ def test_margin_line_that_stands_on_one_page_only_is_doubtful():
     single_margin_lines(pages)
     assert [line["kind"] for line in pages[1]] == ["body", "once", "margin"]
     assert _missing(pages[1], _page("Clean the tank.")) == [("Rev 4 approved for the harbor", False)]
+
+
+# ---- text files: a line of the source is not always a line of text
+
+def _text_missing(block, answer):
+    return [(line["text"], line["sure"]) for line in check_page(text_lines(block), _page(answer)).lines]
+
+
+def test_a_link_address_on_a_line_of_its_own_is_not_missing():
+    block = "Read the guide first.\n[Example forge](\nhttps://example.org/forge/pump)\nClose the valve."
+    assert _text_missing(block, "Read the guide first. [Example forge](https://example.org/forge/pump) Close the valve.") == []
+
+
+def test_a_written_line_break_can_be_a_real_one():
+    block = "Read the text:\n'<!doctype html>\\n<html>\\n<title>Example pump</title>...'"
+    assert _text_missing(block, "Read the text:\n'<!doctype html>\n<html>\n<title>Example pump</title>...'") == []
+
+
+def test_html_code_over_two_lines_is_no_text():
+    block = 'Close the valve.\n<a href="https://example.org/build"><img\n  alt="Build state"\n  src="https://example.org/a.svg"></a>'
+    assert _text_missing(block, "Close the valve.") == []
+
+
+def test_a_lost_line_of_a_text_file_is_given_as_it_stands_in_the_file():
+    block = "Close the valve.\n\n## Spare parts\n\nSee the [parts list](https://example.org/parts) of the *red* pump."
+    assert _text_missing(block, "Close the valve.") == [
+        ("## Spare parts", True), ("See the [parts list](https://example.org/parts) of the *red* pump.", True)]

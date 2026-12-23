@@ -243,3 +243,41 @@ def test_the_check_for_empty_answers_does_not_need_the_missing_text_check(tmp_pa
     monkeypatch.setenv("SHREW_MISSING_TEXT", "0")
     with pytest.raises(ModelEmptyAnswersError):
         _convert(_pdf(tmp_path / "a.pdf", [BODY, SECOND]), tmp_path, Client(""))
+
+
+def _text_file(tmp_path, lines):
+    path = tmp_path / "notes.md"
+    path.write_text("\n".join(lines))
+    return path
+
+
+class TextClient(Client):
+    def chat_completion(self, messages, **kwargs):
+        with self.lock:
+            text = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        return {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+
+
+def test_a_lost_line_of_a_text_file_is_added_too(tmp_path):
+    path = _text_file(tmp_path, [*BODY[:3], "## Spare parts", DATE, *BODY[3:]])
+    answer = _convert(path, tmp_path, TextClient(_reply(BODY)))
+    assert answer["processing_log"]["missing_text"] == [
+        {"page": 1, "text": "## Spare parts", "added": True}, {"page": 1, "text": DATE, "added": True}]
+    assert answer["semantic_chunks"][-1]["content"] == f"Spare parts\n\n{DATE}"     # no new heading at the end of the page
+    assert answer["markdown"].count(DATE) == 1
+
+
+def test_a_text_block_that_stays_incomplete_gets_the_text_of_the_file(tmp_path):
+    client = TextClient(_reply(BODY[:4]))
+    answer = _convert(_text_file(tmp_path, BODY), tmp_path, client)
+    log = answer["processing_log"]
+    assert log["incomplete_pages"] == [1] and log["fallback_page_numbers"] == [1]
+    assert log["pages"][0]["asked_again"] is True and log["pages"][0]["model_status"] == "incomplete"
+    # The file's own text is exact and in order, so it takes the place of the short answer.
+    assert "\n".join(BODY) in answer["markdown"] and log["missing_text"] == []
+
+
+def test_a_text_block_is_asked_for_again_and_the_better_answer_is_used(tmp_path):
+    client = TextClient(_reply(BODY[:4]), _reply(BODY))
+    log = _convert(_text_file(tmp_path, BODY), tmp_path, client)["processing_log"]
+    assert log["incomplete_pages"] == [] and log["missing_text"] == []

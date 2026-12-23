@@ -925,11 +925,12 @@ async def convert(
             content={"error": str(e), "reason": "model_backend_unavailable"},
         )
     except ModelEmptyAnswersError as e:
-        # Not a 503: the model server is up, so a caller must not hold its queue.
+        # Not a 5xx: the model server is up, so a caller must not hold its queue, and
+        # a gateway in between may give every 5xx the same meaning.
         logger.error(f"Empty answers: {e}")
         trace_status = "failed"
         return JSONResponse(
-            status_code=502,
+            status_code=422,
             content={"error": str(e), "reason": "model_empty_answers"},
         )
     except Exception as e:
