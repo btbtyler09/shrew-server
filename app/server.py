@@ -1145,7 +1145,7 @@ def _build_response(result: PipelineResult, skip_stage3: bool) -> dict:
     # figure_check / heading_fix: v0.5 only (absent under v0.4, so v0.4 is unchanged).
     for key in ("modality", "gates", "failed_pages", "decode", "table_stitch", "doc_summary",
                 "figure_check", "heading_fix", "latex_wrap", "pages", "text_pagination",
-                "failed_page_numbers", "content_cut", "workbook"):
+                "failed_page_numbers", "fallback_page_numbers", "content_cut", "workbook"):
         if key in result.processing_log:
             response["processing_log"][key] = result.processing_log[key]
 

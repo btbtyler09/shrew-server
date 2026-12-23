@@ -166,3 +166,13 @@ def test_wide_rows_are_never_split(tmp_path):
     path.write_text("\n".join(",".join(r) for r in rows))
     answer = _convert(path, tmp_path, Client(SUMMARY))
     assert [t["flat_text"] for t in answer["tables"]] == [" | ".join(r) for r in rows]
+
+
+def test_file_without_any_value_says_so_and_asks_no_model(tmp_path):
+    book, table = tmp_path / "blank.xlsx", tmp_path / "blank.csv"
+    openpyxl.Workbook().save(book)
+    table.write_text("\n , \n")
+    for path, text in ((book, "Sheet: Sheet. No cell has a value."), (table, "Table. No cell has a value.")):
+        client = Client(SUMMARY)
+        assert text in _convert(path, tmp_path, client)["markdown"]
+        assert client.calls == []

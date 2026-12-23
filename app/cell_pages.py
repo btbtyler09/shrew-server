@@ -98,6 +98,11 @@ def _chunk(title, content, section_type="table_text") -> dict:
     return {"title": title, "content": content, "keywords": [], "section_type": section_type}
 
 
+def text_page(text: str) -> dict:
+    """A page that is the text of the file itself, unchanged."""
+    return _page(chunks=[_chunk(None, text, "other")])
+
+
 def _overview(sheet: Sheet) -> str:
     """What the sheet holds, in one short text for the search."""
     label = sheet_label(sheet) or "Table"

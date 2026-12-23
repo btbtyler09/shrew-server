@@ -291,8 +291,8 @@ def _process_one_page(page_no: int, hires_path, config, output_dir: str, client,
     return result
 
 
-def _process_one_text_page(page_no: int, text: str, client, decode=None, doc_id=None) -> dict:
-    """Run extraction on one paginated block of extracted text."""
+def _call_text_page(page_no: int, text: str, client, decode=None, doc_id=None) -> dict:
+    """Run extraction on one block of extracted text. A failure is a result."""
     _t0 = time.time()
     try:
         r = _page_result(page_no, extract_text_page(text, client, page_no=page_no,
@@ -305,6 +305,17 @@ def _process_one_text_page(page_no: int, text: str, client, decode=None, doc_id=
             "error": f"{type(e).__name__}: {e}", "attempts": 0, "raw_len": 0,
         })
     r["seconds"] = round(time.time() - _t0, 2)
+    return r
+
+
+def _process_one_text_page(page_no: int, text: str, client, decode=None, doc_id=None) -> dict:
+    """One block of a text file. When the model fails, the block's own text is
+    the page: the server holds that text, so it is never lost. The page is marked
+    (``source``, ``model_status``) and counted with the fallback pages."""
+    r = _call_text_page(page_no, text, client, decode, doc_id)
+    if not r["ok"]:
+        r.update(ok=True, status="file_text", source="file_text", model_status=r["status"],
+                 data=cell_pages.text_page(text))
     return r
 
 
@@ -830,6 +841,10 @@ def page_telemetry(page_results: list[dict]) -> list[dict]:
     return out
 
 
+def fallback_page_numbers(page_results: list[dict]) -> list[int]:
+    return [pr["page"] for pr in page_results if pr.get("status") in ("fallback_ok", "file_text")]
+
+
 def gate_metrics(page_results: list[dict]) -> dict:
     """§3/§5 health signals, per document.
 
@@ -846,7 +861,8 @@ def gate_metrics(page_results: list[dict]) -> dict:
     for pr in page_results:
         if pr.get("bucket"):
             buckets[pr["bucket"]] = buckets.get(pr["bucket"], 0) + 1
-    statuses = [pr.get("status") for pr in page_results]
+    # On a "file_text" page the model's own failure is what the gates count.
+    statuses = [pr.get("model_status") or pr.get("status") for pr in page_results]
     # A page needed the retry tier iff it was coerced or ended in any failure.
     retried = coerced + sum(1 for s in statuses
                             if s in {"failed", "degenerate", "overlong_failed",
@@ -873,9 +889,10 @@ def gate_metrics(page_results: list[dict]) -> dict:
         # content was hallucination slop (~1% of the page's real text). Counted
         # failed so they never poison retrieval silently.
         "coerced_empty": sum(1 for s in statuses if s == "coerced_empty"),
-        # Pages rescued by the fallback model (teacher-lineage prompt). Outside
-        # the validated e4 distribution — downstream can filter on this.
-        "fallback_pages": sum(1 for s in statuses if s == "fallback_ok"),
+        # Pages where shrew failed and the page came another way: from the
+        # fallback model (teacher-lineage prompt), or, in a text file, from the
+        # file's own text. Downstream can filter on this.
+        "fallback_pages": len(fallback_page_numbers(page_results)),
         "empty_completions": sum(1 for s in statuses if s == "empty_completion"),
         # Pages whose stream was stopped by the JSON-close guard (top-level
         # object closed, generation still going). Counted even when zero so a
@@ -1028,6 +1045,12 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
                         pending.cancel()
                     raise CancelledException()
 
+    # The model server gave no answer for any block: that is an outage, and the
+    # caller must hear it and try again. (One lost connection is only a marked page.)
+    if results and all(r.get("model_status") == "transport_error" for r in results.values()):
+        raise ModelBackendDownError(
+            f"model backend unreachable: no answer for any of {len(results)} text pages")
+
     return [results[i] for i in sorted(results)], total_pages, text
 
 
@@ -1046,8 +1069,6 @@ def _cell_pages(file_path, output_dir, config, input_class, client, progress,
         progress.emit(5, f"Reading {input_class} input...")
     sheets = ([read_csv(file_path)] if input_class == "csv"
               else read_workbook(file_path, output_dir))
-    if not any(s.rows or s.charts or s.name for s in sheets):
-        sheets = []                                         # an empty CSV
     pages, sheet_report = cell_pages.build_pages(sheets)
     selected = _select_text_blocks(pages, config.page_range)
     results = [_page_result(n, {"ok": True, "data": data, "status": "ok", "attempts": 0,
@@ -1069,9 +1090,9 @@ def _cell_summary(sheets, results, client, decode, doc_id, mode, max_chars) -> t
     """One model call for summary and metadata. The metadata goes on the first page."""
     mode = mode or DOC_SUMMARY_MODE
     budget = DOC_SUMMARY_MAX_CHARS if max_chars is None else max_chars
-    if not results:
+    if not results or not any(s.rows or s.charts for s in sheets):
         return None, {"status": "disabled", "mode": mode, "mode_used": "none", "chars": 0, "calls": 0}
-    answer = _process_one_text_page(1, cell_pages.digest(sheets), client, decode, doc_id)
+    answer = _call_text_page(1, cell_pages.digest(sheets), client, decode, doc_id)
     report = {"status": "ok", "mode": mode, "mode_used": "model_extract",
               "calls": answer.get("model_calls") or 0, "error": answer.get("error")}
     summary = None
@@ -1271,7 +1292,10 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     model_text = input_class not in CELL_CLASSES        # cells stay as they are
     if is_v05(decode.contract) and _latex_on and model_text:
         changed = 0
+        exact_pages = {pr["page"] for pr in page_results if pr["source"] == "file_text"}
         for chunk in doc["chunks"]:
+            if chunk["page"] in exact_pages:
+                continue                    # the file's own text stays as it is
             new_content = wrap_bare_latex(chunk.get("content"), mixed=mixed)
             if new_content != chunk.get("content"):
                 chunk["content"] = new_content
@@ -1351,6 +1375,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         # Pages whose text is NOT in the answer, as a count and by number.
         "failed_pages": sum(1 for pr in page_results if not pr["ok"]),
         "failed_page_numbers": [pr["page"] for pr in page_results if not pr["ok"]],
+        "fallback_page_numbers": fallback_page_numbers(page_results),
         # What a limit cut away or the file does not hold; empty = nothing.
         "content_cut": cuts,
         "modality": "text" if input_class in TEXT_CLASSES else "image",

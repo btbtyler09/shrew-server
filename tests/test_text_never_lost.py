@@ -7,6 +7,8 @@ answer, and the answer must name the page.
 All values in this file are made up.
 """
 
+import json
+import random
 import re
 
 import openpyxl
@@ -14,7 +16,7 @@ import pytest
 
 from app.models import PipelineConfig
 from app.server import _build_response
-from app.structured_pipeline import run_structured_pipeline
+from app.structured_pipeline import ModelBackendDownError, run_structured_pipeline
 
 
 @pytest.fixture(autouse=True)
@@ -111,3 +113,63 @@ def test_text_block_is_in_the_answer_when_the_model_loops(tmp_path, suffix):
     assert not missing, f"{len(missing)} of {len(lines)} lines are not in the markdown"
     chunks = "\n".join(c["content"] for c in answer["semantic_chunks"])
     assert not [line for line in lines if line not in chunks]
+
+
+class ReplyClient(LoopingClient):
+    """Fails on the blocks that hold a given word, answers the others well."""
+
+    def __init__(self, bad_word, failure=None):
+        super().__init__()
+        self.bad_word, self.failure = bad_word, failure
+
+    def chat_completion(self, messages, **kwargs):
+        text = str(messages)
+        if self.bad_word in text:
+            if self.failure:
+                raise self.failure
+            return super().chat_completion(messages)
+        page = {"metadata": {"title": "T", "authors": [], "organization": None, "year": None,
+                             "doc_type": "report"},
+                "summary": "Made-up terms.", "figures": [], "tables": [],
+                "semantic_chunks": [{"chunk_id": "1", "title": "Terms", "content": messages[1]["content"] if isinstance(messages[1]["content"], str)
+                                     else messages[1]["content"][0]["text"], "keywords": [],
+                                     "section_type": "body"}]}
+        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(page)}}]}
+
+
+def _three_pages(tmp_path):
+    path = tmp_path / "terms.txt"
+    path.write_text("\n\n".join(_page_text(word) for word in ("FIRST", "SECOND", "THIRD")))
+    return path
+
+
+def _page_text(word):
+    """About 8,000 characters, so two never fit on one page."""
+    rnd = random.Random(word)
+    words = [f"{rnd.choice('bcdfgklmnprst')}{rnd.choice('aeiou')}{rnd.choice('lmnrst')}{n}" for n in range(1200)]
+    return f"{word} made-up text with \\alpha: " + " ".join(words)
+
+
+def test_the_page_with_the_files_own_text_is_marked(tmp_path):
+    answer = _convert(_three_pages(tmp_path), tmp_path, ReplyClient("SECOND"))
+    log = answer["processing_log"]
+    assert log["total_pages"] == 3
+    assert log["failed_pages"] == 0 and log["failed_page_numbers"] == []
+    assert log["fallback_page_numbers"] == [2] and log["gates"]["fallback_pages"] == 1
+    assert log["gates"]["degenerate"] == 1
+    assert [(p["ok"], p["source"], p["model_status"]) for p in log["pages"]] == [
+        (True, "model", None), (True, "file_text", "degenerate"), (True, "model", None)]
+    # The text is the file's own, letter for letter (no LaTeX wrap).
+    second = [c["content"] for c in answer["semantic_chunks"] if c["page"] == 2]
+    assert second == [_page_text("SECOND")]
+
+
+def test_one_lost_connection_is_a_marked_page(tmp_path):
+    answer = _convert(_three_pages(tmp_path), tmp_path, ReplyClient("THIRD", ConnectionError("reset")))
+    assert answer["processing_log"]["fallback_page_numbers"] == [3]
+    assert "THIRD made-up text" in answer["markdown"]
+
+
+def test_model_server_down_for_all_blocks_is_an_error(tmp_path):
+    with pytest.raises(ModelBackendDownError):
+        _convert(_three_pages(tmp_path), tmp_path, ReplyClient("made-up", ConnectionError("down")))
