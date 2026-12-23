@@ -1535,7 +1535,9 @@ def _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hir
 
 def _stop_without_content(page_results, hires_images) -> None:
     """The last check: raise when no page has text or a picture in the answer, and
-    one of them has ink on it. A blank scan is no error."""
+    one of them has ink on it. A blank scan is no error. A blank form is no error
+    too: the model answered well and found nothing to read. The reader then gets
+    the picture of the page."""
     if not hires_images or not page_results:
         return
     if any(pr["ok"] and (coverage.page_text(pr["data"]).strip() or pr["data"].get("figures")) for pr in page_results):
@@ -1543,6 +1545,11 @@ def _stop_without_content(page_results, hires_images) -> None:
     inks = [_blank_page_ink(hires_images.get(pr["page"])) for pr in page_results]
     with_ink = sum(ink is not None and ink >= BLANK_INK_MAX for ink in inks)
     if not with_ink:
+        return
+    if all(pr["ok"] for pr in page_results):
+        for pr, ink in zip(page_results, inks):
+            if ink is not None and ink >= BLANK_INK_MAX:
+                pr.update(page_image=True, model_status="no_text")
         return
     kinds = sorted({str(pr.get("model_status") or pr["status"]) for pr in page_results})
     if kinds == ["transport_error"]:

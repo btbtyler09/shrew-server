@@ -12,6 +12,7 @@ this module entirely — see text_extract.py and spreadsheet_extract.py.
 import logging
 import multiprocessing
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -522,12 +523,22 @@ def clean_line(text: str) -> str:
     return " ".join(text.translate({0: None, 2: None, 0xFFFE: None, 0xAD: None}).split())
 
 
+# Share of the steps from character to character that go against the direction of
+# the writing. Measured: 0 of 7,961 lines of 67 documents have one such step; a
+# sentence with an accent or an index stays under 0.05; scrambled formulas start at 0.14.
+_SCRAMBLED = 0.125
+_RIGHT_TO_LEFT = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
+
+
 def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     """{page: {"scan", "lines"}}: the lines of the text layer, each with
     ``kind``: "body", "margin" (running header or footer place), "white" (white
     text, perhaps not visible) or "hidden" (never drawn, as the old OCR text
     behind a scan), and ``at``: the places of its first and last character on the
-    page as it is shown (0-1000, like the boxes of the model). "scan": a picture covers more than half of the page."""
+    page as it is shown (0-1000, like the boxes of the model), and ``scrambled``:
+    the characters do not stand on the page in this order, as in "20062.12" for
+    the formula "(2)(1.62)(200)". "scan": a picture covers more than half of the page."""
+    import math
     from ctypes import c_double, c_uint
     raw = pypdfium2.raw
     out: dict[int, dict] = {}
@@ -553,6 +564,20 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                     y = 1 - ((y0.value + y1.value) / 2 - bottom) / height
                     return {0: (x, y), 90: (1 - y, x), 180: (1 - x, 1 - y), 270: (y, 1 - x)}[turn]
 
+                def scrambled(line: list[tuple[int, str]]) -> bool:
+                    line = [(index, char) for index, char in line if char.strip()]
+                    if len(line) < 2 or _RIGHT_TO_LEFT.search("".join(char for _, char in line)):
+                        return False
+                    back, before = 0, None
+                    for index, _ in line:
+                        x0, x1, y0, y1 = (c_double() for _ in range(4))
+                        raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
+                        here = ((x0.value + x1.value) / 2, (y0.value + y1.value) / 2)
+                        if before:
+                            back += (here[0] - before[0]) * math.cos(angle) - (here[1] - before[1]) * math.sin(angle) < -0.5
+                        angle, before = raw.FPDFText_GetCharAngle(textpage, index), here       # clockwise
+                    return back >= _SCRAMBLED * (len(line) - 1)
+
                 def kind(index: int) -> str:
                     obj = raw.FPDFText_GetTextObject(textpage, index)
                     if obj and raw.FPDFTextObj_GetTextRenderMode(obj) in (3, 7):
@@ -574,10 +599,11 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                             char = chr(code) if code else ""
                             if char.strip():
                                 first, last = index if first is None else first, index
-                            current.append(char)
+                            current.append((index, char))
                             continue
                         if first is not None:
-                            lines.append({"text": clean_line("".join(current)), "kind": kind(first),
+                            lines.append({"text": clean_line("".join(c for _, c in current)), "kind": kind(first),
+                                          "scrambled": scrambled(current),
                                           "at": [round(1000 * v) for v in (*spot(first), *spot(last))]})
                         current, first = [], None
                 finally:

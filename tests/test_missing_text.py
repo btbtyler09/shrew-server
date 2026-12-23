@@ -400,7 +400,7 @@ def _scan(path, blank=False):
     return path
 
 
-@pytest.mark.parametrize("reply", ["", "no JSON", _reply([])])
+@pytest.mark.parametrize("reply", ["", "no JSON"])
 def test_a_scan_of_one_page_without_an_answer_is_an_error(tmp_path, reply):
     from app.structured_pipeline import ModelEmptyAnswersError
     with pytest.raises(ModelEmptyAnswersError) as e:
@@ -437,3 +437,43 @@ def test_a_scan_of_one_page_without_a_model_server_is_an_outage(tmp_path):
             raise ConnectionError("refused")
     with pytest.raises(ModelBackendDownError):
         _convert(_scan(tmp_path / "a.pdf"), tmp_path, Down(""))
+
+
+def test_a_page_where_the_model_finds_nothing_to_read_is_no_error(tmp_path):
+    """A blank form: a good answer without text. The reader gets the picture of the page."""
+    answer = _convert(_scan(tmp_path / "a.pdf"), tmp_path, Client(_reply([])))
+    assert "[Page 1: the model found no text on this page]" in answer["markdown"]
+    assert len(answer["images"]) == 1 and answer["images"][0]["page"] == 1
+    assert answer["processing_log"]["failed_page_numbers"] == []
+    assert answer["processing_log"]["pages"][0]["model_status"] == "no_text"
+
+
+# ---- a formula whose characters are stored out of order
+
+# "(2)(1.62)(200)" as a formula editor stores it: one piece of text with steps back to the left.
+SCRAMBLED = ") Tj [(200) 3600 (6) 1700 (2.) 2000 (1) 1500 (2)] TJ ("
+
+
+def test_a_number_from_a_scrambled_formula_is_named_and_not_added(tmp_path):
+    path = _pdf(tmp_path / "a.pdf", [[*BODY, SCRAMBLED]])
+    answer = _convert(path, tmp_path, Client(_reply(BODY)))
+    named = answer["processing_log"]["missing_text"]
+    assert named == [{"page": 1, "text": "20062.12", "added": False}]
+    assert named[0]["text"] not in answer["markdown"]
+
+
+@pytest.mark.parametrize("line", ["20062.12", "1255.64.1", "P-104", "460 V", "Flow 12.5 GPM", "8800412"])
+def test_a_lost_number_in_good_order_is_still_added(tmp_path, line):
+    path = _pdf(tmp_path / "a.pdf", [[*BODY, line]])
+    answer = _convert(path, tmp_path, Client(_reply(BODY)))
+    assert answer["processing_log"]["missing_text"] == [{"page": 1, "text": line, "added": True}]
+    assert line in answer["markdown"]
+
+
+@pytest.mark.parametrize("turn", [0, 90, 180, 270])
+@pytest.mark.parametrize("matrix", ["1 0 0 1", "0 1 -1 0", "-1 0 0 -1", "0 -1 1 0"])
+def test_text_that_is_turned_is_not_scrambled(tmp_path, turn, matrix):
+    from app.rasterizer import extract_pdf_lines
+    path = _pdf(tmp_path / "a.pdf", [[f") Tj {matrix} 300 400 Tm (E-4410 REV 7"]], footer=False, turn=turn)
+    lines = extract_pdf_lines(str(path), [1])[1]["lines"]
+    assert [(line["text"], line["scrambled"]) for line in lines] == [("E-4410 REV 7", False)]

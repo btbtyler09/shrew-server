@@ -525,12 +525,13 @@ def assemble_document(doc_id, file_path, source, page_results,
             render = hires_images.get(page)
             if not render:
                 continue
+            status = pr.get("model_status") or pr.get("status", "failed")
             figures.append({
                 "figure_id": f"{doc_id}_p{page}_pagefail",
                 "page": page,
                 "bbox": None,
-                "caption": f"[Page {page}: transcription unavailable "
-                           f"({pr.get('model_status') or pr.get('status', 'failed')})]",
+                "caption": f"[Page {page}: the model found no text on this page]" if status == "no_text"
+                           else f"[Page {page}: transcription unavailable ({status})]",
                 "description": None,  # no model output to describe it
                 "crop_path": render,
             })

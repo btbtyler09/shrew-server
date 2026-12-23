@@ -54,6 +54,12 @@ _FORMULA = re.compile(r"[=×±→←∈≈≤≥∑∏∫√∂∇∞]|[A-Za-z].
 _WRITTEN_BREAK = re.compile(r"\\[nrt]")      # a backslash and a letter, as in program code
 
 
+# A whole line that is a tag ("P-104") or a value with its unit ("460 V").
+_TAG_OR_VALUE = re.compile(
+    r"[A-Z]{1,5}[-./]?\d{2,6}[A-Z]?|[-+±]?\d[\d.,/]*\s?(?:[kM]?V|[km]?A|[kM]?W|kVA|kWh|[kM]?Hz|HP|hp|[kM]?Pa|bar|psi[ag]?|PSI[AG]?|"
+    r"GPM|gpm|CFM|cfm|MGD|ft|FT|in|IN|mm|cm|km|kg|lbs?|LBS?|°\s?[CF]|%)\.?")
+
+
 def words(text: str) -> list[str]:
     text = _ESCAPED.sub(r"\1", _LATEX.sub(lambda m: _LATEX_NAMES[m[1]], text or ""))
     text = _SUBSCRIPT.sub(r"\1", _WRITTEN_BREAK.sub(" ", text))
@@ -106,7 +112,8 @@ class PageIndex:
                 and not (len(w) >= 4 and w in self.joined)]
         if len(gone) * 3 >= len(parts):
             # "dk" can stand in the page as "$d_k$"; a few letters prove nothing.
-            return MISSING if any(len(w) >= 4 for w in gone) else DOUBTFUL
+            sure = any(len(w) >= 4 for w in gone) or _TAG_OR_VALUE.fullmatch(line.strip()) and joined not in self.joined
+            return MISSING if sure else DOUBTFUL
         triples = list(zip(parts, parts[1:], parts[2:]))
         same = sum(t in self.triples for t in triples)
         if triples and same >= _MIN_SAME_ORDER * len(triples) and not any(c.isdigit() for w in gone for c in w):
@@ -250,7 +257,7 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
             size += len(text)
             gone += len(text) if state != PRESENT else 0
         if state != PRESENT:
-            sure = only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, line.get("compare", text)))
+            sure = not line.get("scrambled") and (only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, line.get("compare", text))))
             found.append({"text": text, "sure": sure and (kind == "body" or only_picture and kind == "once")})
     return PageCheck(True, found, gone / size if size else 0.0, labels)
 

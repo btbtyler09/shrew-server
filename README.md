@@ -875,7 +875,9 @@ Three behaviors keep a long conversion honest when things go wrong mid-run:
 - **A file with content never gives an empty answer.** When the answer would have
   no text and no picture for another reason (the model gave no usable answer for
   any page, or no text was found in an HTML file), the request ends with **HTTP
-  422** `{"reason": "no_text"}`. A workbook without a readable sheet is an error
+  422** `{"reason": "no_text"}`. A page where the model finds nothing to read,
+  such as a blank form, is no error: the answer has the picture of the page and
+  the note `[Page 1: the model found no text on this page]`. A workbook without a readable sheet is an error
   too. An empty file and a blank scan are no errors.
 - **Readiness fails closed after transport errors.** `/health` keeps a cached
   readiness stamp so a merely *busy* backend never rejects queued work — but a
