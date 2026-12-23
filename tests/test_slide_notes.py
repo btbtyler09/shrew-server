@@ -105,7 +105,8 @@ def test_a_mail_says_that_its_attachments_are_not_converted(tmp_path):
     mail.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="quotation.pdf")
     mail.add_attachment(inner)
     (tmp_path / "a.eml").write_bytes(bytes(mail))
-    assert "**Attachments (content not converted):** quotation.pdf, forwarded message" in extract_eml(str(tmp_path / "a.eml"))
+    out = extract_eml(str(tmp_path / "a.eml"))
+    assert "**Attachments (content not converted):** quotation.pdf\n" in out and out.endswith("**Subject:** Old mail\n\nOld text.")
 
 
 def test_a_part_with_a_huge_declared_size_is_not_read(tmp_path, office, monkeypatch):

@@ -11,6 +11,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from .msg_extract import MAX_MAIL_DEPTH
+
 logger = logging.getLogger("shrew.text_extract")
 
 _HTML_MARKERS = re.compile(r"<(html|body|div|p|br|table|a\s|span|h[1-6])", re.IGNORECASE)
@@ -136,6 +138,95 @@ def _format_email_preamble(
     return "\n".join(lines)
 
 
+BODY_NOT_CONVERTED = ("**Body not converted:** this mail has a text that the server cannot read. "
+                      "Open the original file.")
+
+
+def _mail_text(preamble: str, body: str, mails: list[str]) -> str:
+    """The mail, then the mails that are attached to it."""
+    return "\n\n".join(piece for piece in (preamble, body, *mails) if piece).strip()
+
+
+def _attached_mail(text: str) -> str:
+    return f"## Attached mail\n\n{text}"
+
+
+def _mail_not_converted(name: str) -> str:
+    return f"**Attached mail (content not converted):** {name}"
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def _html_holds_more(plain: str, html: str) -> bool:
+    """Does the HTML form of a mail say something that its plain form leaves out?
+
+    Many programs write a plain part that only says "your program does not show
+    HTML", or one without the tables. One lost number is enough; a few other
+    words (a hidden preview line, the text of a button) are not.
+    """
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "title"]):
+        tag.decompose()
+    there = _words(soup.get_text(" "))
+    lost = there - _words(plain)
+    return len(lost) * 10 > len(there) or any(any(c.isdigit() for c in word) for word in lost)
+
+
+def _part_text(part) -> str:
+    try:
+        return part.get_content()
+    except LookupError:   # a character set that nobody knows
+        return part.get_payload(decode=True).decode("utf-8", "replace")
+
+
+def _walk_mail(part, depth: int, names: list[str], mails: list[str]) -> list[tuple[str, bool]]:
+    """The texts of a part as (text, is it HTML). Adds the attachments to `names` and `mails`."""
+    kind, name = part.get_content_type(), part.get_filename()
+    if kind == "message/rfc822":
+        inner = part.get_payload(0) if part.is_multipart() else None
+        if inner is None or depth >= MAX_MAIL_DEPTH:
+            title = (inner.get("subject") if inner is not None else None) or name or "mail without a subject"
+            mails.append(_mail_not_converted(title))
+        else:
+            mails.append(_attached_mail(_convert_mail(inner, depth + 1)))
+        return []
+    if part.is_multipart():
+        branches = [_walk_mail(p, depth, names, mails) for p in part.iter_parts()] if part.get_content_maintype() == "multipart" else []
+        if kind != "multipart/alternative":
+            return [text for branch in branches for text in branch]
+        branches = [b for b in branches if any(text.strip() for text, _ in b)]
+        plain = next((b for b in branches if not any(is_html for _, is_html in b)), None)
+        html = next((b for b in reversed(branches) if any(is_html for _, is_html in b)), None)
+        if plain is None or html is None:
+            return plain or html or []
+        more = _html_holds_more("\n".join(t for t, _ in plain), "\n".join(t for t, _ in html))
+        return html if more else plain
+    if kind in ("text/plain", "text/html") and not name and not part.is_attachment():
+        return [(_part_text(part), kind == "text/html")]
+    names.append(name or f"attachment without a name ({kind})")
+    return []
+
+
+def _convert_mail(msg, depth: int) -> str:
+    names: list[str] = []
+    mails: list[str] = []
+    texts = _walk_mail(msg, depth, names, mails)
+    body = "\n\n".join(filter(None, (
+        _html_or_text_to_markdown(text) if is_html else text.strip() for text, is_html in texts)))
+    preamble = _format_email_preamble(
+        msg.get("subject"),
+        msg.get("from"),
+        msg.get("to"),
+        msg.get("cc"),
+        msg.get("date"),
+        names,
+    )
+    return _mail_text(preamble, body, mails)
+
+
 def extract_eml(path: str) -> str:
     """Parse an .eml MIME message into a markdown preamble + body."""
     check_text_size(path)
@@ -144,30 +235,7 @@ def extract_eml(path: str) -> str:
 
     with open(path, "rb") as f:
         msg = BytesParser(policy=policy.default).parse(f)
-
-    body_part = msg.get_body(preferencelist=("plain", "html"))
-    if body_part is None:
-        body_text = ""
-    else:
-        content = body_part.get_content()
-        if body_part.get_content_type() == "text/html":
-            body_text = _html_or_text_to_markdown(content)
-        else:
-            body_text = content.strip()
-
-    attachments = [
-        a.get_filename() or "forwarded message" for a in msg.iter_attachments()
-        if a.get_filename() or a.get_content_type() == "message/rfc822"
-    ]
-    preamble = _format_email_preamble(
-        msg.get("subject"),
-        msg.get("from"),
-        msg.get("to"),
-        msg.get("cc"),
-        msg.get("date"),
-        attachments,
-    )
-    return f"{preamble}\n\n{body_text}".strip() if preamble else body_text
+    return _convert_mail(msg, 0)
 
 
 def extract_msg(path: str) -> str:
@@ -175,16 +243,23 @@ def extract_msg(path: str) -> str:
     check_text_size(path)
     from .msg_extract import read_msg
 
-    fields = read_msg(path)
+    return _outlook_text(read_msg(path))
 
+
+def _outlook_text(fields: dict) -> str:
     recipients_to = fields["to"]
     if not recipients_to and fields["recipients"]:
         recipients_to = ", ".join(
             r["email"] or r["name"] or "" for r in fields["recipients"]
         ).strip(", ")
 
-    body_source = fields["html"] or fields["body"] or ""
-    body = _html_or_text_to_markdown(body_source)
+    # The first form of the body that holds a text: HTML, plain, RTF.
+    rtf = fields["rtf"]
+    body = (_html_or_text_to_markdown(fields["html"] or "")
+            or _html_or_text_to_markdown(fields["body"] or "")
+            or (_html_or_text_to_markdown(rtf) if fields["rtf_is_html"] else rtf))
+    if not body and fields["body_unread"]:
+        body = BODY_NOT_CONVERTED
     preamble = _format_email_preamble(
         fields["subject"],
         fields["sender"],
@@ -193,7 +268,8 @@ def extract_msg(path: str) -> str:
         fields["sent_date"],
         fields["attachments"],
     )
-    return f"{preamble}\n\n{body}".strip() if preamble else body
+    return _mail_text(preamble, body, [
+        _mail_not_converted(m) if isinstance(m, str) else _attached_mail(_outlook_text(m)) for m in fields["mails"]])
 
 
 def extract_text(path: str, file_type: str, output_dir: str) -> str:
