@@ -616,3 +616,32 @@ def test_the_report_has_at_most_100_entries():
     codes = [f"AX-{n}-{n * 7}" for n in range(300)]
     doc = {"chunks": [{"chunk_id": "c1", "title": "T", "content": " ".join(codes)}], "tables": [], "figures": []}
     assert len(check_document(doc, " ".join(f"AX-{n}-{n * 7 + 1}" for n in range(300)))["flagged"]) == 100
+
+
+@pytest.mark.parametrize("source, cell, other", [
+    ("Supply 480V", "460V", "480V"), ("Length 12.6mm", "12.5mm", "12.6mm"), ("Breaker 30A", "20A", "30A"), ("Pipe DN150", "DN100", "DN150"),
+])
+def test_a_value_with_its_unit_in_a_table_cell_is_named_and_not_rewritten(source, cell, other):
+    """Until v0.6.1 the server wrote the value of the file into the cell."""
+    html = f"<table><tr><th>Pump</th><th>Value</th></tr><tr><td>P-3</td><td>{cell}</td></tr></table>"
+    doc = {"chunks": [], "tables": [{"caption": None, "html": html, "flat_text": f"P-3 | {cell}"}], "figures": []}
+    report = check_document(doc, f"Pump P-3. {source}")
+    assert apply_corrections(doc, report) == 0
+    assert doc["tables"][0]["html"] == html and doc["tables"][0]["flat_text"] == f"P-3 | {cell}"
+    assert [(f["token"], f["closest"], f["corrected"]) for f in report["flagged"]] == [(cell, other, False)]
+
+
+def test_an_index_in_a_formula_is_not_rewritten():
+    text = r"$$\beta_{k-1,i}^S = d_2 \cdot W_2 + \log_2(V)$$"
+    doc = {"chunks": [{"chunk_id": "c1", "title": "Formula", "content": text}], "tables": [], "figures": []}
+    report = check_document(doc, "The values k1, d2, W2 and log2 are in the list.")
+    assert apply_corrections(doc, report) == 0 and doc["chunks"][0]["content"] == text
+    assert ("k-1", "k1") in {(f["token"], f["closest"]) for f in report["flagged"]}
+
+
+def test_a_tag_on_a_scanned_page_of_a_pdf_with_text_is_not_rewritten():
+    """The text of the file has nothing of the scanned page."""
+    doc = {"chunks": [{"chunk_id": "p1", "title": "T", "content": "Valve PMP-101 is open."},
+                      {"chunk_id": "p2", "title": "T", "content": "Valve PMP-107 is closed."}], "tables": [], "figures": []}
+    assert apply_corrections(doc, check_document(doc, "Valve PMP-101 is open.")) == 0
+    assert doc["chunks"][1]["content"] == "Valve PMP-107 is closed."
