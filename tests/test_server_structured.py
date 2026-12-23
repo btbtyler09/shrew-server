@@ -7,6 +7,7 @@ constructed (server.py's preflight health check AND structured_pipeline's
 per-page extraction calls) with a fake that returns canned 5-key JSON.
 """
 
+from pathlib import Path
 import asyncio
 import io
 import json
@@ -303,3 +304,23 @@ def test_convert_skip_extraction_matches_deprecated_alias(api_client):
     assert sorted(new) == sorted(old)
     for key in STAGE3_KEYS:
         assert key not in new
+
+
+def test_answer_names_server_version_model_and_contract(api_client):
+    import app as package
+    body = api_client.post("/v1/convert", files=_upload_csv()).json()
+    assert body["server_version"] == package.__version__
+    assert isinstance(body["model"], str) and body["model"]
+    assert "contract" in body
+    for key in ("server_version", "model", "contract"):
+        assert key not in body["metadata"]          # a caller stores all of metadata
+
+
+def test_the_version_stands_in_one_place():
+    import tomllib
+    import app as package
+    root = Path(package.__file__).parent.parent
+    project = tomllib.loads((root / "pyproject.toml").read_text())
+    assert "version" not in project["project"]
+    assert project["tool"]["setuptools"]["dynamic"]["version"] == {"attr": "app.__version__"}
+    assert app.version == package.__version__

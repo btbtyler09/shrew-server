@@ -611,10 +611,12 @@ Convert a document to markdown + structured JSON.
       "caption": "...", "description": "...", "page": 2, "bbox": [557.1, 155.0, 830.0, 300.0]
     }
   ],
+  "server_version": "0.6.2", "model": "shrew", "contract": "v0.6",
   "processing_log": {
     "total_pages": 12, "total_figures": 4, "total_time_seconds": 45.2,
     "modality": "image",
-    "failed_pages": 0,
+    "failed_pages": 0, "failed_page_numbers": [], "fallback_page_numbers": [],
+    "content_cut": [],
     "gates": {
       "pages": 12, "first_pass_ok": 11, "schema_coerced": 1,
       "degenerate": 0, "repetition_aborted": 0, "wall_clock_aborts": 0,
@@ -652,7 +654,33 @@ Notes on the shape:
 - `processing_log.gates` reports the serving-gate outcomes per document
   (first-pass successes, schema coercions, repetition/degeneration aborts,
   bucket routing counts). A page that fails every tier is counted in
-  `failed_pages` and omitted from content — never silently filled.
+  `failed_pages`, named in `failed_page_numbers` and omitted from content —
+  never silently filled.
+- **Text files** (txt, md, html, rtf, eml, msg): the server holds the exact
+  text, so no block is omitted. When the model fails on a block, the block's
+  own text is the page. The page is in `fallback_page_numbers` and in
+  `gates.fallback_pages`, and `processing_log.pages[]` has
+  `"source": "file_text"` with the failure in `model_status`.
+- **Workbooks and CSV** (xlsx, xlsm, xls, ods, csv): pages and tables come
+  straight from the cells (`"source": "cells"`). A page is a block of whole
+  rows of one sheet. `tables[]` has one entry for each page, with the sheet
+  name in `caption`, the heading rows repeated, and the pages of one sheet
+  linked by `continues`/`continued_by`. `semantic_chunks` has one short text
+  for each sheet. The model is asked once, for the summary and the metadata.
+  When this call fails, the summary is a list of the sheets that says so
+  (`doc_summary.mode_used` = `sheet_list`).
+- **Values in cells** keep all stored digits. The number format adds a percent
+  or currency sign, leading zeros, and brackets for a negative amount. Dates
+  are ISO dates. A formula without a stored value is written as
+  `[no stored value: =A2*B2]`; nothing is calculated. Hidden sheets, rows and
+  columns are included and named (`processing_log.workbook.sheets[]`).
+- `processing_log.content_cut` lists what is not in the answer, and is empty
+  when nothing is cut: `{"sheet", "what", "kept", "total"}`, where `what` is
+  `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000), `columns`
+  (`SPREADSHEET_MAX_COLS`, 256), `images` (20 in a workbook) or
+  `formula_values`. The text of the sheet has the same information.
+- `server_version`, `model` and `contract` at the top level name what made the
+  answer.
 - `processing_log.fidelity` (born-digital PDFs and office docs only) is a
   cross-check of the model output against the source's deterministic text
   layer. `flagged` lists precision tokens — identifiers, acronyms, standard

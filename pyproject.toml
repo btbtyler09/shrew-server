@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shrew"
-version = "0.6.1"
+dynamic = ["version"]
 description = "Document to clean markdown + structured JSON using Vision Language Models"
 requires-python = ">=3.11"
 license = {text = "MIT"}
@@ -44,6 +44,10 @@ all = ["shrew[figures,server]"]
 
 [project.scripts]
 shrew = "app.cli:main"
+
+# One source for the version: app/__init__.py.
+[tool.setuptools.dynamic]
+version = {attr = "app.__version__"}
 
 [tool.setuptools.package-data]
 app = ["pipelines/*.json", "data/*.json", "orientation/*.npz"]

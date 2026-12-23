@@ -25,6 +25,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from sse_starlette.sse import EventSourceResponse
 
+from . import __version__
 from . import concurrency as _leases
 from . import scratch as _scratch
 
@@ -359,7 +360,7 @@ async def _body_parse_full_handler(request: Request, exc: HTTPException):
 app = FastAPI(
     title="Shrew",
     description="Document to markdown + structured JSON",
-    version="0.6.1",
+    version=__version__,
     lifespan=lifespan,
 )
 from starlette.exceptions import HTTPException as _StarletteHTTPException  # noqa: E402
@@ -898,7 +899,7 @@ async def convert(
 
         result = await loop.run_in_executor(None, _run)
         trace.phase("serialize_start")
-        response = _build_response(result, skip_extraction)
+        response = _build_response(result, skip_extraction, model=vlm_model)
         trace.phase("serialize_done")
         if format == "markdown":
             # structured markdown only — same assembly the JSON carries in
@@ -1056,7 +1057,7 @@ async def convert_stream(
                 )
 
             trace.phase("serialize_start")
-            response = _build_response(result, skip_extraction)
+            response = _build_response(result, skip_extraction, model=vlm_model)
             trace.phase("serialize_done")
             progress.emit_complete(response)
 
@@ -1127,9 +1128,14 @@ async def convert_stream(
     return EventSourceResponse(event_generator())
 
 
-def _build_response(result: PipelineResult, skip_stage3: bool) -> dict:
+def _build_response(result: PipelineResult, skip_stage3: bool, model: str = "") -> dict:
     """Build the spec-format JSON response."""
     response = {
+        # What made this answer: a caller can store it with the document. The
+        # contract is null in raw mode for files that need no model.
+        "server_version": __version__,
+        "model": model,
+        "contract": result.processing_log.get("decode", {}).get("contract"),
         "markdown": result.clean_markdown,
         "images": result.structured_json.get("images", []),
         "processing_log": {

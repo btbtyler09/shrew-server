@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.6.2 — not released
+
+Fix: text that the server holds is no longer lost.
+
+- **Workbooks and CSV:** pages and tables are built straight from the cells. Before, the model wrote every table again; on a wide number table it repeated itself, the page failed, and the cells were gone. A made-up cost export had 0 of 685 different numbers in the answer, and now has 685. One model call remains, for summary and metadata.
+- **Text files** (txt, md, html, rtf, eml, msg): when the model fails on a block, the block's own text is in the answer, and the page is marked. When the model server answers for no block at all, the request ends with an error instead of an empty document.
+- **Cells:** all stored digits are kept. Percent and currency signs, leading zeros and brackets for negative amounts follow the number format. A formula without a stored value has a visible mark (before: an empty cell). Chart sheets and cell notes are read. Hidden sheets, rows and columns are named. Empty rows and columns are left out. A sheet with a very large declared size has no scan limit any more (`SPREADSHEET_SCAN_CELL_BUDGET` is gone).
+- **New fields:** `server_version`, `model`, `contract` at the top level; `processing_log.failed_page_numbers`, `fallback_page_numbers`, `content_cut`, `workbook`; `processing_log.pages[].source` and `model_status`. No field changed its name. `gates.fallback_pages` now also counts text pages that have the file's own text.
+- `SPREADSHEET_MAX_ROWS` can be set. It is also the limit for CSV.
+- The version stands in one place, `app/__init__.py`.
+
 ## v0.6.1 — 2026-12-18
 
 Fix: the `tokenizers` requirement is now `>=0.20,<1`. tokenizers 1.0 removed `Tokenizer.encode`, which the blank-page gate and the token budget call, so a fresh install of v0.6.0 could fail on those. No other change. The v0.6.0 Docker image is unaffected.
