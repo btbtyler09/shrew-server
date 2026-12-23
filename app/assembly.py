@@ -68,6 +68,11 @@ def table_flat_text(html: str, caption) -> str:
     return "\n".join(lines)
 
 
+# The start of a caption: "Figure 1: ...", "Fig. 2-3 ...", "Table 4. ..."
+_CAPTION = re.compile(r"^\W*(?:fig(?:ure|\.)?|tab(?:le|\.)?|photo|image|chart|diagram)\s*(?:[A-Za-z][.-]?)?"
+                      r"\d+(?:[.-]\d+)*[\s*]*[.:)–—-](?!\d)", re.I)
+
+
 def _is_prose(text: str) -> bool:
     return len(_LIST_LINE.findall(text)) < 2
 
@@ -86,7 +91,8 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]]) -> list[dict]:
     section_type/page. Merge conditions (assembly-spec §3): the previous
     assembled chunk's last page is page-1, both contents are prose (not
     list-like), the previous content does not end in terminal punctuation,
-    and the next content starts lowercase/digit. Merged chunks keep the
+    and the next content starts lowercase/digit. A figure or table caption is
+    never continued: the renderers leave captions out. Merged chunks keep the
     earlier chunk_id/title and union keywords (order-preserving).
     """
     merged = []
@@ -95,6 +101,7 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]]) -> list[dict]:
             c = {**src, "pages": [page]}
             prev = merged[-1] if merged else None
             if (i == 0 and prev is not None and prev["pages"][-1] == page - 1
+                    and not _CAPTION.match(prev["content"])
                     and _is_prose(prev["content"]) and _is_prose(c["content"])
                     and not _TERMINAL_END.search(prev["content"].rstrip())
                     and _starts_like_continuation(c["content"])):

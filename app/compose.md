@@ -14,7 +14,8 @@ is a pure function (no I/O, no model call) and runs the server's own code (`asse
    - then `content` verbatim. That covers paragraphs, the content's own markdown headings, lists, and
      formulas as LaTeX (`$…$` / `$$…$$`), all exactly as the model wrote them.
 2. **Figure placement.** A chunk whose content or title matches a figure's caption (≥ 0.9 similarity)
-   is replaced by that figure's image ref `![caption](img:N)` at that position. The caption text is
+   is replaced by that figure's image ref `![caption](img:N)` at that position. If the chunk has
+   other text beside the caption, that text follows the image ref. The caption text is
    not repeated.
 3. **Tables, in emitted order, after all chunks.** Each is the `html` verbatim. The table `caption` is
    not added, because it usually already appears as a chunk.

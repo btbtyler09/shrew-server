@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from app.assembly import (
@@ -7,6 +8,7 @@ from app.assembly import (
     join_doc_summary,
     assemble_document,
     crop_bbox,
+    stitch_pages,
     table_flat_text,
 )
 
@@ -371,3 +373,27 @@ def test_header_not_duplicated_when_continuation_already_repeats_it():
     t2 = _cap_tbl(2, rows=3)  # same header already present
     _inject_header_row(t1, t2)
     assert t2["html"].count("<th>Col1</th>") == 1
+
+
+@pytest.mark.parametrize("last, joined", [
+    ("Figure 1: Flow of four pumps", False), ("Fig. 2-3 Flow of four pumps", True), ("Table 4. Costs of the pumps", False),
+    ("**Figure A-7** - Flow of four pumps", False), ("Figure A-7: Flow of four pumps", False),
+    ("Figure 2.5 shows that the flow of the pumps", True), ("The pumps of the plant", True),
+])
+def test_text_of_the_next_page_is_not_attached_to_a_caption(last, joined):
+    def chunk(page, content):
+        return {"chunk_id": f"p{page}_c1", "page": page, "title": "T", "content": content, "keywords": [], "section_type": "body"}
+    out = stitch_pages([(1, [chunk(1, last)]), (2, [chunk(2, "goes on with 3 pumps.")])])
+    assert (len(out) == 1) is joined
+    assert " ".join(c["content"] for c in out) == last + " goes on with 3 pumps."
+
+
+def test_the_plain_text_keeps_the_text_beside_a_caption():
+    from app.structured_pipeline import _beyond_caption, _caption_placeholders
+    caption = "Figure 1: Flow of four pumps"
+    doc = {"figures": [{"caption": caption}], "tables": [{"caption": "Table 2: Costs"}], "chunks": [
+        {"chunk_id": "a", "title": caption, "content": "Pump P-3 had the lowest flow."}, {"chunk_id": "b", "title": "Figure 1", "content": caption},
+        {"chunk_id": "c", "title": "Table 2: Costs", "content": "All costs are in dollars."}, {"chunk_id": "d", "title": "End", "content": "Done."}]}
+    assert _caption_placeholders(doc) == {"a": "Pump P-3 had the lowest flow.", "b": "", "c": "All costs are in dollars."}
+    assert _beyond_caption("figure 1:  Flow of\nfour pumps.", caption) == ""
+    assert _beyond_caption("Figure 1: Flow of four pumps 3. Next week", caption) == "3. Next week"

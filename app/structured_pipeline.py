@@ -575,6 +575,17 @@ def _chunk_matches_caption(chunk: dict, caption_norm: str) -> bool:
     return False
 
 
+def _beyond_caption(text: str | None, caption: str | None) -> str:
+    """What the text has beside the caption: "" when it only repeats it."""
+    text, caption = text or "", caption or ""
+    same = re.search(r"\s+".join(map(re.escape, caption.split())), text, re.I) if caption.split() else None
+    rest = "\n\n".join(p for p in (text[:same.start()].strip(), text[same.end():].strip()) if p) if same else text.strip()
+    found = coverage.words(rest)
+    if same:
+        return rest if found else ""
+    return rest if set(found) - set(coverage.words(caption)) else ""
+
+
 def _figure_placements(doc: dict) -> tuple[dict, set]:
     """Map a caption-placeholder chunk to the figure it echoes.
 
@@ -609,16 +620,16 @@ def _figure_placements(doc: dict) -> tuple[dict, set]:
     return placements, placed
 
 
-def _caption_placeholder_chunk_ids(doc: dict) -> set[str]:
-    """chunk_ids whose content/title is essentially just a figure/table caption."""
-    caps = [_norm_caption(f.get("caption")) for f in doc["figures"]]
-    caps += [_norm_caption(t.get("caption")) for t in doc["tables"]]
-    caps = [c for c in caps if c]
-    ids: set[str] = set()
+def _caption_placeholders(doc: dict) -> dict[str, str]:
+    """{chunk_id: its text beside the caption} for the chunks that repeat the
+    caption of a figure or table."""
+    caps = [x.get("caption") for x in [*doc["figures"], *doc["tables"]] if _norm_caption(x.get("caption"))]
+    found: dict[str, str] = {}
     for ch in doc["chunks"]:
-        if any(_chunk_matches_caption(ch, cap) for cap in caps):
-            ids.add(ch["chunk_id"])
-    return ids
+        cap = next((c for c in caps if _chunk_matches_caption(ch, _norm_caption(c))), None)
+        if cap is not None:
+            found[ch["chunk_id"]] = _beyond_caption(ch.get("content"), cap)
+    return found
 
 
 def synthesize_markdown(doc: dict) -> str:
@@ -650,11 +661,13 @@ def synthesize_markdown(doc: dict) -> str:
             fig = placements.get(chunk["chunk_id"])
             if fig is not None:
                 # This chunk is a figure's caption echoed in reading order.
-                # Render the image ref HERE, where the figure belongs, and drop
-                # the chunk's own text (it is just the caption again). The
-                # caption rides along as the image's alt text.
+                # Render the image ref HERE, where the figure belongs. The
+                # caption rides along as the image's alt text, so it is not
+                # repeated, and the title is a label; other text stays.
                 caption = fig.get("caption") or ""
                 parts.append(f"![{caption}](img:{fig_index[fig['figure_id']]})")
+                if rest := _beyond_caption(chunk.get("content"), caption):
+                    parts.append(rest)
                 continue
             title = chunk.get("title")
             if title:
@@ -765,20 +778,18 @@ def render_raw_text(doc: dict) -> str:
 
     # ── Content ─────────────────────────────────────────────────────────────
     # Content is chunk *content* only — no chunk titles (the model's section
-    # labels add noise to a flat reading), and caption-placeholder chunks are
-    # skipped because their caption already appears once in the Tables/Figures
-    # sections below. Real prose only.
+    # labels add noise to a flat reading), and a caption that is also a chunk is
+    # left out, because it appears once in the Tables/Figures sections below.
     chunks_by_page = _by_page(doc["chunks"])
-    placeholder_ids = _caption_placeholder_chunk_ids(doc)
+    placeholders = _caption_placeholders(doc)
     blocks = []
     for page in doc["pages"]:
         p = page["page"]
         parts: list[str] = []
         for chunk in chunks_by_page.get(p, []):
-            if chunk["chunk_id"] in placeholder_ids:
-                continue
-            if chunk.get("content"):
-                parts.append(_demote_headings(chunk["content"]))
+            content = placeholders.get(chunk["chunk_id"], chunk.get("content"))
+            if content:
+                parts.append(_demote_headings(content))
         if parts:
             blocks.append(f"<page {p}>\n" + "\n\n".join(parts) + f"\n</page {p}>")
     sections["Content"] = "\n\n".join(blocks)

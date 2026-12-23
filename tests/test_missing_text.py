@@ -338,3 +338,40 @@ def test_a_drawing_that_the_model_fails_on_can_be_found_by_its_number(tmp_path):
     for text in ("X-105 990011 Example Plant Rev 4", "PMP-101", "X-106 990011 Example Plant Rev 5"):
         assert answer["markdown"].count(text) == 1
     assert answer["processing_log"]["fallback_page_numbers"] == [1, 2]
+
+
+LONG = ("Figure 3: Flow of the four pumps of the example plant over ten weeks,"
+        " measured each Monday at the outlet valve before the start of the shift")
+
+
+def _figure_page(*chunks, caption="Figure 1: Flow of four pumps"):
+    return json.dumps(json.loads(_reply([])) | {
+        "figures": [{"figure_id": "1", "caption": caption, "description": "A plot.", "bbox": [100, 500, 900, 800]}],
+        "semantic_chunks": [{"chunk_id": str(i), "title": title, "content": content, "keywords": [], "section_type": "body"}
+                            for i, (title, content) in enumerate(chunks, 1)]})
+
+
+NEXT = ["3. Next week", "The crew aligns the pumps.", "The next report comes on 21 March 2031."]
+
+
+def test_text_after_a_page_that_ends_with_a_figure_caption_is_kept(tmp_path):
+    caption = "Figure 1: Flow of four pumps"
+    first = _figure_page(("Summary", BODY[0]), (caption, caption))
+    path = _pdf(tmp_path / "a.pdf", [[BODY[0], caption], NEXT], footer=False)
+    answer = _convert(path, tmp_path, Client(first, _reply(["\n\n".join(NEXT)])))
+    page_2 = answer["markdown"].split("<page 2>")[1]
+    assert all(line in page_2 for line in NEXT)
+    assert answer["markdown"].count(caption) == 1
+
+
+@pytest.mark.parametrize("title, content, kept", [
+    ("Figure 1: Flow of four pumps", "Pump P-3 had the lowest flow in week 6.", ["Pump P-3 had the lowest flow in week 6."]),
+    ("Flow", f"Results\n\n{LONG}", ["Results"]),
+    ("Figure 1", "Figure 1: Flow of four pumps", []),
+])
+def test_a_text_part_with_the_caption_of_a_figure_keeps_its_other_text(tmp_path, title, content, kept):
+    path = _pdf(tmp_path / "a.pdf", [[BODY[0]]], footer=False)
+    caption = LONG if LONG in content else "Figure 1: Flow of four pumps"
+    markdown = _convert(path, tmp_path, Client(_figure_page(("Summary", BODY[0]), (title, content), caption=caption)))["markdown"]
+    assert all(markdown.count(text) == 1 for text in kept)
+    assert markdown.count(caption) == 1 and "](img:1)" in markdown
