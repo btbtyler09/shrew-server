@@ -520,7 +520,8 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     """{page: {"scan", "lines"}}: the lines of the text layer, each with
     ``kind``: "body", "margin" (running header or footer place), "white" (white
     text, perhaps not visible) or "hidden" (never drawn, as the old OCR text
-    behind a scan). "scan": a picture covers more than half of the page."""
+    behind a scan), and ``at``: the places of its first and last character on the
+    page as it is shown (0-1000, like the boxes of the model). "scan": a picture covers more than half of the page."""
     from ctypes import c_double, c_uint
     raw = pypdfium2.raw
     out: dict[int, dict] = {}
@@ -538,6 +539,14 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                     x0, y0, x1, y1 = obj.get_bounds()
                     scan = scan or (x1 - x0) * (y1 - y0) > width * height / 2
 
+                def spot(index: int) -> tuple[float, float]:
+                    """Middle of a character on the page as it is shown, 0 to 1 from the top left."""
+                    x0, x1, y0, y1 = (c_double() for _ in range(4))
+                    raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
+                    x = ((x0.value + x1.value) / 2 - left) / width
+                    y = 1 - ((y0.value + y1.value) / 2 - bottom) / height
+                    return {0: (x, y), 90: (1 - y, x), 180: (1 - x, 1 - y), 270: (y, 1 - x)}[turn]
+
                 def kind(index: int) -> str:
                     obj = raw.FPDFText_GetTextObject(textpage, index)
                     if obj and raw.FPDFTextObj_GetTextRenderMode(obj) in (3, 7):
@@ -548,26 +557,22 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                             return "hidden"
                         if all(c.value >= 250 for c in color[:3]):
                             return "white"
-                    x0, x1, y0, y1 = (c_double() for _ in range(4))
-                    raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
-                    x = ((x0.value + x1.value) / 2 - left) / width
-                    y = 1 - ((y0.value + y1.value) / 2 - bottom) / height
-                    place = {0: y, 90: x, 180: 1 - y, 270: 1 - x}[turn]
-                    return "body" if _HEADER_END <= place <= _FOOTER_START else "margin"
+                    return "body" if _HEADER_END <= spot(index)[1] <= _FOOTER_START else "margin"
 
                 textpage = page.get_textpage()
                 try:
-                    lines, current, first = [], [], None
+                    lines, current, first, last = [], [], None, None
                     for index in range(textpage.count_chars() + 1):
                         code = raw.FPDFText_GetUnicode(textpage, index) if index < textpage.count_chars() else 10
                         if code not in (10, 13):
                             char = chr(code) if code else ""
-                            if first is None and char.strip():
-                                first = index
+                            if char.strip():
+                                first, last = index if first is None else first, index
                             current.append(char)
                             continue
                         if first is not None:
-                            lines.append({"text": " ".join("".join(current).split()), "kind": kind(first)})
+                            lines.append({"text": " ".join("".join(current).split()), "kind": kind(first),
+                                          "at": [round(1000 * v) for v in (*spot(first), *spot(last))]})
                         current, first = [], None
                 finally:
                     textpage.close()

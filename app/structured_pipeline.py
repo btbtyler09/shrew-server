@@ -1583,6 +1583,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
                 pr.update(asked_again=True, model_calls=calls)
 
     missing: list[dict] = []
+    labels = [{"page": n, "text": text} for n, check in checks.items() for text in check.labels]
     chunks: list[dict] = []
     for pr in page_results:
         n, check = pr["page"], checks.get(pr["page"])
@@ -1607,6 +1608,8 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     return {
         "missing_text": missing[:_MISSING_TEXT_MAX],
         "missing_text_lines": len(missing),
+        "picture_text": labels[:_MISSING_TEXT_MAX],
+        "picture_text_lines": len(labels),
         "incomplete_pages": [n for n, c in checks.items() if c.incomplete],
         "not_compared_pages": [n for n, c in checks.items() if not c.usable],
     }, chunks

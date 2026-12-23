@@ -20,7 +20,7 @@ def production_contract(monkeypatch):
     monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
 
 
-def _pdf(path, pages, mode=0, footer=True):
+def _pdf(path, pages, mode=0, footer=True, turn=0):
     """A small PDF with real text: one list of lines for each page."""
     objects = ["<</Type/Catalog/Pages 2 0 R>>", None, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
     kids = []
@@ -29,7 +29,7 @@ def _pdf(path, pages, mode=0, footer=True):
         if footer:
             ops += "BT /F1 8 Tf 60 20 Td (Example plant page 1) Tj ET\n"
         objects.append(f"<</Length {len(ops)}>>stream\n{ops}endstream")
-        objects.append(f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {len(objects)} 0 R"
+        objects.append(f"<</Type/Page/Parent 2 0 R/Rotate {turn}/MediaBox[0 0 612 792]/Contents {len(objects)} 0 R"
                        "/Resources<</Font<</F1 3 0 R>>>>>>")
         kids.append(f"{len(objects)} 0 R")
     objects[1] = f"<</Type/Pages/Count {len(kids)}/Kids[{' '.join(kids)}]>>"
@@ -281,3 +281,32 @@ def test_a_text_block_is_asked_for_again_and_the_better_answer_is_used(tmp_path)
     client = TextClient(_reply(BODY[:4]), _reply(BODY))
     log = _convert(_text_file(tmp_path, BODY), tmp_path, client)["processing_log"]
     assert log["incomplete_pages"] == [] and log["missing_text"] == []
+
+
+def test_labels_of_a_plot_are_listed_and_not_added(tmp_path):
+    page = json.loads(_reply(BODY[:12]))
+    # The lines 13 to 16 stand at y = 720 - 24 * i of 792 points, so from 0.45 of the height down.
+    page["figures"] = [{"figure_id": "1", "caption": "Flow", "description": "A plot.", "bbox": [60, 440, 900, 560]}]
+    labels = ["Week 4711", "Flow 8155", "20 40 60"]
+    path = _pdf(tmp_path / "a.pdf", [[*BODY[:12], *labels, "", "", "", DATE]])
+    answer = _convert(path, tmp_path, Client(json.dumps(page)))
+    log = answer["processing_log"]
+    assert log["missing_text"] == [{"page": 1, "text": DATE, "added": True}]
+    assert log["picture_text"] == [{"page": 1, "text": label} for label in labels]
+    assert log["picture_text_lines"] == 3 and log["incomplete_pages"] == []
+    assert "Week 4711" not in answer["markdown"]
+
+
+@pytest.mark.parametrize("turn", [0, 90, 180, 270])
+def test_the_place_of_a_line_is_where_its_ink_is_on_the_shown_page(tmp_path, turn):
+    import numpy as np
+    import pypdfium2
+    from app.rasterizer import extract_pdf_lines
+    path = _pdf(tmp_path / "a.pdf", [["Valve"]], footer=False, turn=turn)
+    doc = pypdfium2.PdfDocument(str(path))
+    ink = np.argwhere(doc[0].render(scale=2).to_numpy()[..., 0] < 128)
+    height, width = doc[0].render(scale=2).to_numpy().shape[:2]
+    doc.close()
+    y, x = ink.mean(axis=0) / [height, width] * 1000
+    x0, y0, x1, y1 = extract_pdf_lines(str(path), [1])[1]["lines"][0]["at"]
+    assert abs((x0 + x1) / 2 - x) < 12 and abs((y0 + y1) / 2 - y) < 12

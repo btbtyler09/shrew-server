@@ -452,10 +452,11 @@ def test_raw_mode_on_image_input_runs_the_model_and_flattens(tmp_path):
     assert "Some intro content." in result.clean_markdown
 
 
-def test_raw_mode_on_markdown_still_uses_the_model(tmp_path):
+def test_raw_mode_on_markdown_still_uses_the_model(tmp_path, monkeypatch):
     """"Messy HTML/markdown/code/plain text" is what the text modality was
     built for (§2), so raw runs these through the model and flattens the
     result rather than echoing the source file back."""
+    monkeypatch.setenv("SHREW_MISSING_TEXT", "0")      # the stand-in's page has none of the text
     doc_path = tmp_path / "page.md"
     doc_path.write_text("# scraped\n\nnav nav nav\n\nreal content here")
 

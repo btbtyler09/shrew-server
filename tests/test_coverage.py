@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.coverage import DOUBTFUL, MISSING, PRESENT, PageIndex, check_page, single_margin_lines, text_lines
+from app.coverage import DOUBTFUL, MISSING, PRESENT, PageIndex, check_page, is_sound, single_margin_lines, text_lines
 
 PAGE = PageIndex(
     "The supplier delivers twelve pumps to the harbor. Payment follows within 30 days.\n"
@@ -124,3 +124,65 @@ def test_the_marks_around_program_code_are_no_text():
     """An added "```shell" would open a code block at the end of the page."""
     block = "Install the pump tool:\n\n```shell\npip install example-pump\n```\n\n~~~ python\nrun()\n~~~"
     assert _text_missing(block, "Install the pump tool: pip install example-pump run()") == []
+
+
+# ---- labels in pictures
+
+def _placed(text, x0, y0, x1=None, kind="body"):
+    return {"text": text, "kind": kind, "at": [x0, y0, x1 or x0 + 50, y0]}
+
+
+def _with_figure(text, box):
+    return _page(text) | {"figures": [{"caption": None, "description": None, "bbox": box}]}
+
+
+@pytest.mark.parametrize("box", [[100, 400, 900, 800], [[100, 400], [900, 400], [900, 800], [100, 800]]])
+def test_a_label_in_a_figure_is_no_lost_text(box):
+    lines = [_placed("Clean the tank.", 100, 100), _placed("Pump P-4711", 300, 500), _placed("20 40 60 80", 120, 795),
+             _placed("Weekly valve report", 100, 900)]
+    found = check_page(lines, _with_figure("Clean the tank.", box))
+    assert [(line["text"], line["sure"]) for line in found.lines] == [("Weekly valve report", True)]
+    assert found.labels == ["Pump P-4711", "20 40 60 80"]
+
+
+def test_a_drawing_is_not_incomplete():
+    lines = [_placed(f"PMP-{n} 8\"-CW-{n * 3} VLV-{n + 1}", 200, 100 + n) for n in range(100, 140)]
+    found = check_page(lines, _with_figure("A drawing of pumps.", [30, 80, 970, 920]))
+    assert found.usable and not found.incomplete and found.lines == [] and len(found.labels) == 40
+
+
+def test_a_page_of_sentences_that_the_model_calls_a_picture_is_incomplete():
+    lines = [_placed(text, 100, 100 + 20 * n, 800) for n, text in enumerate(GOOD)]
+    found = check_page(lines, _with_figure("A picture of a page.", [30, 80, 970, 920]))
+    assert found.incomplete and len(found.lines) >= 28
+
+
+def test_a_line_that_starts_in_the_figure_and_ends_outside_is_text():
+    lines = [_placed("Clean the tank.", 100, 100), _placed("Weekly valve report", 300, 500, 980)]
+    assert _missing(lines, _with_figure("Clean the tank.", [100, 400, 500, 800])) == [("Weekly valve report", True)]
+
+
+@pytest.mark.parametrize("line", ["dk", "45", "Pdk", "i=1", "P-1"])
+def test_a_few_letters_are_never_sure(line):
+    """The answer can have "dk" as $d_k$."""
+    assert [sure for _, sure in _missing(_lines("Clean the tank.", line), _page("Clean the tank."))] == [False]
+
+
+@pytest.mark.parametrize("line", ["WBS A100", "9.3 Inputs", "39. Limits", "2031"])
+def test_a_short_line_with_a_real_word_or_number_is_sure(line):
+    assert _missing(_lines("Clean the tank.", line), _page("Clean the tank.")) == [(line, True)]
+
+
+SHIFTED = "".join(chr(ord(c) - 29) if c.isalpha() else c for c in " ".join(GOOD[:3]))      # "7KH" for "The"
+
+
+@pytest.mark.parametrize("text, sound", [
+    (SHIFTED, False),
+    ("Die Pumpen laufen seit zehn Wochen. Der Betriebsleiter schreibt die Anschlussdrücke in das Prüfprotokoll.", True),
+    ("Pompy pracują od dziesięciu tygodni w elektrowni. Kierownik sprawdza ciśnienie i wpisuje wartości.", True),
+    ("Насосы работают десять недель на станции. Начальник смены проверяет давление и пишет отчёт.", True),
+    ("水泵在电站运行了十个星期。值班主管检查压力并填写报告。", True),
+    (" ".join(f"PMP-{n} VLV-{n} TNK-{n}" for n in range(60)), True),
+])
+def test_text_that_can_be_read_is_sound_in_any_language(text, sound):
+    assert is_sound(text) is sound

@@ -639,7 +639,8 @@ Convert a document to markdown + structured JSON.
     "failed_pages": 0, "failed_page_numbers": [], "fallback_page_numbers": [],
     "content_cut": [],
     "missing_text": [{"page": 3, "text": "9.3 Inputs", "added": true}],
-    "missing_text_lines": 1, "incomplete_pages": [], "not_compared_pages": [],
+    "missing_text_lines": 1, "picture_text": [], "picture_text_lines": 0,
+    "incomplete_pages": [], "not_compared_pages": [],
     "gates": {
       "pages": 12, "first_pass_ok": 11, "schema_coerced": 1,
       "degenerate": 0, "repetition_aborted": 0, "wall_clock_aborts": 0,
@@ -692,8 +693,13 @@ Notes on the shape:
     place**, in a chunk with the title "From the file's own text: left out by
     the conversion". `"added": false`: the line is only named, because its
     words are on the page in another order, or because it is white text or
-    stands once in the header or footer place. In a text file, HTML code and the
+    stands once in the header or footer place, or because only a few letters are
+    missing ("dk" can be `$d_k$` in the answer). In a text file, HTML code and the
     addresses of links do not count as text.
+  - `picture_text` names the labels inside a figure that the answer does not
+    have, for example the tags on a drawing or the numbers on the axis of a plot
+    (at most 500; `picture_text_lines` is the full count). They are not lost
+    text and are not added. A whole sentence inside a figure counts as text.
   - `incomplete_pages`: the file's text is good, and the answer has less than
     half of it. The model was asked a second time, and the better answer is
     used. These pages are also in `fallback_page_numbers`. A block of a text

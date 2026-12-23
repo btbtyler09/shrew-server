@@ -21,6 +21,8 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 
+from .contract import envelope
+
 PRESENT, MISSING, DOUBTFUL = "present", "missing", "doubtful"
 
 _LINK_TARGET = re.compile(r"\]\(\s*[^)\s]*(?:\s+\"[^\"]*\")?\)")
@@ -82,7 +84,8 @@ class PageIndex:
         gone = [w for w in parts if w not in self.known
                 and not (len(w) >= 4 and w in self.joined)]
         if len(gone) * 3 >= len(parts):
-            return MISSING
+            # "dk" can stand in the page as "$d_k$"; a few letters prove nothing.
+            return MISSING if any(len(w) >= 4 for w in gone) else DOUBTFUL
         triples = list(zip(parts, parts[1:], parts[2:]))
         same = sum(t in self.triples for t in triples)
         if triples and same >= _MIN_SAME_ORDER * len(triples) and not any(c.isdigit() for w in gone for c in w):
@@ -97,6 +100,9 @@ ADDED_TITLE = "From the file's own text: left out by the conversion"
 _MIN_BACKED = 0.6
 _BAD_CHARACTER = re.compile(r"\(cid:\d+\)|[\ufffd\ue000-\uf8ff\x00-\x08\x0e-\x1f]")
 _LATIN = re.compile(r"[a-z]")
+_LATIN_WORD = re.compile(r"(?<![^\W_])[A-Za-z\u00c0-\u017f]{4,}(?![^\W_])")
+_VOWELS = "aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýœąęėěįųůőű"
+_NO_VOWEL_RUN = re.compile(f"[^{_VOWELS}]{{5,}}")
 _LONG_WORD = 40
 _PAGE_NUMBER = re.compile(r"\bpage\s*\d+|\b\d+\s*(?:of|/)\s*\d+\b|^\W*\d+\W*$", re.I)
 
@@ -113,22 +119,45 @@ def is_sound(text: str) -> bool:
     long = sum(len(w) for w in text.split() if len(_LATIN.findall(w.lower())) > _LONG_WORD and "/" not in w)
     if long > 0.3 * len(dense):
         return False
-    latin = _LATIN.findall(dense.lower())
-    vowels = sum(c in "aeiouy" for c in latin)
-    return len(latin) < 40 or 0.22 <= vowels / len(latin) <= 0.65
+    # A wrong character table gives letters without sense ("7KH SXPS"). Measured on
+    # 315 good pages: none has so few vowels, or so many words that nobody can say.
+    found = [w.lower() for w in _LATIN_WORD.findall(text)]
+    if len(found) < 8:
+        return True                 # tags on a drawing ("PMP-101"), another script
+    letters = "".join(found)
+    vowels = sum(c in _VOWELS and c != "y" for c in letters) / len(letters)
+    odd = sum(bool(_NO_VOWEL_RUN.search(w)) or not any(c in _VOWELS for c in w) for w in found) / len(found)
+    return vowels >= 0.30 and odd <= 0.22
 
 
 @dataclass
 class PageCheck:
     """``usable``: the source text could be compared. ``lines``: {"text", "sure"}
-    for each line that the page does not have. ``lost``: their share of the text."""
+    for each line that the page does not have. ``lost``: their share of the text.
+    ``labels``: text inside a figure of the page that the page does not have."""
     usable: bool = False
     lines: list[dict] = field(default_factory=list)
     lost: float = 0.0
+    labels: list[str] = field(default_factory=list)
 
     @property
     def incomplete(self) -> bool:
         return self.usable and self.lost > 0.5
+
+
+_FIGURE_EDGE = 10           # how far a label may stand outside the box, 0-1000
+_SMALL_WORD = re.compile(r"(?<![^\W\d_])[a-z]{3,}(?![^\W\d_])")
+
+
+def _is_label(line: dict, boxes: list) -> bool:
+    """A line that starts and ends in a figure, and is no sentence. A sentence
+    counts as text there too: the model can call a page of text a picture."""
+    at = line.get("at")
+    if not at or len(_SMALL_WORD.findall(line["text"])) >= 4:
+        return False
+    e = _FIGURE_EDGE
+    return any(all(x0 - e <= x <= x1 + e and y0 - e <= y <= y1 + e for x, y in (at[:2], at[2:]))
+               for x0, y0, x1, y1 in boxes)
 
 
 def check_page(lines: list[dict], data: dict) -> PageCheck:
@@ -150,19 +179,24 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
     if not source_words or not (backed or is_sound(source)):
         return PageCheck()
     index = PageIndex(answer)
-    found, seen, size, gone = [], set(), 0, 0
+    boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
+    found, labels, seen, size, gone = [], [], set(), 0, 0
     for line in lines:
         text, kind = line["text"], line["kind"]
         if kind not in ("body", "white", "once") or text in seen:
             continue
         seen.add(text)
         state = index.state(line.get("compare", text))
+        if _is_label(line, boxes):
+            if state != PRESENT:
+                labels.append(text)
+            continue
         if kind == "body":
             size += len(text)
             gone += len(text) if state != PRESENT else 0
         if state != PRESENT:
             found.append({"text": text, "sure": state == MISSING and kind == "body"})
-    return PageCheck(True, found, gone / size if size else 0.0)
+    return PageCheck(True, found, gone / size if size else 0.0, labels)
 
 
 def single_margin_lines(pages: dict[int, list[dict]]) -> None:
