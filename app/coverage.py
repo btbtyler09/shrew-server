@@ -215,6 +215,10 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
     "sure" is False for a doubtful line, for white text, which may not be
     visible, and for a line in the header or footer place that stands on one page
     only. Running headers and footers are left out by the model on purpose.
+
+    A page that is only a picture (a drawing) gets all visible text of the file,
+    also labels and margin lines: without it, nobody finds the drawing by its
+    number, and there is no text that it could repeat.
     """
     answer = page_text(data)
     source = "\n".join(line["text"] for line in lines if line["kind"] != "hidden")
@@ -222,25 +226,32 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
     backed = bool(answer_words) and sum(w in source_words for w in answer_words) >= _MIN_BACKED * len(answer_words)
     if not source_words or not (backed or is_sound(source)):
         return PageCheck()
+    only_picture = bool(data.get("figures")) and not page_text({**data, "figures": []}).strip()
+    if only_picture:                    # the description is not in the Markdown
+        answer = "\n".join(f.get("caption") or "" for f in data["figures"])
     index = PageIndex(answer)
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
     found, labels, seen, size, gone = [], [], set(), 0, 0
     for line in lines:
         text, kind = line["text"], line["kind"]
+        if only_picture and kind in ("margin", "once") and not _PAGE_NUMBER.search(text):
+            kind = "once"
         if kind not in ("body", "white", "once") or text in seen:
             continue
         seen.add(text)
         state = index.state(line.get("compare", text))
         if _is_label(line, boxes):
-            if state != PRESENT:
+            if state != PRESENT and only_picture and kind != "white":
+                found.append({"text": text, "sure": True})
+            elif state != PRESENT:
                 labels.append(text)
             continue
-        if kind == "body":
+        if kind == "body" and (not only_picture or len(_SMALL_WORD.findall(text)) >= 4):
             size += len(text)
             gone += len(text) if state != PRESENT else 0
         if state != PRESENT:
-            sure = not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, line.get("compare", text)))
-            found.append({"text": text, "sure": sure and kind == "body"})
+            sure = only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, line.get("compare", text)))
+            found.append({"text": text, "sure": sure and (kind == "body" or only_picture and kind == "once")})
     return PageCheck(True, found, gone / size if size else 0.0, labels)
 
 
@@ -248,9 +259,9 @@ def single_margin_lines(pages: dict[int, list[dict]]) -> None:
     """Settle what is a running header or footer.
 
     A line just inside the page that stands at the same place on three pages or
-    more, or on both pages of a document with two, is one too: its kind becomes "margin". A line in the header or footer
-    place that stands on one page only, and has no page number, is perhaps text
-    of the page: its kind becomes "once"."""
+    more, or on both pages of a document with two, is one too: its kind becomes
+    "margin". A line in the header or footer place that stands on one page only,
+    and has no page number, is perhaps text of the page: its kind becomes "once"."""
     def key(line):
         return re.sub(r"\d+", "#", line["text"])
 
@@ -279,4 +290,9 @@ def single_margin_lines(pages: dict[int, list[dict]]) -> None:
 
 
 def own_text(lines: list[dict]) -> str:
-    return "\n".join(line["text"] for line in lines if line["kind"] == "body")
+    """The text of the file for a page that the model failed on. A running header
+    or footer is left out, but not on a page without a sentence: on a drawing it
+    is the title line."""
+    drawing = not any(line["kind"] == "body" and len(_SMALL_WORD.findall(line["text"])) >= 4 for line in lines)
+    return "\n".join(line["text"] for line in lines if line["kind"] in ("body", "once")
+                     or drawing and line["kind"] == "margin" and not _PAGE_NUMBER.search(line["text"]))

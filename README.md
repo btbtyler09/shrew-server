@@ -702,6 +702,9 @@ Notes on the shape:
     have, for example the tags on a drawing or the numbers on the axis of a plot
     (at most 500; `picture_text_lines` is the full count). They are not lost
     text and are not added. A whole sentence inside a figure counts as text.
+    **A page that is only a picture**, for example a drawing, is different: all
+    its visible text in the file is added, so that a search finds the drawing by
+    its number.
   - `incomplete_pages`: the file's text is good, and the answer has less than
     half of it. The model was asked a second time, and the better answer is
     used. These pages are also in `fallback_page_numbers`. A block of a text

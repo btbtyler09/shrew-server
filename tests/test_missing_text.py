@@ -317,3 +317,24 @@ def test_a_word_divided_at_the_end_of_a_line_is_one_word(tmp_path):
     from app.rasterizer import clean_line
     assert clean_line("sug\x02gesting that iden\ufffetity map\u00adpings") == "suggesting that identity mappings"
     assert clean_line("  Pump \x00 P-3  ") == "Pump P-3"
+
+
+def test_a_drawing_that_is_only_a_picture_can_be_found_by_its_number(tmp_path):
+    """Two sheets with title lines that differ only in the numbers, so they look like footers."""
+    page = json.loads(_reply([])) | {"figures": [
+        {"figure_id": "1", "caption": None, "description": "Line drawings of a plant.", "bbox": [0, 0, 1000, 1000]}]}
+    path = _pdf(tmp_path / "a.pdf", [["X-105 990011 Example Plant Rev 4", "PMP-101"], ["X-106 990011 Example Plant Rev 5"]], footer=False)
+    client = Client(json.dumps(page), json.dumps(page))
+    answer = _convert(path, tmp_path, client)
+    for text in ("X-105 990011 Example Plant Rev 4", "PMP-101", "X-106 990011 Example Plant Rev 5"):
+        assert answer["markdown"].count(text) == 1
+    log = answer["processing_log"]
+    assert log["incomplete_pages"] == [] and log["picture_text"] == [] and log["missing_text_lines"] == 3
+
+
+def test_a_drawing_that_the_model_fails_on_can_be_found_by_its_number(tmp_path):
+    path = _pdf(tmp_path / "a.pdf", [["X-105 990011 Example Plant Rev 4", "PMP-101"], ["X-106 990011 Example Plant Rev 5"]], footer=False)
+    answer = _convert(path, tmp_path, Client("no JSON"))
+    for text in ("X-105 990011 Example Plant Rev 4", "PMP-101", "X-106 990011 Example Plant Rev 5"):
+        assert answer["markdown"].count(text) == 1
+    assert answer["processing_log"]["fallback_page_numbers"] == [1, 2]

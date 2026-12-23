@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.coverage import DOUBTFUL, MISSING, PRESENT, PageIndex, check_page, is_sound, single_margin_lines, text_lines
+from app.coverage import DOUBTFUL, MISSING, PRESENT, PageIndex, check_page, is_sound, own_text, single_margin_lines, text_lines
 
 PAGE = PageIndex(
     "The supplier delivers twelve pumps to the harbor. Payment follows within 30 days.\n"
@@ -288,3 +288,55 @@ def test_gaps_inside_words_do_not_matter():
     """The PDF of a slide can have them."""
     lines = _lines("Clean the tank.", "$6. 80 mi l l i on", "i n Mar ch 2031", "Saf et y f i r st")
     assert _missing(lines, _page("Clean the tank. Cost: $6.80 million, state in March 2031. Safety first")) == []
+
+
+# ---- a page that is only a picture, such as a drawing
+
+_DRAWING = {"semantic_chunks": [], "tables": [], "figures": [{"bbox": [[50, 50], [950, 50], [950, 950], [50, 950]], "caption": None,
+                                                               "description": "An example plant with pumps, rev 4 of the plan."}]}
+
+
+@pytest.mark.parametrize("kind", ["body", "once", "margin"])
+@pytest.mark.parametrize("y", [500, 945, 970])
+def test_a_page_with_only_a_picture_gets_all_text_of_the_file(kind, y):
+    lines = [{**_placed("X-105 990011 Example Plant Rev 4", 700, y), "kind": kind}, _placed("P-3", 300, 300)]
+    check = check_page(lines, _DRAWING)
+    assert [(x["text"], x["sure"]) for x in check.lines] == [("X-105 990011 Example Plant Rev 4", True), ("P-3", True)]
+    assert check.labels == [] and not check.incomplete
+
+
+def test_on_a_page_with_only_a_picture_white_text_and_page_numbers_are_not_added():
+    lines = [{**_placed("Not for the reader", 300, 300), "kind": "white"}, {**_placed("Page 3 of 9", 500, 960), "kind": "margin"},
+             {**_placed("7", 500, 960), "kind": "margin"}, {**_placed("secret", 1, 1), "kind": "hidden"}]
+    assert not [x for x in check_page(lines, _DRAWING).lines if x["sure"]]
+
+
+def test_the_caption_of_the_picture_is_not_added_again():
+    data = {**_DRAWING, "figures": [{**_DRAWING["figures"][0], "caption": "X-105 Example Plant Rev 4"}]}
+    assert check_page([_placed("X-105 Example Plant Rev 4", 700, 800)], data).lines == []
+
+
+def test_a_page_with_text_keeps_its_labels_as_labels():
+    data = {**_DRAWING, "semantic_chunks": [{"title": "Notes", "content": "Clean the tank."}]}
+    check = check_page([_placed("Clean the tank.", 100, 20), _placed("X-105 Rev 4", 700, 800)], data)
+    assert check.labels == ["X-105 Rev 4"] and check.lines == []
+
+
+def test_a_page_of_text_that_the_model_calls_a_picture_is_still_incomplete():
+    """Then the model is asked once again, before the file's own text is added."""
+    lines = [_placed("The operator must clean the filter of the pump every week.", 100, 300),
+             _placed("The report must be sent to the owner of the plant on Friday.", 100, 330)]
+    check = check_page(lines, _DRAWING)
+    assert check.incomplete and all(x["sure"] for x in check.lines) and len(check.lines) == 2
+
+
+def test_the_own_text_of_a_page_has_a_single_edge_line_and_no_running_header():
+    lines = [{**_placed("Example plant - weekly report", 100, 40), "kind": "margin"}, _placed("The operator must clean the filter every week.", 100, 300),
+             _placed("The report must be sent on Friday.", 100, 330), {**_placed("Approved on 9 June 2031", 100, 960), "kind": "once"}]
+    assert own_text(lines).split("\n") == [lines[1]["text"], lines[2]["text"], lines[3]["text"]]
+
+
+def test_the_own_text_of_a_drawing_has_its_title_line():
+    lines = [_placed("P-3", 300, 300), {**_placed("X-105 Example Plant Rev 4", 700, 950), "kind": "margin"}, {**_placed("Page 3 of 9", 500, 970), "kind": "margin"},
+             {**_placed("Not for the reader", 300, 300), "kind": "white"}]
+    assert own_text(lines) == "P-3\nX-105 Example Plant Rev 4"
