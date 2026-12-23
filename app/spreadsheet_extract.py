@@ -573,6 +573,12 @@ def _render_chart(wb, chart) -> str:
     return "\n".join(lines).rstrip()
 
 
+def _has_pictures(path: str) -> bool:
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        return any("/media/" in name for name in z.namelist())
+
+
 def extract_spreadsheet_media(path: str, output_dir: str,
                               max_images: int = 20, cuts: list | None = None) -> list[dict]:
     """Extract embedded pictures (xl/media) from a workbook.
@@ -598,6 +604,8 @@ def extract_spreadsheet_media(path: str, output_dir: str,
 
     try:
         check_workbook_zip_size(path)
+        if not _has_pictures(path):
+            return []               # saves a second load, which is slow for a big workbook
         wb = load_workbook(path)
     except Exception as e:
         logger.warning(f"media extraction: could not load workbook: {e}")
