@@ -25,6 +25,7 @@ PRESENT, MISSING, DOUBTFUL = "present", "missing", "doubtful"
 
 _LINK_TARGET = re.compile(r"\]\(\s*[^)\s]*(?:\s+\"[^\"]*\")?\)")
 _TAG = re.compile(r"</?[A-Za-z][^<>]{0,1000}>")
+_CODE_MARK = re.compile(r"\s*(?:```+|~~~+)[^`]*$")
 _WORD = re.compile(r"[^\W_]+")
 _MIN_SAME_ORDER = 0.8       # share of the word triples of a line that make it "present"
 _MIN_JOINED = 12            # letters: shorter lines are only compared word by word
@@ -47,7 +48,8 @@ def text_lines(block: str) -> list[dict]:
         return " " + "\n" * match[0].count("\n")
     plain = _TAG.sub(out, _LINK_TARGET.sub(lambda m: "]" + out(m), block))
     return [{"text": line.strip(), "compare": bare, "kind": "body"}
-            for line, bare in zip(block.split("\n"), plain.split("\n")) if line.strip()]
+            for line, bare in zip(block.split("\n"), plain.split("\n"))
+            if line.strip() and not _CODE_MARK.match(line)]
 
 
 def page_text(data: dict) -> str:

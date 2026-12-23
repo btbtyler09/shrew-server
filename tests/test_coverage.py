@@ -118,3 +118,9 @@ def test_a_lost_line_of_a_text_file_is_given_as_it_stands_in_the_file():
     block = "Close the valve.\n\n## Spare parts\n\nSee the [parts list](https://example.org/parts) of the *red* pump."
     assert _text_missing(block, "Close the valve.") == [
         ("## Spare parts", True), ("See the [parts list](https://example.org/parts) of the *red* pump.", True)]
+
+
+def test_the_marks_around_program_code_are_no_text():
+    """An added "```shell" would open a code block at the end of the page."""
+    block = "Install the pump tool:\n\n```shell\npip install example-pump\n```\n\n~~~ python\nrun()\n~~~"
+    assert _text_missing(block, "Install the pump tool: pip install example-pump run()") == []
