@@ -22,6 +22,10 @@ def _shape(kind, *lines):
     return f'<p:sp><p:nvSpPr><p:nvPr><p:ph type="{kind}"/></p:nvPr></p:nvSpPr><p:txBody>{text}</p:txBody></p:sp>'
 
 
+# LibreOffice writes the page number of an old .ppt file into the notes themselves.
+NUMBER = '</a:t></a:r></a:p><a:p><a:fld id="{1}" type="slidenum"><a:t>&lt;number&gt;</a:t></a:fld></a:p><a:p><a:r><a:t>'
+
+
 def _slides(path, slides, strict=False):
     """A .pptx with (notes, hidden) for each slide; the files stand in reverse order."""
     ns = f'xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}"'
@@ -43,7 +47,7 @@ def _slides(path, slides, strict=False):
     return path
 
 
-SLIDES = [(["Ask for the crane.", "Order OL-3391 costs 48,200."], False), ([], True), ([], False)]
+SLIDES = [(["Ask for the crane." + NUMBER, "Order OL-3391 costs 48,200."], False), ([], True), ([], False)]
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -102,3 +106,14 @@ def test_a_mail_says_that_its_attachments_are_not_converted(tmp_path):
     mail.add_attachment(inner)
     (tmp_path / "a.eml").write_bytes(bytes(mail))
     assert "**Attachments (content not converted):** quotation.pdf, forwarded message" in extract_eml(str(tmp_path / "a.eml"))
+
+
+def test_a_part_with_a_huge_declared_size_is_not_read(tmp_path, office, monkeypatch):
+    """Packed small, unpacked huge: the notes are left out and named, the slides stay."""
+    path = _slides(tmp_path / "a.pptx", SLIDES)
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("ppt/notesSlides/n1.xml", b"<a>" + b" " * (ooxml.MAX_PART_BYTES + 1) + b"</a>")
+    assert path.stat().st_size < 200_000
+    answer = _convert(path, tmp_path, Client(_reply(BODY)))
+    assert BODY[0] in answer["markdown"]
+    assert [c["what"] for c in answer["processing_log"]["content_cut"]] == ["speaker_notes"]

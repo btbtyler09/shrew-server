@@ -54,7 +54,7 @@ from .contract import V05, V04, is_v05, normalize_v05
 from .structured_page import (
     BLANK_INK_MAX, DecodePolicy, _blank_page_ink, extract_page, extract_text_page, paginate_text, parse_bool)
 from .text_extract import extract_text, read_csv
-from .spreadsheet_extract import read_workbook
+from .spreadsheet_extract import check_workbook_zip_size, read_workbook
 from .vlm_client import VLMClient
 
 class ModelBackendDownError(RuntimeError):
@@ -1683,6 +1683,7 @@ def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], lis
         if ext.lower() != ".pptx":
             rasterizer.run_libreoffice("pptx", file_path, output_dir)
             file_path = os.path.join(output_dir, f"{stem}.pptx")
+        check_workbook_zip_size(file_path)
         slides = ooxml.slide_notes(file_path)
     except Exception as e:  # noqa: BLE001 - the notes must never cost the slides
         logger.warning("the speaker notes cannot be read: %s", type(e).__name__)

@@ -179,33 +179,55 @@ def classify_file(file_path: str) -> str:
     raise ValueError(f"Unsupported file type: {ext}")
 
 
-# Calibri and Cambria are in no free image. Without these rules fontconfig gives
-# a typewriter font for each unknown name, and LibreOffice then puts the letters
-# of another font at its widths: gaps in the words, and letters on each other.
-_FONT_RULES = """<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig>
-  <include ignore_missing="yes">{system}</include>
-  <alias binding="same"><family>Calibri</family>
-    <accept><family>Carlito</family><family>Liberation Sans</family></accept></alias>
-  <alias binding="same"><family>Cambria</family>
-    <accept><family>Caladea</family><family>Liberation Serif</family></accept></alias>
-  <match target="pattern">
-    <test qual="all" name="family" compare="not_eq"><string>monospace</string></test>
-    <edit name="family" mode="append_last"><string>Liberation Sans</string></edit>
-  </match>
-</fontconfig>
-"""
+# Calibri, Cambria and Consolas are in no free image. Without these rules
+# fontconfig gives a typewriter font for each unknown name, and LibreOffice then
+# puts the letters of another font at its widths: gaps in the words, and letters
+# on each other. A font that is in the image is always used first.
+_SANS = ("Liberation Sans", "Arimo", "DejaVu Sans", "Noto Sans")
+_REPLACED = [
+    (("Calibri",), ("Carlito", *_SANS)),
+    (("Cambria",), ("Caladea", "Liberation Serif", "Tinos", "DejaVu Serif", "Noto Serif")),
+    (("Consolas", "Lucida Console", "Lucida Sans Typewriter", "Cascadia Code", "Cascadia Mono", "Menlo", "Monaco",
+      "Andale Mono", "DejaVu Sans Mono", "Source Code Pro", "Inconsolata", "Fira Code", "JetBrains Mono", "Roboto Mono"),
+     ("Liberation Mono", "Cousine", "DejaVu Sans Mono", "Noto Sans Mono")),
+]
 
 
 def font_rules(folder: str) -> str:
     """Write the font rules for LibreOffice into the folder and give their path.
     The rules of the system come first."""
     from html import escape
+    system = escape(os.environ.get("FONTCONFIG_FILE") or "/etc/fonts/fonts.conf")
+    aliases = "".join(
+        f'  <alias binding="same"><family>{name}</family>\n    <accept>'
+        + "".join(f"<family>{other}</family>" for other in others) + "</accept></alias>\n"
+        for names, others in _REPLACED for name in names)
+    last = "".join(f"<string>{name}</string>" for name in _SANS)
     path = os.path.join(folder, "shrew-fonts.conf")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(_FONT_RULES.format(system=escape(os.environ.get("FONTCONFIG_FILE") or "/etc/fonts/fonts.conf")))
+        f.write(f"""<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">{system}</include>
+{aliases}  <match target="pattern">
+    <test qual="all" name="family" compare="not_eq"><string>monospace</string></test>
+    <edit name="family" mode="append_last">{last}</edit>
+  </match>
+</fontconfig>
+""")
     return path
+
+
+def warn_without_fonts() -> None:
+    """Say it at the start when the image has no good font for Office files."""
+    try:
+        found = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    names = {name.strip() for line in found.splitlines() for name in line.split(",")}
+    if not names & {"Carlito", *_SANS}:
+        logger.warning("no font for Office files: install Liberation (or Carlito) in the image. Without it, "
+                       "pages of presentations can have letters on each other, and wrong numbers in the text")
 
 
 def run_libreoffice(convert_to: str, src_path: str, outdir: str,

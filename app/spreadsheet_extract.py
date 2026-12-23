@@ -780,7 +780,6 @@ def _pivot_data_without_source(path: str, sheet_names: list[str]) -> int:
 
 def _text_boxes(path: str) -> dict[str, list[str]]:
     """{sheet name: the text of each text box or shape on it}. openpyxl does not read them."""
-    import xml.etree.ElementTree as ET
     import zipfile
 
     from . import ooxml
@@ -790,12 +789,12 @@ def _text_boxes(path: str) -> dict[str, list[str]]:
         if not any(n.startswith("xl/drawings/") and n.endswith(".xml") for n in names):
             return {}
         sheets = ooxml.links(z, start)
-        for sheet in ooxml.named(ET.fromstring(z.read(start)), "sheet"):
+        for sheet in ooxml.named(ooxml.read_part(z, start), "sheet"):
             _, part = sheets.get(ooxml.relation_id(sheet), ("", ""))
             for kind, drawing in ooxml.links(z, part).values():
                 if not kind.endswith("/drawing") or drawing not in names:
                     continue
-                for body in ooxml.named(ET.fromstring(z.read(drawing)), "txBody"):
+                for body in ooxml.named(ooxml.read_part(z, drawing), "txBody"):
                     text = ooxml.shape_text(body)
                     if text:
                         found.setdefault(sheet.get("name"), []).append(text)

@@ -46,6 +46,7 @@ from .rasterizer import (
     SPREADSHEET_EXTENSIONS,
     TEXT_EXTENSIONS,
     classify_file,
+    warn_without_fonts,
 )
 from .progress import ProgressReporter
 from .contract import V05_TOKEN_BUDGET, default_contract, is_v05
@@ -165,6 +166,7 @@ async def lifespan(app: FastAPI):
         shrew_logger.addHandler(handler)
 
     _scratch.enforce()          # refuse to start unless uploads stay in RAM
+    warn_without_fonts()
     start = time.time()
     _config = ServerConfig.from_env()
     # Fail fast on a malformed SHREW_TRY1_TEMP / SHREW_TRY2_TEMP / SHREW_SEED_POLICY /

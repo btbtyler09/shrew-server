@@ -31,7 +31,8 @@ def test_an_unknown_font_is_not_replaced_by_a_typewriter_font(tmp_path, font):
 
 
 @needs_fonts
-@pytest.mark.parametrize("font, wanted", [("Courier New", "Liberation Mono"), ("Arial", "Liberation Sans"),
+@pytest.mark.parametrize("font, wanted", [("Courier New", "Liberation Mono"), ("Consolas", "Liberation Mono"),
+                                          ("Lucida Console", "Liberation Mono"), ("Arial", "Liberation Sans"),
                                           ("Times New Roman", "Liberation Serif")])
 def test_a_font_with_a_good_replacement_keeps_it(tmp_path, font, wanted):
     assert _match(font, tmp_path) == wanted
@@ -53,3 +54,24 @@ def test_libreoffice_gets_the_rules(tmp_path, monkeypatch):
     program.chmod(0o755)
     rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=30, binary=str(program))
     assert "Calibri" in seen.read_text()
+
+
+def test_a_fixed_width_font_has_its_own_rule(tmp_path):
+    """The rules of the system give Consolas the right font only by its class. That
+    is not enough for LibreOffice: "OL-3391" in Consolas had the same fault."""
+    text = open(rasterizer.font_rules(str(tmp_path)), encoding="utf-8").read()
+    for name in ("Consolas", "Lucida Console", "Cascadia Code", "DejaVu Sans Mono"):
+        assert f"<family>{name}</family>\n    <accept><family>Liberation Mono</family>" in text
+
+
+@pytest.mark.parametrize("fonts, good", [("Liberation Sans\n", True), ("Carlito,Carlito Regular\n", True),
+                                         ("DejaVu Sans Mono\nLiberation Mono\n", False), ("", False)])
+def test_the_start_names_a_missing_font(tmp_path, monkeypatch, caplog, fonts, good):
+    program = tmp_path / "fc-list"
+    program.write_text(f"#!/bin/sh\nprintf '%s' '{fonts}'\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    rasterizer.warn_without_fonts()
+    assert ("no font for Office files" not in caplog.text) == good
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    rasterizer.warn_without_fonts()             # no fontconfig: no error

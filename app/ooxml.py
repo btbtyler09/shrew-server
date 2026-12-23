@@ -8,6 +8,17 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
+# A part that says it is larger is not read: a small file can unpack to a huge one.
+MAX_PART_BYTES = 64 * 1024 * 1024
+
+
+def read_part(z: zipfile.ZipFile, name: str):
+    """The root element of one part of the file."""
+    if z.getinfo(name).file_size > MAX_PART_BYTES:
+        raise ValueError(f"a part of the file is larger than {MAX_PART_BYTES >> 20} MB when unpacked")
+    return ET.fromstring(z.read(name))
+
+
 def named(element, name: str):
     """All elements with this name, without the second copy for old programs."""
     for child in element:
@@ -29,12 +40,16 @@ def links(z: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str]]:
     if rels not in z.namelist():
         return {}
     return {r.get("Id"): (r.get("Type") or "", posixpath.normpath(posixpath.join("/" + folder, r.get("Target") or ""))[1:])
-            for r in ET.fromstring(z.read(rels))}
+            for r in read_part(z, rels)}
 
 
 def shape_text(shape) -> str:
-    """The text of one shape: a line for each paragraph that has text."""
-    lines = ["".join(t.text or "" for t in named(p, "t")) for p in named(shape, "p")]
+    """The text of one shape: a line for each paragraph that has text. The field
+    with the page number is no text."""
+    def text(paragraph):
+        numbers = {id(t) for field in named(paragraph, "fld") if field.get("type") == "slidenum" for t in named(field, "t")}
+        return "".join(t.text or "" for t in named(paragraph, "t") if id(t) not in numbers)
+    lines = [text(p) for p in named(shape, "p")]
     return "\n".join(line for line in lines if line.strip())
 
 
@@ -47,7 +62,7 @@ def slide_notes(path: str) -> list[dict]:
     with zipfile.ZipFile(path) as z:
         names, start = set(z.namelist()), "ppt/presentation.xml"
         parts, out = links(z, start), []
-        for slide in named(ET.fromstring(z.read(start)), "sldId"):
+        for slide in named(read_part(z, start), "sldId"):
             _, part = parts.get(relation_id(slide), ("", ""))
             if part not in names:
                 out.append({"notes": "", "hidden": False})
@@ -56,9 +71,9 @@ def slide_notes(path: str) -> list[dict]:
             for kind, notes in links(z, part).values():
                 if not kind.endswith("/notesSlide") or notes not in names:
                     continue
-                for shape in named(ET.fromstring(z.read(notes)), "sp"):
+                for shape in named(read_part(z, notes), "sp"):
                     if not any(ph.get("type") in _NOT_A_NOTE for ph in named(shape, "ph")):
                         found.append(shape_text(shape))
-            hidden = ET.fromstring(z.read(part)).get("show") in ("0", "false")
+            hidden = read_part(z, part).get("show") in ("0", "false")
             out.append({"notes": "\n".join(t for t in found if t), "hidden": hidden})
     return out
