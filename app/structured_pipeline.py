@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, ooxml
+from . import cell_pages, coverage, ooxml, word_text
 from .assembly import assemble_document, build_table_composite
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -644,7 +644,7 @@ def synthesize_markdown(doc: dict) -> str:
     page wrapped in ``<page N> ... </page N>`` tags (matching the legacy
     pipeline's output shape). Within each page: its chunks as headed sections
     (verbatim — this is the retrieval-eval'd surface), then its tables (html
-    verbatim), then a ``![caption](img:index)`` reference per figure.
+    verbatim, below the caption if no chunk of the page has it), then a ``![caption](img:index)`` reference per figure.
 
     When a figure's caption already appears as a chunk on the page, the image
     ref drops the redundant caption (``![](img:N)``) rather than printing it a
@@ -682,7 +682,11 @@ def synthesize_markdown(doc: dict) -> str:
             content = chunk.get("content") or ""
             if content:
                 parts.append(content)
+        shown = f" {' '.join(coverage.words(' '.join(parts)))} "
         for t in tables_by_page.get(p, []):
+            caption = (t.get("caption") or "").strip()
+            if caption and f" {' '.join(coverage.words(caption))} " not in shown:
+                parts.append(caption)
             parts.append(t["html"])
         for f in figures_by_page.get(p, []):
             if f["figure_id"] in placed:
@@ -1395,7 +1399,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     fidelity_report = _fidelity_check(doc, file_path, output_dir, input_class)
     if input_class == "office":
         notes, notes_cut = _speaker_notes(file_path, output_dir, page_results)
-        cuts = [*cuts, *notes_cut]
+        remarks, remarks_cut = _changes_and_comments(file_path, output_dir, page_results)
+        notes, cuts = [*notes, *remarks], [*cuts, *notes_cut, *remarks_cut]
         for chunk in notes:
             _insert_chunk(doc["chunks"], chunk)
 
@@ -1693,11 +1698,36 @@ def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], lis
         if not any(pr["page"] == n for pr in page_results):
             continue
         for title, text in (("Hidden slide", "This slide is hidden in the presentation." if slide["hidden"] else ""),
-                            ("Speaker notes", slide["notes"])):
+                            ("Speaker notes", slide["notes"]), ("Comments", "\n\n".join(slide["comments"]))):
             if text:
                 chunks.append({"chunk_id": f"p{n}_{title.split()[0].lower()}", "pages": [n], "page": n, "title": title,
                                "content": text, "keywords": [], "section_type": "other"})
     return chunks, []
+
+
+def _changes_and_comments(file_path, output_dir, page_results) -> tuple[list[dict], list[dict]]:
+    """(a line on the first page of a text document that has tracked changes, and
+    its comments after the last page; what could not be read)."""
+    if os.path.splitext(file_path)[1].lower() not in rasterizer.TEXT_DOCUMENTS or not page_results:
+        return [], []
+    try:
+        source = rasterizer.word_file(file_path, output_dir)
+        check_workbook_zip_size(source)
+        changed, comments = word_text.has_changes(source), word_text.comments(source)
+    except Exception as e:  # noqa: BLE001 - they must never cost the pages
+        logger.warning("tracked changes and comments cannot be read: %s", type(e).__name__)
+        return [], [{"sheet": None, "what": "changes_and_comments", "kept": 0, "total": 1}]
+    pages = [pr["page"] for pr in page_results]
+    chunks = []
+    if changed:
+        how = ("The text here is the text after the changes. Deleted text is left out."
+               if rasterizer.changes_were_accepted(output_dir) else
+               "Deleted and new text can stand side by side here: check each number in the original file.")
+        chunks.append((min(pages), "Tracked changes", f"This file has tracked changes. {how}"))
+    if comments:
+        chunks.append((max(pages), "Comments", "\n\n".join(comments)))
+    return [{"chunk_id": f"p{n}_{title.split()[0].lower()}", "pages": [n], "page": n, "title": title,
+             "content": text, "keywords": [], "section_type": "other"} for n, title, text in chunks], []
 
 
 def _insert_chunk(chunks: list[dict], chunk: dict) -> None:

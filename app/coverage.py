@@ -80,14 +80,16 @@ def text_lines(block: str) -> list[dict]:
 
 
 def page_text(data: dict) -> str:
-    """All text of one page as the caller gets it: chunks, tables, figures."""
+    """All text of one page that the Markdown shows: chunks, tables with their
+    captions, captions of figures. The descriptions of tables and figures are
+    not in the Markdown, so text that stands only there is missing."""
     parts: list[str] = []
     for chunk in data.get("semantic_chunks") or []:
         parts += [chunk.get("title"), chunk.get("content")]
     for table in data.get("tables") or []:
-        parts += [table.get("caption"), table.get("html"), table.get("description")]
+        parts += [table.get("caption"), table.get("html")]
     for figure in data.get("figures") or []:
-        parts += [figure.get("caption"), figure.get("description")]
+        parts.append(figure.get("caption"))
     return "\n".join(p for p in parts if p)
 
 
@@ -234,8 +236,6 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
     if not source_words or not (backed or is_sound(source)):
         return PageCheck()
     only_picture = bool(data.get("figures")) and not page_text({**data, "figures": []}).strip()
-    if only_picture:                    # the description is not in the Markdown
-        answer = "\n".join(f.get("caption") or "" for f in data["figures"])
     index = PageIndex(answer)
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
     found, labels, seen, size, gone = [], [], set(), 0, 0

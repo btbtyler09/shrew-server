@@ -280,6 +280,46 @@ def run_libreoffice(convert_to: str, src_path: str, outdir: str,
         shutil.rmtree(profile, ignore_errors=True)
 
 
+TEXT_DOCUMENTS = {".docx", ".doc", ".odt"}
+
+
+def word_file(path: str, output_dir: str) -> str:
+    """A file that `word_text` can read: the file itself, or a .docx made from an old .doc (once for each conversion)."""
+    stem, ext = os.path.splitext(os.path.basename(path))
+    if ext.lower() != ".doc":
+        return path
+    folder = os.path.join(output_dir, "word")
+    new = os.path.join(folder, f"{stem}.docx")
+    if not os.path.exists(new):
+        os.makedirs(folder, exist_ok=True)
+        run_libreoffice("docx", path, folder)
+    return new
+
+
+def _copy_to_print(path: str, output_dir: str) -> str:
+    """The file, or a copy: with the text as it is after the tracked changes, and
+    with the signs that are stored as a letter in a symbol font."""
+    from . import word_text
+    try:
+        source = word_file(path, output_dir)
+        if not word_text.has_changes(source) and not word_text.has_signs(source):
+            return path
+        folder = os.path.join(output_dir, "accepted")
+        os.makedirs(folder, exist_ok=True)
+        target = os.path.join(folder, os.path.basename(source))
+        word_text.accept_changes(source, target + ".part")
+        os.replace(target + ".part", target)
+        return target
+    except Exception as e:  # noqa: BLE001 - the pipeline names it; the pages must not be lost
+        logger.warning("no copy without tracked changes and symbol fonts: %s", type(e).__name__)
+        return path
+
+
+def changes_were_accepted(output_dir: str) -> bool:
+    folder = os.path.join(output_dir, "accepted")
+    return os.path.isdir(folder) and any(not name.endswith(".part") for name in os.listdir(folder))
+
+
 def convert_office_to_pdf(office_path: str, output_dir: str) -> str:
     """Convert an office document (docx/pptx/odt/odp/doc/ppt) to PDF
     using LibreOffice headless.
@@ -290,7 +330,10 @@ def convert_office_to_pdf(office_path: str, output_dir: str) -> str:
     basename = os.path.basename(office_path)
     logger.info(f"Converting {basename} to PDF via LibreOffice")
 
-    slides = os.path.splitext(basename)[1].lower() in SLIDE_EXTENSIONS
+    ext = os.path.splitext(basename)[1].lower()
+    slides = ext in SLIDE_EXTENSIONS
+    if ext in TEXT_DOCUMENTS or ext == ".pptx":
+        office_path = _copy_to_print(office_path, output_dir)
     # Without this option a hidden slide is left out, and nothing says so.
     run_libreoffice('pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}' if slides else "pdf",
                     office_path, output_dir)

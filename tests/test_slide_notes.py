@@ -26,7 +26,7 @@ def _shape(kind, *lines):
 NUMBER = '</a:t></a:r></a:p><a:p><a:fld id="{1}" type="slidenum"><a:t>&lt;number&gt;</a:t></a:fld></a:p><a:p><a:r><a:t>'
 
 
-def _slides(path, slides, strict=False):
+def _slides(path, slides, strict=False, comments=None):
     """A .pptx with (notes, hidden) for each slide; the files stand in reverse order."""
     ns = f'xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}"'
     files = {"ppt/presentation.xml": f"<p:presentation {ns}><p:sldIdLst>" + "".join(
@@ -39,6 +39,9 @@ def _slides(path, slides, strict=False):
             files[f"ppt/slides/_rels/slide{file[n]}.xml.rels"] = RELS.format(_rel("r1", "notesSlide", f"../notesSlides/n{n}.xml"))
             files[f"ppt/notesSlides/n{n}.xml"] = (f"<p:notes {ns}><p:cSld><p:spTree>" + _shape("body", *notes)
                                                  + _shape("sldNum", "7") + _shape("hdr", "Every page") + "</p:spTree></p:cSld></p:notes>")
+    for n, text in (comments or {}).items():
+        files[f"ppt/slides/_rels/slide{file[n]}.xml.rels"] = RELS.format(_rel("c1", "comments", f"../comments/c{n}.xml"))
+        files[f"ppt/comments/c{n}.xml"] = f"<p:cmLst {ns}>{text}</p:cmLst>"
     with zipfile.ZipFile(path, "w") as z:
         for name, text in files.items():
             if strict:
@@ -53,8 +56,8 @@ SLIDES = [(["Ask for the crane." + NUMBER, "Order OL-3391 costs 48,200."], False
 @pytest.mark.parametrize("strict", [False, True])
 def test_notes_are_read_in_the_order_of_the_slides(tmp_path, strict):
     assert ooxml.slide_notes(str(_slides(tmp_path / "a.pptx", SLIDES, strict))) == [
-        {"notes": "Ask for the crane.\nOrder OL-3391 costs 48,200.", "hidden": False},
-        {"notes": "", "hidden": True}, {"notes": "", "hidden": False}]
+        {"notes": "Ask for the crane.\nOrder OL-3391 costs 48,200.", "hidden": False, "comments": []},
+        {"notes": "", "hidden": True, "comments": []}, {"notes": "", "hidden": False, "comments": []}]
 
 
 @pytest.fixture
@@ -87,8 +90,17 @@ def test_notes_that_cannot_be_read_cost_no_slide_and_are_named(tmp_path, office)
     assert answer["processing_log"]["content_cut"] == [{"sheet": None, "what": "speaker_notes", "kept": 0, "total": 1}]
 
 
+def test_comments_on_a_slide_are_in_the_answer(tmp_path, office):
+    old = "<p:cm authorId=\"0\"><p:text>Is 08:50 right?</p:text></p:cm>"
+    new = "<p:cm><p:txBody><a:p><a:r><a:t>Bench IB-1l </a:t></a:r><a:r><a:t>is free.</a:t></a:r></a:p></p:txBody></p:cm>"
+    answer = _convert(_slides(tmp_path / "a.pptx", [([], False)] * 3, comments={2: old + new}), tmp_path, Client(_reply(BODY)))
+    page = answer["markdown"].split("<page 2>")[1].split("</page 2>")[0]
+    assert "## Comments" in page and "Is 08:50 right?" in page and "Bench IB-1l is free." in page
+
+
 def test_a_word_file_has_no_notes(tmp_path, office):
-    (tmp_path / "a.docx").write_bytes(b"x")
+    with zipfile.ZipFile(tmp_path / "a.docx", "w") as z:
+        z.writestr("word/document.xml", "<document/>")
     answer = _convert(tmp_path / "a.docx", tmp_path, Client(_reply(BODY)))
     assert office == ["pdf"] and answer["processing_log"]["content_cut"] == []
 

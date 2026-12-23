@@ -20,6 +20,8 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Any
 
+from . import symbols
+
 logger = logging.getLogger("shrew.spreadsheet_extract")
 
 # Limits of one sheet, counted in rows and columns that hold a value. What is
@@ -186,6 +188,39 @@ class NumberFormat:
     currency: str = ""
     currency_after: bool = False
     brackets: bool = False      # a negative amount stands in brackets
+    before: str = ""            # text of the format: "P-" in "P-"000, " mm" in 0.0" mm"
+    after: str = ""
+
+
+_FORMAT_PIECE = re.compile(r'"([^"]*)"|\\(.)|([0#?](?:[0#?.,/]*[0#?])?(,*)(?:[eE][+-]0+)?|General)|( )|.', re.I)
+
+
+def _format_text(sections: list[str]) -> tuple[str, str]:
+    """The text that a number format puts before and after the number.
+
+    Nothing when it is not the same for each value, or when the value is shown
+    divided by 1000 (a comma after the last digit): "88000k" would be wrong."""
+    def read(section):
+        before, after, digits = "", "", 0
+        for quoted, escaped, number, scale, blank in _FORMAT_PIECE.findall(section):
+            if scale:
+                return None
+            if number:
+                digits += 1
+            elif digits:
+                after += quoted + escaped + blank
+            else:
+                before += quoted + escaped + blank
+        if digits != 1:
+            return None
+        return tuple(text if re.search(r"[^\W_]", text) else "" for text in (before, after))
+    if re.search(r"\[[<>=]", sections[0]):
+        return "", ""
+    found = read(_FORMAT_BRACKET.sub("", sections[0]))
+    if found is None or len(sections) > 1 and (found[0] or found[1]) and re.search(r"[0#?]", sections[1]) and read(
+            _FORMAT_BRACKET.sub("", sections[1])) != found:
+        return "", ""
+    return found
 
 
 @lru_cache(maxsize=1024)
@@ -199,6 +234,7 @@ def _number_format(code: str) -> NumberFormat:
     decimals = re.search(r"\.(0+)", bare)
     if re.search(r"[eE][+-]", bare):
         decimals = None
+    before, after = _format_text(sections)
     first_digit = re.search(r"[0#?]", _FORMAT_CURRENCY.sub(lambda m: "$" * len(m[0]), main))
     return NumberFormat(
         percent="%" in bare,
@@ -207,6 +243,8 @@ def _number_format(code: str) -> NumberFormat:
         currency=symbol,
         currency_after=bool(symbol and first_digit and sign.start() > first_digit.start()),
         brackets=len(sections) > 1 and "(" in sections[1] and ")" in sections[1],
+        before=before,
+        after=after,
     )
 
 
@@ -219,7 +257,7 @@ def _cell_text(cell) -> str:
     """
     value = cell.value
     if not isinstance(value, (int, float)) or isinstance(value, bool):
-        return _stringify(value)
+        return symbols.text(cell.font.name, value) if isinstance(value, str) and cell.has_style else _stringify(value)
     fmt = _number_format(cell.number_format or "")
     if fmt == NumberFormat():
         return _stringify(value)
@@ -236,6 +274,7 @@ def _cell_text(cell) -> str:
         text += "%"
     if fmt.currency:
         text = f"{text} {fmt.currency}" if fmt.currency_after else fmt.currency + text
+    text = f"{fmt.before}{text}{fmt.after}".strip()
     if value < 0:
         text = f"({text})" if fmt.brackets else f"-{text}"
     return text

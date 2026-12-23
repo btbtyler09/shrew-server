@@ -930,3 +930,26 @@ def test_transport_failure_on_one_page_does_not_crash_the_doc(tmp_path):
     )
     assert result.processing_log["failed_pages"] == 1
     assert result.structured_json["semantic_chunks"] == []
+
+
+def _table_page(caption, chunks=()):
+    table = {"caption": caption, "html": "<table><tr><td>P-1</td></tr></table>", "bbox": None}
+    return synthesize_markdown(assemble_document("d", "/f.pdf", "arxiv", [_page(1, chunks=list(chunks), tables=[table])], stitch=False))
+
+
+def test_the_caption_of_a_table_stands_above_the_table():
+    md = _table_page("Table 1. Leak rate of each valve, in mL/min.")
+    assert "Table 1. Leak rate of each valve, in mL/min.\n\n<table>" in md
+
+
+@pytest.mark.parametrize("title, content", [
+    ("Table 1. Leak rate", "The valves are new."),
+    ("Valves", "**Table 1.** Leak  rate\n\nThe valves are new."),
+])
+def test_a_caption_that_the_page_has_already_is_not_repeated(title, content):
+    md = _table_page("Table 1. Leak rate", [{"chunk_id": "1", "title": title, "content": content, "keywords": [], "section_type": "body"}])
+    assert md.count("Leak") == 1
+
+
+def test_a_table_without_a_caption_has_no_empty_line_above():
+    assert "<page 1>\n<table>" in _table_page(None)

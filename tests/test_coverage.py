@@ -340,3 +340,13 @@ def test_the_own_text_of_a_drawing_has_its_title_line():
     lines = [_placed("P-3", 300, 300), {**_placed("X-105 Example Plant Rev 4", 700, 950), "kind": "margin"}, {**_placed("Page 3 of 9", 500, 970), "kind": "margin"},
              {**_placed("Not for the reader", 300, 300), "kind": "white"}]
     assert own_text(lines) == "P-3\nX-105 Example Plant Rev 4"
+
+
+@pytest.mark.parametrize("data", [
+    {"semantic_chunks": [], "figures": [], "tables": [{"caption": None, "html": "<table><tr><td>47</td></tr></table>", "description": "End of the table with sixty rows."}]},
+    {"semantic_chunks": [{"title": "Notes", "content": "Clean the tank 47."}], "tables": [],
+     "figures": [{"bbox": None, "caption": "Tank", "description": "End of the table with sixty rows."}]},
+])
+def test_text_in_a_description_only_is_missing(data):
+    """The Markdown does not show the description of a table or a figure."""
+    assert _missing(_lines("End of the table with sixty rows.", "47"), data) == [("End of the table with sixty rows.", True)]

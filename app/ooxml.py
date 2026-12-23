@@ -58,22 +58,27 @@ _NOT_A_NOTE = ("sldImg", "sldNum", "hdr", "ftr", "dt")
 
 
 def slide_notes(path: str) -> list[dict]:
-    """{"notes", "hidden"} for each slide of a .pptx, in the order of the slides."""
+    """{"notes", "hidden", "comments"} for each slide of a .pptx, in the order of the slides."""
     with zipfile.ZipFile(path) as z:
         names, start = set(z.namelist()), "ppt/presentation.xml"
         parts, out = links(z, start), []
         for slide in named(read_part(z, start), "sldId"):
             _, part = parts.get(relation_id(slide), ("", ""))
             if part not in names:
-                out.append({"notes": "", "hidden": False})
+                out.append({"notes": "", "hidden": False, "comments": []})
                 continue
-            found = []
+            found, comments = [], []
             for kind, notes in links(z, part).values():
+                if kind.endswith("/comments") and notes in names:
+                    for comment in named(read_part(z, notes), "cm"):
+                        text = "\n".join(t.text or "" for t in named(comment, "text")) or shape_text(comment)
+                        if text.strip():
+                            comments.append(text.strip())
                 if not kind.endswith("/notesSlide") or notes not in names:
                     continue
                 for shape in named(read_part(z, notes), "sp"):
                     if not any(ph.get("type") in _NOT_A_NOTE for ph in named(shape, "ph")):
                         found.append(shape_text(shape))
             hidden = read_part(z, part).get("show") in ("0", "false")
-            out.append({"notes": "\n".join(t for t in found if t), "hidden": hidden})
+            out.append({"notes": "\n".join(t for t in found if t), "hidden": hidden, "comments": comments})
     return out
