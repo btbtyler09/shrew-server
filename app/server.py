@@ -1160,14 +1160,14 @@ def _build_response(result: PipelineResult, skip_stage3: bool, model: str = "") 
     }
 
     # decode: the per-document decode recipe + rescued_by / attempts / model_calls
-    # tallies; table_stitch and doc_summary are small scalar reports. fidelity is
-    # left out: its "flagged" list grows with the document.
+    # tallies; table_stitch and doc_summary are small scalar reports. fidelity
+    # names codes and numbers that are not in the file's text, at most 100.
     # figure_check / heading_fix: v0.5 only (absent under v0.4, so v0.4 is unchanged).
     for key in ("modality", "gates", "failed_pages", "decode", "table_stitch", "doc_summary",
                 "figure_check", "heading_fix", "latex_wrap", "pages", "text_pagination",
                 "failed_page_numbers", "fallback_page_numbers", "content_cut", "workbook",
                 "missing_text", "missing_text_lines", "picture_text", "picture_text_lines", "incomplete_pages",
-                "not_compared_pages"):
+                "not_compared_pages", "fidelity"):
         if key in result.processing_log:
             response["processing_log"][key] = result.processing_log[key]
 

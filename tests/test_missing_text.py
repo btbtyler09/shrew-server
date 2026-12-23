@@ -375,3 +375,14 @@ def test_a_text_part_with_the_caption_of_a_figure_keeps_its_other_text(tmp_path,
     markdown = _convert(path, tmp_path, Client(_figure_page(("Summary", BODY[0]), (title, content), caption=caption)))["markdown"]
     assert all(markdown.count(text) == 1 for text in kept)
     assert markdown.count(caption) == 1 and "](img:1)" in markdown
+
+
+def test_a_wrong_number_is_named_and_a_tag_in_a_picture_is_not_rewritten(tmp_path):
+    text = "A plot of the pumps P-1, P-2, P-3 and P-4 with a flow in m3/h."
+    page = json.loads(_reply(["Project 9900112 has a noisy pump P-2 in room 3."])) | {
+        "figures": [{"figure_id": "1", "caption": None, "description": text, "bbox": [100, 500, 900, 800]}]}
+    path = _pdf(tmp_path / "a.pdf", [["Project 990011 has a noisy pump P-2 in room 3."]], footer=False)
+    answer = _convert(path, tmp_path, Client(json.dumps(page)))
+    assert answer["images"][0]["description"] == text
+    named = {f["token"]: (f["closest"], f["corrected"]) for f in answer["processing_log"]["fidelity"]["flagged"]}
+    assert named["9900112"] == ("990011", False) and not any(done for _, done in named.values())

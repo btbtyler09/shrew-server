@@ -290,14 +290,20 @@ def check_document(doc: dict, source_text: str | None) -> dict | None:
     return report
 
 
+# A shorter token is a symbol or a tag ("m3", "i2"), and a near one is another.
+_MIN_CORRECTED = 6
+
+
 def _correctable(f: dict) -> bool:
     """Per-class correction risk gate — see apply_corrections docstring."""
+    token, closest = f["token"], f["closest"]
+    if len(token) < _MIN_CORRECTED or re.sub(r"\D", "", token) != re.sub(r"\D", "", closest):
+        return False
     if f.get("case_only"):
         return True
-    cls = f.get("class")
-    if cls == "ident":
-        return True
-    return cls == "code" and not _is_bare_numeric(f["token"])
+    # BUS_FEEDER_A and BUS_FEEDER_B are two feeders.
+    pairs = zip(re.split(r"[^A-Za-z]+", token), re.split(r"[^A-Za-z]+", closest))
+    return f.get("class") == "ident" and not any(len(a) == len(b) == 1 and a != b for a, b in pairs)
 
 
 def _field_refs(doc: dict):
@@ -341,10 +347,14 @@ def apply_corrections(doc: dict, report: dict | None) -> int:
     token has a UNIQUE source match and the corrupt form exists nowhere in
     the source, replacing it restores the source spelling. Per-class risk
     gating (see _correctable):
-    - identifiers and structured codes (letters+digits: versions, hex, part
-      codes, standard refs) are corrected;
-    - case-only mismatches are corrected for every class — the safest
-      correction of all;
+    - identifiers (a name with an underscore or camelCase) are corrected;
+    - case-only mismatches are corrected for every class;
+    - codes (letters+digits: tags, versions, hex, part codes, standard refs)
+      never are: pump P-101A is not a wrong P-101B, and M8x1.5 is a real thread
+      beside M8x1.25;
+    - a token with other digits never is, nor one with another single letter as
+      a part, nor one under 6 characters. Text inside a picture is not in the
+      source, so a right tag looks like a wrong one there;
     - bare numerics never are (22.4 vs 22.5 might be a legitimately
       different value; rewriting a number is the one unforgivable failure);
     - pure acronyms never are (source says HTTP, model says HTTPS — possibly

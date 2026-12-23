@@ -19,6 +19,8 @@ import json
 import pytest
 
 from app.fidelity import (
+    apply_corrections,
+    check_document,
     check_output,
     edit_distance,
     extract_vocab,
@@ -503,20 +505,16 @@ def test_pipeline_corrects_before_rendering(tmp_path):
 # ── widened correction: same evidence logic, per-class risk gating ──────────
 
 
-def test_structured_code_corruption_is_corrected():
-    """Versions, hex addresses, part codes, standard refs: letters+digits
-    give them identifier-grade specificity, so a unique near-miss is
-    evidence-backed and correctable."""
-    from app.fidelity import apply_corrections, check_document
-    doc = {"doc_summary": ("requires v2.4.3 at base 0x1A2F with M8x1.5 "
-                           "fasteners per IEC-61850-7-5"),
+def test_a_code_with_another_number_is_named_and_not_rewritten():
+    """M8x1.5 and M8x1.25 are both real threads: until v0.6.1 the server wrote
+    the one from the source in place of the other."""
+    text = "requires v2.4.3 at base 0x1A2F with M8x1.5 fasteners per IEC-61850-7-5"
+    doc = {"doc_summary": text,
            "chunks": [], "tables": [], "figures": []}
     report = check_document(doc, ENG_SOURCE)
-    n = apply_corrections(doc, report)
-    assert n == 4
-    s = doc["doc_summary"]
-    assert "v2.14.3" in s and "0x1A2B" in s
-    assert "M8x1.25" in s and "IEC-61850-7-4" in s
+    assert apply_corrections(doc, report) == 0 and doc["doc_summary"] == text
+    assert {f["token"]: f["closest"] for f in report["flagged"] if not f["corrected"]} == {
+        "v2.4.3": "v2.14.3", "0x1A2F": "0x1A2B", "M8x1.5": "M8x1.25", "IEC-61850-7-5": "IEC-61850-7-4"}
 
 
 def test_bare_numeric_values_are_never_corrected():
@@ -592,3 +590,23 @@ def test_ambiguous_code_tie_is_not_corrected():
     assert "0xA0B3" in doc["doc_summary"]
     f = report["flagged"][0]
     assert f["token"] == "0xA0B3" and f["ambiguous"] is True
+
+
+# ---- another number is another thing (v0.6.2)
+
+@pytest.mark.parametrize("source, output", [
+    ("The noise of pump P-2 is high.", "A plot of the pumps P-1, P-2, P-3 and P-4."),       # tags in a picture are not in the source
+    ("Room 3 has pump P-2.", "Flow in m3/h of pump P-2."),
+    ("Part 555 of the list", "A 5x5 grid"),
+    ("Valve PMP-101 is closed.", "Valve PMP-107 is closed."),
+    ("Set BUS_FEEDER_01 first.", "Set BUS_FEEDER_02 first."),
+    ("Set BUS_FEEDER_A first.", "Set BUS_FEEDER_B first."),
+    ("Pump PMP-101A runs.", "Pump PMP-101B runs."),
+    ("The current I2 is low.", "The index i2 is low."),
+])
+def test_a_token_with_another_number_or_a_short_one_is_never_rewritten(source, output):
+    doc = {"chunks": [{"chunk_id": "c1", "title": "T", "content": output}], "tables": [],
+           "figures": [{"caption": None, "description": output}]}
+    report = check_document(doc, source)
+    assert apply_corrections(doc, report) == 0
+    assert doc["chunks"][0]["content"] == output and doc["figures"][0]["description"] == output

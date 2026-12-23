@@ -746,18 +746,16 @@ Notes on the shape:
   (`where`). VLMs can corrupt such strings when *composing* summaries or
   paraphrases (transcription is far more reliable), so downstream consumers
   should treat flagged tokens as unverified rather than quoting them as
-  document fact. Flagged tokens with a **unique** source match are
-  deterministically corrected in the shipped output (markdown, chunks,
-  tables, captions) and marked `"corrected": true` — the source is ground
-  truth for its own precision strings. Corrected classes: identifiers
+  document fact. At most 100 are listed. Only long **identifiers** with a
+  unique source match are corrected in the output (markdown, chunks, tables,
+  captions) and marked `"corrected": true`
   (`DCRrectifierControl_PH`→`DCRectifierControl_PH`, truncations, case-only
-  mangling like `DCRECTIFIERCONTROL_PH`) and structured codes — versions,
-  hex addresses, part codes, standard refs (`v2.4.3`→`v2.14.3`,
-  `IEC-61850-7-5`→`-7-4`). Never rewritten: **bare numeric values** (`22.4`
-  near `22.5` might be legitimately different — changing a number is the one
-  unforgivable failure), **pure acronyms** (source says `HTTP`, model says
-  `HTTPS` — possibly correct added knowledge), and any token with an
-  ambiguous (tied) match. Absent for scanned PDFs and image uploads (no
+  mangling like `DCRECTIFIERCONTROL_PH`). Everything else is only named, never
+  rewritten: **numbers** (`22.4` near `22.5`), **codes and tags** (pump `P-101A`
+  is not a wrong `P-101B`; text inside a picture is not in the source, so a
+  right tag can be in this list), names with another digit or another single
+  letter, tokens under 6 characters, **acronyms** (`HTTP`, `HTTPS`), and any
+  token with more than one equally near match. Absent for scanned PDFs and image uploads (no
   deterministic source — unavailable, not "all clear").
   `SHREW_FIDELITY_CORRECT=0` keeps flags but disables correction;
   `SHREW_FIDELITY=0` disables the whole layer.
