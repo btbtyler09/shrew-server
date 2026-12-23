@@ -610,3 +610,9 @@ def test_a_token_with_another_number_or_a_short_one_is_never_rewritten(source, o
     report = check_document(doc, source)
     assert apply_corrections(doc, report) == 0
     assert doc["chunks"][0]["content"] == output and doc["figures"][0]["description"] == output
+
+
+def test_the_report_has_at_most_100_entries():
+    codes = [f"AX-{n}-{n * 7}" for n in range(300)]
+    doc = {"chunks": [{"chunk_id": "c1", "title": "T", "content": " ".join(codes)}], "tables": [], "figures": []}
+    assert len(check_document(doc, " ".join(f"AX-{n}-{n * 7 + 1}" for n in range(300)))["flagged"]) == 100

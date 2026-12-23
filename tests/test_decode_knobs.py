@@ -457,7 +457,7 @@ def test_convert_response_carries_the_decode_block():
                                   "retry_pp", "try2_enforce", "rescued_by", "attempts", "model_calls"}
     assert out["decode"] == decode
     assert out["table_stitch"] == log["table_stitch"] and out["doc_summary"] == log["doc_summary"]
-    assert "fidelity" not in out                                 # unbounded list, left out
+    assert out["fidelity"] == log["fidelity"]                    # at most 100 entries, see fidelity.MAX_FLAGS
     json.dumps(out)
 
 
