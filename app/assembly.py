@@ -418,6 +418,7 @@ def assemble_document(doc_id, file_path, source, page_results,
         chunks = [c for _, page_chunks in pages_chunks for c in page_chunks]
 
     tables = []
+    last_of_group: dict = {}
     for pr in ok_pages:
         page = pr["page"]
         for i, table in enumerate(pr["data"]["tables"], start=1):
@@ -434,6 +435,14 @@ def assemble_document(doc_id, file_path, source, page_results,
                 "description": table.get("description"),
                 "crop_path": None,
             })
+            # Pages of one sheet: the parts of the table are linked both ways.
+            group = table.get("group")
+            if group is not None:
+                previous = last_of_group.get(group)
+                if previous is not None:
+                    tables[-1]["continues"] = previous["table_id"]
+                    previous["continued_by"] = tables[-1]["table_id"]
+                last_of_group[group] = tables[-1]
 
     if stitch:
         tables = stitch_tables(tables, refine=table_refiner)

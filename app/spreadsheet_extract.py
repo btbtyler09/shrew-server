@@ -12,18 +12,19 @@ are converted to .xlsx via LibreOffice first.
 import logging
 import os
 import re
-import subprocess
+from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import date, datetime, time
+from decimal import Decimal
+from functools import lru_cache
 from typing import Any
 
 logger = logging.getLogger("shrew.spreadsheet_extract")
 
-SPREADSHEET_MAX_ROWS = 10000
-# Column cap for the rendered data table (attacker-controlled width otherwise).
+# Limits of one sheet, counted in rows and columns that hold a value. What is
+# over a limit is cut, and Sheet.cut says so: the caller must see each cut.
+SPREADSHEET_MAX_ROWS = int(os.environ.get("SPREADSHEET_MAX_ROWS", "10000"))
 SPREADSHEET_MAX_COLS = int(os.environ.get("SPREADSHEET_MAX_COLS", "256"))
-# Used-range scan budget — see _find_used_range.
-SPREADSHEET_SCAN_CELL_BUDGET = int(
-    os.environ.get("SPREADSHEET_SCAN_CELL_BUDGET", "5000000"))
 # Reject workbooks whose zip members DECLARE more than this uncompressed —
 # a zip-bomb sheet XML otherwise inflates inside load_workbook itself.
 SPREADSHEET_MAX_UNCOMPRESSED_MB = float(
@@ -107,9 +108,86 @@ def _stringify(value: Any) -> str:
         return ""
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
+    if isinstance(value, datetime) and value.time() == time(0):
+        value = value.date()        # a date cell; the clock time was never entered
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, float):
+        # Excel holds 15 significant digits: 0.30000000000000004 is 0.3.
+        text = format(value, ".15g")
+        return format(Decimal(text), "f") if "e" in text else text
     return str(value)
+
+
+# Parts of a number format that show no digit and no sign of their own: a width
+# escape ("_)"), a fill escape ("* "), a color or a language code in brackets.
+_FORMAT_FILL = re.compile(r"_.|\*.")
+_FORMAT_CURRENCY = re.compile(r"\[\$([^\]-]*)[^\]]*\]")
+_FORMAT_BRACKET = re.compile(r"\[[^\]]*\]")
+_FORMAT_QUOTED = re.compile(r'"[^"]*"|\\.')
+
+
+@dataclass(frozen=True)
+class NumberFormat:
+    percent: bool = False
+    decimals: int = 0           # at least this many; a value with more keeps them all
+    zeros: int = 0              # width of a whole number with leading zeros
+    currency: str = ""
+    currency_after: bool = False
+    brackets: bool = False      # a negative amount stands in brackets
+
+
+@lru_cache(maxsize=1024)
+def _number_format(code: str) -> NumberFormat:
+    sections = _FORMAT_FILL.sub("", code).split(";")
+    main = sections[0]
+    named = _FORMAT_CURRENCY.search(main)
+    sign = named or re.search(r"[$€£¥]", main)
+    symbol = "" if not sign else named[1] if named else sign[0]
+    bare = _FORMAT_QUOTED.sub("", _FORMAT_BRACKET.sub("", main))
+    decimals = re.search(r"\.(0+)", bare)
+    if re.search(r"[eE][+-]", bare):
+        decimals = None
+    first_digit = re.search(r"[0#?]", _FORMAT_CURRENCY.sub(lambda m: "$" * len(m[0]), main))
+    return NumberFormat(
+        percent="%" in bare,
+        decimals=len(decimals[1]) if decimals else 0,
+        zeros=len(bare) if re.fullmatch(r"0{2,}", bare) else 0,
+        currency=symbol,
+        currency_after=bool(symbol and first_digit and sign.start() > first_digit.start()),
+        brackets=len(sections) > 1 and "(" in sections[1] and ")" in sections[1],
+    )
+
+
+def _cell_text(cell) -> str:
+    """The text of a cell, in the sense of its number format.
+
+    The format adds what the bare value lacks: a percent or currency sign,
+    leading zeros, brackets for a negative amount. It never takes a digit away:
+    1234.56 with the format ``#,##0`` stays 1234.56. No thousands separators.
+    """
+    value = cell.value
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return _stringify(value)
+    fmt = _number_format(cell.number_format or "")
+    if fmt == NumberFormat():
+        return _stringify(value)
+    number = Decimal(_stringify(abs(value)))
+    if fmt.percent:
+        number *= 100
+    text = format(number.normalize(), "f")
+    if fmt.zeros:
+        text = text if "." in text else text.zfill(fmt.zeros)
+    elif fmt.decimals:
+        whole, _, part = text.partition(".")
+        text = f"{whole}.{part.ljust(fmt.decimals, '0')}"
+    if fmt.percent:
+        text += "%"
+    if fmt.currency:
+        text = f"{text} {fmt.currency}" if fmt.currency_after else fmt.currency + text
+    if value < 0:
+        text = f"({text})" if fmt.brackets else f"-{text}"
+    return text
 
 
 def _col_to_idx(col: str) -> int:
@@ -144,103 +222,141 @@ def _walk_title(title_obj: Any) -> str | None:
         return None
 
 
-def _find_used_range(ws) -> tuple[int, int, int, int] | None:
-    """Return (min_row, min_col, max_row, max_col) 1-indexed inclusive, or None.
+@dataclass
+class Sheet:
+    """One sheet as read from the file: the rows and columns that hold a value,
+    in the order of the file."""
+    name: str | None                                   # None: a CSV has no sheet name
+    hidden: bool = False
+    rows: list[list[str]] = field(default_factory=list)
+    charts: list[str] = field(default_factory=list)    # markdown, see _render_chart
+    notes: list[str] = field(default_factory=list)     # "B2: text of the cell note"
+    cut: list[dict] = field(default_factory=list)      # {"what", "kept", "total"}
+    hidden_rows: int = 0                               # kept in ``rows``, counted here
+    hidden_columns: int = 0
 
-    The scan is budgeted: a crafted workbook can DECLARE a dimension of
-    A1:XFD1048576 (17 billion cells) and `iter_rows()` would walk all of it —
-    a CPU wedge before any of our clamps run. Row-major top-down iteration
-    means the budget still finds min_row/min_col first; whatever lies beyond
-    the budget is dropped with a warning, which is the same contract as the
-    row cap below.
+
+def cut_grid(rows: list[int], cols: list[int]) -> tuple[list[int], list[int], list[dict]]:
+    """Apply the row and column limits. Returns the kept rows, the kept columns
+    and one record for each cut."""
+    cut = []
+    for what, have, limit in (("rows", rows, SPREADSHEET_MAX_ROWS),
+                              ("columns", cols, SPREADSHEET_MAX_COLS)):
+        if len(have) > limit:
+            cut.append({"what": what, "kept": limit, "total": len(have)})
+    return rows[:SPREADSHEET_MAX_ROWS], cols[:SPREADSHEET_MAX_COLS], cut
+
+
+def _hidden_columns(ws) -> set[int]:
+    """Numbers of the hidden columns. One entry of the file can cover a range."""
+    out: set[int] = set()
+    for dim in (getattr(ws, "column_dimensions", None) or {}).values():
+        if dim.hidden:
+            first = dim.min or _col_to_idx(dim.index)
+            out.update(range(first, min(dim.max or first, 16384) + 1))
+    return out
+
+
+def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
+    """Read the cells of a worksheet.
+
+    Only cells that are in the file are visited (``ws._cells`` is sparse), so a
+    sheet that DECLARES 17 billion cells costs nothing and no scan limit is
+    needed. ``formulas`` holds the formula text of cells whose result is not
+    stored in the file: the cell gets a visible mark, and the marks are counted.
+    Nothing is calculated here.
     """
-    budget = SPREADSHEET_SCAN_CELL_BUDGET
-    max_row = 0
-    max_col = 0
-    min_row: int | None = None
-    min_col: int | None = None
-    for row in ws.iter_rows():
-        budget -= len(row)
-        if budget < 0:
-            logger.warning(
-                f"Sheet '{ws.title}' declared dimension exceeds the "
-                f"{SPREADSHEET_SCAN_CELL_BUDGET}-cell scan budget; "
-                f"content beyond the scanned window is dropped")
-            break
-        for cell in row:
-            v = cell.value
-            if v is None:
-                continue
-            if isinstance(v, str) and not v.strip():
-                continue
-            r, c = cell.row, cell.column
-            if r > max_row:
-                max_row = r
-            if c > max_col:
-                max_col = c
-            if min_row is None or r < min_row:
-                min_row = r
-            if min_col is None or c < min_col:
-                min_col = c
-    if max_row == 0 or min_row is None or min_col is None:
-        return None
-    return (min_row, min_col, max_row, max_col)
+    formulas = formulas or {}
+    no_value = 0
+    sheet = Sheet(ws.title, hidden=getattr(ws, "sheet_state", "visible") != "visible")
+    cells: dict[int, dict[int, str]] = defaultdict(dict)
+    for (r, c), cell in getattr(ws, "_cells", {}).items():
+        text = _cell_text(cell)
+        if not text.strip() and (r, c) in formulas:
+            text = f"[no stored value: {formulas[r, c]}]"
+            no_value += 1
+        if text.strip():
+            cells[r][c] = text
+        if getattr(cell, "comment", None) is not None and (cell.comment.text or "").strip():
+            sheet.notes.append(f"{cell.coordinate}: {cell.comment.text.strip()}")
 
+    rows, cols, sheet.cut = cut_grid(sorted(cells), sorted({c for row in cells.values() for c in row}))
+    for cut in sheet.cut:
+        logger.warning("a sheet has %d %s with a value; the first %d are kept",
+                       cut["total"], cut["what"], cut["kept"])
 
-def _build_data_table(ws, max_rows: int = SPREADSHEET_MAX_ROWS) -> str:
-    bounds = _find_used_range(ws)
-    if bounds is None:
-        return ""
-    min_row, min_col, max_row, max_col = bounds
+    if no_value:
+        sheet.cut.append({"what": "formula_values", "kept": 0, "total": no_value})
 
-    # Clamp BEFORE allocating: the grid is sized by the used range, and the
-    # used range is attacker-controlled (one value at A1 and one at
-    # XFD1048576 previously demanded a 17-billion-cell allocation — instant
-    # OOM kill, long before the row truncation below was consulted).
-    original_data_rows = max_row - min_row  # excludes header row
-    original_cols = max_col - min_col + 1
-    max_row = min(max_row, min_row + max_rows)  # header + max_rows data rows
-    max_col = min(max_col, min_col + SPREADSHEET_MAX_COLS - 1)
-    width = max_col - min_col + 1
-    height = max_row - min_row + 1
-    if original_data_rows > max_rows:
-        logger.warning(
-            f"Sheet '{ws.title}' exceeds {max_rows} rows; truncating "
-            f"(had {original_data_rows} data rows)"
-        )
-    if original_cols > SPREADSHEET_MAX_COLS:
-        logger.warning(
-            f"Sheet '{ws.title}' exceeds {SPREADSHEET_MAX_COLS} columns; "
-            f"truncating (had {original_cols})"
-        )
+    hidden = _hidden_columns(ws)
+    sheet.hidden_columns = sum(1 for c in cols if c in hidden)
+    sheet.hidden_rows = sum(1 for r in rows if r in ws.row_dimensions and ws.row_dimensions[r].hidden)
 
-    grid: list[list[str]] = [["" for _ in range(width)] for _ in range(height)]
-    for r in range(min_row, max_row + 1):
-        for c in range(min_col, max_col + 1):
-            grid[r - min_row][c - min_col] = _stringify(ws.cell(row=r, column=c).value)
-
-    for merged in ws.merged_cells.ranges:
-        anchor_val = _stringify(ws.cell(row=merged.min_row, column=merged.min_col).value)
-        if not anchor_val:
+    # A merged cell gives its value to each kept row and column that it covers.
+    merged = getattr(getattr(ws, "merged_cells", None), "ranges", None) or []
+    for area in merged:
+        value = cells.get(area.min_row, {}).get(area.min_col)
+        if value is None:
             continue
-        # Iterate only the INTERSECTION of the merged range with the clamped
-        # window — a single merged range can legally span millions of cells.
-        for r in range(max(merged.min_row, min_row), min(merged.max_row, max_row) + 1):
-            for c in range(max(merged.min_col, min_col), min(merged.max_col, max_col) + 1):
-                grid[r - min_row][c - min_col] = anchor_val
+        inside = [c for c in cols if area.min_col <= c <= area.max_col]
+        for r in rows:
+            if area.min_row <= r <= area.max_row:
+                for c in inside:
+                    cells[r].setdefault(c, value)
 
-    if not grid:
+    sheet.rows = [[cells[r].get(c, "") for c in cols] for r in rows]
+    return sheet
+
+
+def markdown_table(rows: list[list[str]]) -> str:
+    """Rows as a GFM table; the first row is the heading."""
+    if not rows:
         return ""
-
-    header = [_esc(c) for c in grid[0]]
-    body_rows = [[_esc(c) for c in row] for row in grid[1:]]
-    lines = [
-        "| " + " | ".join(header) + " |",
-        "| " + " | ".join(["---"] * width) + " |",
-    ]
-    for row in body_rows:
-        lines.append("| " + " | ".join(row) + " |")
+    lines = ["| " + " | ".join(_esc(c) for c in row) + " |" for row in rows]
+    lines.insert(1, "| " + " | ".join(["---"] * len(rows[0])) + " |")
     return "\n".join(lines)
+
+
+_XML_CELL = re.compile(rb"<(?:\w+:)?c\s([^>]*[^>/])>(.*?)</(?:\w+:)?c>", re.S)
+_XML_FORMULA = re.compile(rb"<(?:\w+:)?f[\s/>]")
+_XML_VALUE = re.compile(rb"<(?:\w+:)?v(?:\s[^>]*)?>[^<]")
+
+
+def _has_formula_without_value(path: str) -> bool:
+    """True when a sheet has a formula whose result is not stored in the file
+    (a workbook written by a program and never opened in Excel).
+
+    A stored empty text (t="str") is a result. Reading the raw XML is cheap;
+    it saves a second load of every workbook.
+    """
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        for name in z.namelist():
+            if not re.fullmatch(r"xl/worksheets/[^/]+\.xml", name):
+                continue
+            for m in _XML_CELL.finditer(z.read(name)):
+                if (_XML_FORMULA.search(m[2]) and not _XML_VALUE.search(m[2])
+                        and b't="str"' not in m[1]):
+                    return True
+    return False
+
+
+def _formula_texts(path: str) -> dict[str, dict[tuple[int, int], str]]:
+    """{sheet: {(row, column): formula text}} for all formulas of a workbook."""
+    from openpyxl import load_workbook
+
+    out: dict[str, dict[tuple[int, int], str]] = {}
+    wb = load_workbook(path)
+    try:
+        for ws in wb.worksheets:
+            found = out.setdefault(ws.title, {})
+            for key, cell in ws._cells.items():
+                if cell.data_type == "f":
+                    v = cell.value
+                    found[key] = v if isinstance(v, str) else f"={getattr(v, 'text', None) or ''}".replace("==", "=")
+    finally:
+        wb.close()
+    return out
 
 
 def _chart_type(chart) -> str:
@@ -457,20 +573,8 @@ def _render_chart(wb, chart) -> str:
     return "\n".join(lines).rstrip()
 
 
-def _classify_sheet(ws) -> str:
-    has_charts = bool(getattr(ws, "_charts", None))
-    has_data = _find_used_range(ws) is not None
-    if not has_data and not has_charts:
-        return "empty"
-    if has_charts and not has_data:
-        return "chart"
-    if has_data and has_charts:
-        return "mixed"
-    return "data"
-
-
 def extract_spreadsheet_media(path: str, output_dir: str,
-                              max_images: int = 20) -> list[dict]:
+                              max_images: int = 20, cuts: list | None = None) -> list[dict]:
     """Extract embedded pictures (xl/media) from a workbook.
 
     Charts are deliberately NOT handled here — they are vector XML backed by
@@ -480,6 +584,7 @@ def extract_spreadsheet_media(path: str, output_dir: str,
     rendering involved.
 
     Returns [{"path", "sheet", "index"}]; files land in output_dir/figures/.
+    ``cuts`` receives one record when the workbook has more than ``max_images``.
     """
     from openpyxl import load_workbook
 
@@ -507,6 +612,10 @@ def extract_spreadsheet_media(path: str, output_dir: str,
                     logger.warning(
                         f"workbook carries more than {max_images} embedded images; "
                         f"extracting the first {max_images} only")
+                    if cuts is not None:
+                        cuts.append({"sheet": None, "what": "images", "kept": max_images,
+                                     "total": sum(len(getattr(w, "_images", None) or [])
+                                                  for w in wb.worksheets)})
                     return out
                 try:
                     data = img._data()
@@ -541,8 +650,8 @@ def extract_spreadsheet_media(path: str, output_dir: str,
         wb.close()
 
 
-def extract_spreadsheet(path: str, output_dir: str) -> str:
-    """Extract a spreadsheet (.xlsx/.xlsm/.xls/.ods) to per-sheet markdown."""
+def read_workbook(path: str, output_dir: str) -> list[Sheet]:
+    """Read every sheet of a workbook (.xlsx/.xlsm/.xls/.ods) in file order."""
     from openpyxl import load_workbook
 
     ext = os.path.splitext(path)[1].lower()
@@ -560,23 +669,51 @@ def extract_spreadsheet(path: str, output_dir: str) -> str:
         raise RuntimeError(
             f"Failed to load workbook {os.path.basename(path)}: {e}"
         )
+    formulas = _formula_texts(work_path) if _has_formula_without_value(work_path) else {}
 
-    sections: list[str] = []
+    sheets: list[Sheet] = []
     try:
-        for ws in wb.worksheets:
-            sections.append(f"## Sheet: {ws.title}")
-            klass = _classify_sheet(ws)
-            if klass == "empty":
-                sections.append("_(empty sheet)_")
-                continue
-            if klass in ("data", "mixed"):
-                table_md = _build_data_table(ws)
-                if table_md:
-                    sections.append(table_md)
-            if klass in ("chart", "mixed"):
-                for chart in (ws._charts or []):
-                    sections.append(_render_chart(wb, chart))
+        # wb.worksheets leaves out chart sheets; the names cover both kinds.
+        for ws in (wb[name] for name in wb.sheetnames):
+            sheet = read_cells(ws, formulas.get(ws.title))
+            sheet.charts = [_render_chart(wb, chart) for chart in (getattr(ws, "_charts", None) or [])]
+            sheets.append(sheet)
     finally:
         wb.close()
+    return sheets
 
+
+def cut_text(sheet: Sheet) -> list[str]:
+    """One sentence for each cut of a sheet, for the reader of the text."""
+    where = f"Sheet {sheet.name}: " if sheet.name else ""
+    out = []
+    for c in sheet.cut:
+        if c["what"] == "formula_values":
+            out.append(f"{where}{c['total']} formulas have no stored value in the file. "
+                       f"The cells are marked with \"no stored value\".")
+        else:
+            out.append(f"{where}only the first {c['kept']} of {c['total']} {c['what']} are in this text.")
+    return out
+
+
+def hidden_text(sheet: Sheet) -> str | None:
+    """One sentence when hidden rows or columns are part of the text."""
+    if not (sheet.hidden_rows or sheet.hidden_columns):
+        return None
+    return (f"Sheet {sheet.name}: this text includes {sheet.hidden_rows} hidden rows "
+            f"and {sheet.hidden_columns} hidden columns.")
+
+
+def extract_spreadsheet(path: str, output_dir: str) -> str:
+    """Extract a spreadsheet (.xlsx/.xlsm/.xls/.ods) to per-sheet markdown."""
+    sections: list[str] = []
+    for sheet in read_workbook(path, output_dir):
+        sections.append(f"## Sheet: {sheet.name}" + (" (hidden)" if sheet.hidden else ""))
+        if not sheet.rows and not sheet.charts:
+            sections.append("_(empty sheet)_")
+        if sheet.rows:
+            sections.append(markdown_table(sheet.rows))
+        sections += [t for t in (hidden_text(sheet), *cut_text(sheet), *sheet.charts) if t]
+        if sheet.notes:
+            sections.append("Cell notes:\n" + "\n".join(f"- {_esc(n)}" for n in sheet.notes))
     return "\n\n".join(sections)

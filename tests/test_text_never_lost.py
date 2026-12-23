@@ -17,6 +17,11 @@ from app.server import _build_response
 from app.structured_pipeline import run_structured_pipeline
 
 
+@pytest.fixture(autouse=True)
+def production_contract(monkeypatch):
+    monkeypatch.setenv("SHREW_CONTRACT", "v0.6")
+
+
 class LoopingClient:
     """A model that repeats itself on every call, as on wide number tables."""
 

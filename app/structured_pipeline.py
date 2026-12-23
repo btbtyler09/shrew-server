@@ -5,11 +5,13 @@ One model, two modalities, one output schema (SHREW_OCR_PREVIEW.md §2):
   * pdf/image/office -> rasterize at 200 DPI ->
     preprocess.prepare_image_bucketed (glyph-routed tile bucket, then the v2
     luminance enhancement) -> extract_page                [image modality]
-  * text/csv/spreadsheet -> the deterministic extractor for that format
-    (text_extract/spreadsheet_extract/msg_extract) -> paginate ->
-    extract_text_page                                     [text modality]
+  * text -> the deterministic extractor for that format
+    (text_extract/msg_extract) -> paginate -> extract_text_page
+                                                          [text modality]
+  * csv/spreadsheet -> pages straight from the cells (cell_pages), one model
+    call for summary and metadata                         [text modality]
 
-Both produce the same per-page 5-key result, so assembly.py does all the
+All produce the same per-page 5-key result, so assembly.py does all the
 cross-page aggregation/stitching/cropping either way. This is the single-model
 successor to run_pipeline_vlm: no docling, no editor, no multi-stage.
 
@@ -38,8 +40,9 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
+from . import cell_pages
 from .assembly import assemble_document, build_table_composite
-from .doc_summary import apply_document_summary
+from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
 from .pipeline import CancelledException
 from .preprocess import glyph_height, prepare_image, prepare_image_bucketed
@@ -48,7 +51,8 @@ from . import v05_tools
 from .latex_wrap import wrap_bare_latex
 from .contract import V05, V04, is_v05, normalize_v05
 from .structured_page import DecodePolicy, extract_page, extract_text_page, paginate_text, parse_bool
-from .text_extract import extract_text
+from .text_extract import extract_text, read_csv
+from .spreadsheet_extract import read_workbook
 from .vlm_client import VLMClient
 
 class ModelBackendDownError(RuntimeError):
@@ -68,6 +72,10 @@ BACKEND_DOWN_STREAK = int(os.environ.get("SHREW_BACKEND_DOWN_STREAK", "25"))
 # Classes with a deterministic extractor: these go through the text modality
 # rather than being rasterized.
 TEXT_CLASSES = {"text", "csv", "spreadsheet"}
+
+# Of these, the ones made of cells: their pages come from the cells, without a
+# model call (cell_pages.py).
+CELL_CLASSES = {"csv", "spreadsheet"}
 
 # Formats whose deterministic parse is already a faithful structured rendering:
 # openpyxl gives real cell values as a GFM table, the MAPI/email readers give
@@ -127,6 +135,11 @@ def _page_result(page_no: int, res: dict, bucket: str | None = None) -> dict:
         # v0.5: set when a short retry was accepted because the page is
         # near-blank ({ink, max, content_chars}); None otherwise.
         "near_blank": res.get("near_blank"),
+        # Where the text of the page comes from: "model", "cells" (a workbook or
+        # a CSV) or "file_text" (the model failed, the block's own text is used).
+        "source": res.get("source", "model"),
+        # The model's failure on a "file_text" page.
+        "model_status": res.get("model_status"),
     }
 
 
@@ -800,7 +813,8 @@ def attempt_counts(page_results: list[dict]) -> dict:
 
 _PAGE_FIELDS = ("page", "ok", "status", "bucket", "rescued_by", "model_calls",
                 "repetition_abort", "degenerate", "json_close", "schema_coerced",
-                "seconds", "error", "trail", "near_blank", "orientation")
+                "seconds", "error", "trail", "near_blank", "orientation",
+                "source", "model_status")
 
 
 def page_telemetry(page_results: list[dict]) -> list[dict]:
@@ -897,13 +911,14 @@ def _raw_deterministic(file_path, output_dir, config, input_class,
         "total_figures": 0,
         "total_time_seconds": round(time.time() - start_time, 2),
         "failed_pages": 0,
+        "failed_page_numbers": [],
         "modality": "deterministic",
         "gates": gate_metrics([]),
     })
 
 
 def _extract_and_caption_media(file_path, output_dir, client, decode=None,
-                               doc_id=None) -> list[dict]:
+                               doc_id=None, cuts: list | None = None) -> list[dict]:
     """Embedded workbook pictures -> image-modality captions.
 
     The picture goes through the normal bucket prep + extract_page, and we
@@ -914,7 +929,7 @@ def _extract_and_caption_media(file_path, output_dir, client, decode=None,
     from .spreadsheet_extract import extract_spreadsheet_media
 
     try:
-        media = extract_spreadsheet_media(file_path, output_dir)
+        media = extract_spreadsheet_media(file_path, output_dir, cuts=cuts)
     except Exception as e:
         logger.warning(f"embedded-media extraction failed: {e}")
         return []
@@ -1016,6 +1031,65 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
     return [results[i] for i in sorted(results)], total_pages, text
 
 
+def _cell_pages(file_path, output_dir, config, input_class, client, progress,
+                decode=None, doc_id=None, summary_mode=None, summary_max_chars=None):
+    """A workbook or a CSV: pages straight from the cells.
+
+    The model is asked once, for the summary and the metadata, on a short
+    extract. When that call fails, no cell is touched: the summary is a list of
+    the sheets that says that it is not by the model.
+
+    Returns (page results, total pages, summary, summary report, workbook report,
+    cuts).
+    """
+    if progress is not None:
+        progress.emit(5, f"Reading {input_class} input...")
+    sheets = ([read_csv(file_path)] if input_class == "csv"
+              else read_workbook(file_path, output_dir))
+    if not any(s.rows or s.charts or s.name for s in sheets):
+        sheets = []                                         # an empty CSV
+    pages, sheet_report = cell_pages.build_pages(sheets)
+    selected = _select_text_blocks(pages, config.page_range)
+    results = [_page_result(n, {"ok": True, "data": data, "status": "ok", "attempts": 0,
+                                "model_calls": 0, "source": "cells"})
+               for n, data in selected]
+    for r in results:
+        r["seconds"] = 0.0
+
+    if progress is not None:
+        progress.emit(50, "Writing the summary...")
+        if progress.is_cancelled():
+            raise CancelledException()
+    summary, report = _cell_summary(sheets, results, client, decode, doc_id,
+                                    summary_mode, summary_max_chars)
+    return results, len(pages), summary, report, sheet_report, cell_pages.content_cut(sheets)
+
+
+def _cell_summary(sheets, results, client, decode, doc_id, mode, max_chars) -> tuple[str | None, dict]:
+    """One model call for summary and metadata. The metadata goes on the first page."""
+    mode = mode or DOC_SUMMARY_MODE
+    budget = DOC_SUMMARY_MAX_CHARS if max_chars is None else max_chars
+    if not results:
+        return None, {"status": "disabled", "mode": mode, "mode_used": "none", "chars": 0, "calls": 0}
+    answer = _process_one_text_page(1, cell_pages.digest(sheets), client, decode, doc_id)
+    report = {"status": "ok", "mode": mode, "mode_used": "model_extract",
+              "calls": answer.get("model_calls") or 0, "error": answer.get("error")}
+    summary = None
+    if answer["ok"]:
+        results[0]["data"]["metadata"] = answer["data"]["metadata"]
+        summary = _cut_to_budget(answer["data"].get("summary") or "", budget)
+    if mode == "off":
+        report.update(status="disabled", mode_used="none", chars=0)
+        return None, report
+    if not summary:
+        report["mode_used"] = "sheet_list"
+        summary = cell_pages.sheet_list(sheets)
+        if len(summary) > budget:
+            summary = summary[:max(0, budget - 3)].rstrip() + "..."
+    report["chars"] = len(summary)
+    return summary, report
+
+
 def _trace_page(trace, page_no, pr, ms):
     """Record one page's completion — number + status enum only, never content.
     Telemetry is advisory: a bad status or a write failure must never surface
@@ -1076,20 +1150,30 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         raise CancelledException()
 
     hires_images: dict[int, str] | None = None
+    text_pagination: dict = {}
+    workbook_report = cell_summary = None
+    cuts: list[dict] = []
+    spreadsheet_media: list[dict] = []
 
-    if input_class in TEXT_CLASSES:
+    if input_class in CELL_CLASSES:
         trace.phase("transcribe_start")
-        text_pagination: dict = {}
+        page_results, total_pages, *cell_summary, workbook_report, cuts = _cell_pages(
+            file_path, output_dir, config, input_class, client, progress, decode, doc_id,
+            summary_mode, summary_max_chars,
+        )
+        trace.mark_pages_done(len(page_results))
+        trace.phase("transcribe_done")
+        if input_class == "spreadsheet":
+            spreadsheet_media = _extract_and_caption_media(file_path, output_dir, client,
+                                                           decode, doc_id, cuts=cuts)
+    elif input_class in TEXT_CLASSES:
+        trace.phase("transcribe_start")
         page_results, total_pages, _ = _extract_text_pages(
             file_path, output_dir, config, input_class, client, progress, decode, doc_id,
             pagination=text_pagination,
         )
         trace.mark_pages_done(len(page_results))
         trace.phase("transcribe_done")
-        spreadsheet_media = (
-            _extract_and_caption_media(file_path, output_dir, client, decode, doc_id)
-            if input_class == "spreadsheet" else []
-        )
     else:
         trace.phase("rasterize_start")
         with rasterizer.RASTERIZE_LOCK:
@@ -1184,7 +1268,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     latex_wrap_report = None
     from .latex_wrap import env_settings as _latex_env
     _latex_on, mixed = _latex_env()
-    if is_v05(decode.contract) and _latex_on:
+    model_text = input_class not in CELL_CLASSES        # cells stay as they are
+    if is_v05(decode.contract) and _latex_on and model_text:
         changed = 0
         for chunk in doc["chunks"]:
             new_content = wrap_bare_latex(chunk.get("content"), mixed=mixed)
@@ -1196,16 +1281,16 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # v0.5 tool passes: on by default in v0.5, switchable.
     # Before the media append: only model-transcribed figures are classified.
     figure_check_report = heading_fix_report = None
-    if is_v05(decode.contract) and decode.figure_check:
+    if is_v05(decode.contract) and decode.figure_check and model_text:
         trace.phase("figure_check")
         figure_check_report = v05_tools.figure_check(doc, client,
                                                      concurrency=config.vlm_concurrency,
                                                      decode=decode)
-    if is_v05(decode.contract) and decode.heading_fix:
+    if is_v05(decode.contract) and decode.heading_fix and model_text:
         trace.phase("heading_fix")
         heading_fix_report = v05_tools.heading_fix(doc, client, decode=decode)
 
-    if input_class in TEXT_CLASSES and spreadsheet_media:
+    if spreadsheet_media:
         # Embedded workbook pictures ride the figures list so the response
         # projection ships them in images[] with their crop data. bbox stays
         # null: nothing was rendered, so there is no page geometry. They are
@@ -1238,9 +1323,12 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # the first ~8k-token section; any failure yields summary: null, never a
     # concatenation. Single-page documents are untouched.
     trace.phase("doc_summary")
-    doc_summary_report = apply_document_summary(doc, synthesize_markdown(doc), client,
-                                                mode=summary_mode, max_chars=summary_max_chars,
-                                                contract=decode.contract)
+    if cell_summary is not None:
+        doc["doc_summary"], doc_summary_report = cell_summary
+    else:
+        doc_summary_report = apply_document_summary(doc, synthesize_markdown(doc), client,
+                                                    mode=summary_mode, max_chars=summary_max_chars,
+                                                    contract=decode.contract)
 
     trace.phase("json_build")
     if raw:
@@ -1260,7 +1348,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         "total_pages": total_pages,
         "total_figures": len(doc["figures"]),
         "total_time_seconds": round(elapsed, 2),
+        # Pages whose text is NOT in the answer, as a count and by number.
         "failed_pages": sum(1 for pr in page_results if not pr["ok"]),
+        "failed_page_numbers": [pr["page"] for pr in page_results if not pr["ok"]],
+        # What a limit cut away or the file does not hold; empty = nothing.
+        "content_cut": cuts,
         "modality": "text" if input_class in TEXT_CLASSES else "image",
         "gates": gate_metrics(page_results),
         # How the pages were decoded (temperature per rung, seed policy), so a
@@ -1273,6 +1365,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         },
     }
 
+    if input_class == "spreadsheet":
+        processing_log["workbook"] = {"sheets": workbook_report}
     if is_v05(decode.contract):
         processing_log["pages"] = page_telemetry(page_results)
         if input_class in TEXT_CLASSES and text_pagination:

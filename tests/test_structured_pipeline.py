@@ -382,9 +382,9 @@ def test_text_modality_page_range_clamps_past_the_end(tmp_path):
 
 
 def test_spreadsheet_page_range_bounds_model_work(tmp_path):
-    """The reported prod input was an .xlsm; build a workbook whose extraction
-    paginates into several blocks and prove pages=1-2 schedules exactly two
-    model calls through the spreadsheet text-modality path."""
+    """The reported prod input was an .xlsm; build a workbook of several pages
+    and prove that pages=1-2 returns two pages. The pages come from the cells, so
+    the only model call is the one for the summary."""
     import openpyxl
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -393,14 +393,15 @@ def test_spreadsheet_page_range_bounds_model_work(tmp_path):
     xlsx = tmp_path / "big.xlsx"
     wb.save(str(xlsx))
 
-    client = FakeClient([(GOOD_PAGE_JSON, "stop")] * 2)
+    client = FakeClient([(GOOD_PAGE_JSON, "stop")])
     result = run_structured_pipeline(
         str(xlsx), str(tmp_path / "out"), _make_config(page_range=(1, 2)),
         client=client,
     )
 
     assert result.processing_log["modality"] == "text"
-    assert len(client.calls) == 2, "only the 2 requested blocks are scheduled"
+    assert len(client.calls) == 1
+    assert [t["page"] for t in result.structured_json["tables"]] == [1, 2]
     assert result.processing_log["total_pages"] > 2, "the whole workbook is counted"
 
 

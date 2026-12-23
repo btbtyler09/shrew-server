@@ -1,0 +1,130 @@
+"""The reader of workbooks and CSV files: what a cell says, and what was cut.
+
+All values in this file are made up.
+"""
+
+import datetime as dt
+
+import openpyxl
+import pytest
+from openpyxl.comments import Comment
+
+from app import spreadsheet_extract as se
+from app.spreadsheet_extract import read_workbook
+from app.text_extract import read_csv
+
+ACCOUNTING = '_($* #,##0.00_);_($* \\(#,##0.00\\);_($* "-"??_);_(@_)'
+
+
+def _read(tmp_path, fill):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Plan"
+    fill(wb, ws)
+    path = tmp_path / "book.xlsx"
+    wb.save(path)
+    return read_workbook(str(path), str(tmp_path))
+
+
+@pytest.mark.parametrize("value, number_format, text", [
+    (0.155, "0.0%", "15.5%"),
+    (0.15549, "0%", "15.549%"),                       # the format rounds, the text does not
+    (-0.02, "0%", "-2%"),
+    (7, "00000", "00007"),
+    (dt.datetime(2031, 3, 4), "mm/dd/yyyy", "2031-03-04"),
+    (dt.datetime(2031, 3, 4, 13, 30), "mm/dd/yyyy hh:mm", "2031-03-04T13:30:00"),
+    (1234.56, "#,##0", "1234.56"),                    # shown as 1,235 by Excel
+    (1234.5, '"$"#,##0.00', "$1234.50"),
+    (-1234.5, '"$"#,##0.00;[Red]\\("$"#,##0.00\\)', "($1234.50)"),
+    (-1234.5, "#,##0.00_);(#,##0.00)", "(1234.50)"),
+    (-1234.5, "0.00;[Red]0.00", "-1234.50"),          # Excel shows no sign; the text must
+    (1234.5, ACCOUNTING, "$1234.50"),
+    (-1234.567, ACCOUNTING, "($1234.567)"),
+    (99.5, "#,##0.00 [$€-407]", "99.50 €"),
+    (99.5, "[$-409]0.00", "99.50"),                   # a language code is not a currency
+    (0.30000000000000004, "General", "0.3"),
+    (1234567890123, "General", "1234567890123"),
+    (True, "General", "TRUE"),
+])
+def test_cell_text_follows_the_number_format_and_keeps_all_digits(tmp_path, value, number_format, text):
+    def fill(wb, ws):
+        ws.append(["Item", "Value"])
+        ws.append(["x", value])
+        ws["B2"].number_format = number_format
+    assert _read(tmp_path, fill)[0].rows[1][1] == text
+
+
+def test_formula_without_a_stored_value_is_marked_and_counted(tmp_path):
+    def fill(wb, ws):
+        ws.append(["Hours", "Rate", "Cost"])
+        ws.append([12, 30, "=A2*B2"])
+    sheet = _read(tmp_path, fill)[0]
+    assert sheet.rows[1][2] == "[no stored value: =A2*B2]"
+    assert sheet.cut == [{"what": "formula_values", "kept": 0, "total": 1}]
+
+
+def test_hidden_sheet_rows_and_columns_are_kept_and_noted(tmp_path):
+    def fill(wb, ws):
+        ws.append(["a", "b", "c"])
+        ws.append(["d", "e", "f"])
+        ws.row_dimensions[2].hidden = True
+        ws.column_dimensions["B"].hidden = True
+        other = wb.create_sheet("Rates")
+        other.append(["g"])
+        other.sheet_state = "hidden"
+    plan, rates = _read(tmp_path, fill)
+    assert plan.rows == [["a", "b", "c"], ["d", "e", "f"]]
+    assert (plan.hidden, plan.hidden_rows, plan.hidden_columns) == (False, 1, 1)
+    assert rates.hidden and rates.rows == [["g"]]
+
+
+def test_merged_cell_gives_its_value_to_the_cells_it_covers(tmp_path):
+    def fill(wb, ws):
+        ws.append(["Quarter 1", None, None])
+        ws.append(["Jan", "Feb", "Mar"])
+        ws.merge_cells("A1:C1")
+    assert _read(tmp_path, fill)[0].rows[0] == ["Quarter 1"] * 3
+
+
+def test_empty_rows_and_columns_are_left_out_and_order_is_kept(tmp_path):
+    def fill(wb, ws):
+        ws["B2"], ws["E2"], ws["B900"] = "first", "second", "third"
+    assert _read(tmp_path, fill)[0].rows == [["first", "second"], ["third", ""]]
+
+
+def test_cell_note_is_kept(tmp_path):
+    def fill(wb, ws):
+        ws["A1"] = "Total"
+        ws["A1"].comment = Comment("Without the made-up option 3", "me")
+    assert _read(tmp_path, fill)[0].notes == ["A1: Without the made-up option 3"]
+
+
+def test_cut_rows_and_columns_are_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(se, "SPREADSHEET_MAX_ROWS", 5)
+    monkeypatch.setattr(se, "SPREADSHEET_MAX_COLS", 3)
+
+    def fill(wb, ws):
+        for r in range(8):
+            ws.append([f"r{r}c{c}" for c in range(4)])
+    sheet = _read(tmp_path, fill)[0]
+    assert sheet.cut == [{"what": "rows", "kept": 5, "total": 8},
+                         {"what": "columns", "kept": 3, "total": 4}]
+    assert len(sheet.rows) == 5 and len(sheet.rows[0]) == 3
+    path = tmp_path / "x.csv"
+    path.write_text("\n".join(",".join(f"r{r}c{c}" for c in range(4)) for r in range(8)))
+    assert read_csv(str(path)).cut == sheet.cut
+
+
+def test_chart_sheet_is_not_skipped(tmp_path):
+    from openpyxl.chart import BarChart, Reference
+
+    def fill(wb, ws):
+        for row in (["Month", "Cost"], ["Jan", 11], ["Feb", 12]):
+            ws.append(row)
+        chart = BarChart()
+        chart.title = "Cost by month"
+        chart.add_data(Reference(ws, min_col=2, min_row=1, max_row=3), titles_from_data=True)
+        wb.create_chartsheet("Picture").add_chart(chart)
+    sheets = _read(tmp_path, fill)
+    assert [s.name for s in sheets] == ["Plan", "Picture"]
+    assert "Cost by month" in sheets[1].charts[0] and "| 12 |" in sheets[1].charts[0]

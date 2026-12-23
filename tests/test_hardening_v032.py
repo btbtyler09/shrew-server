@@ -28,7 +28,7 @@ def _fake_media(tmp_path):
 def test_caption_attaches_from_extract_page_data(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "app.spreadsheet_extract.extract_spreadsheet_media",
-        lambda path, output_dir, max_images=20: _fake_media(tmp_path))
+        lambda path, output_dir, max_images=20, cuts=None: _fake_media(tmp_path))
     monkeypatch.setattr(
         spl, "extract_page",
         lambda *a, **k: {"ok": True,
@@ -44,7 +44,7 @@ def test_caption_attaches_from_extract_page_data(tmp_path, monkeypatch):
 def test_caption_failure_degrades_without_nameerror(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "app.spreadsheet_extract.extract_spreadsheet_media",
-        lambda path, output_dir, max_images=20: _fake_media(tmp_path))
+        lambda path, output_dir, max_images=20, cuts=None: _fake_media(tmp_path))
 
     def _boom(*a, **k):
         raise RuntimeError("VLM down")
@@ -68,7 +68,7 @@ def test_sparse_far_cell_does_not_allocate_used_range(tmp_path):
     ws["A1"] = "header"
     ws.cell(row=50000, column=300, value="far")
     t0 = time.time()
-    md = se._build_data_table(ws)
+    md = se.markdown_table(se.read_cells(ws).rows)
     assert time.time() - t0 < 60
     assert md.startswith("|")
     # Clamped: SPREADSHEET_MAX_ROWS data rows, SPREADSHEET_MAX_COLS columns.

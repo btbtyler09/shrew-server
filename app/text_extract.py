@@ -13,7 +13,6 @@ from pathlib import Path
 
 logger = logging.getLogger("shrew.text_extract")
 
-CSV_MAX_ROWS = 10000
 _HTML_MARKERS = re.compile(r"<(html|body|div|p|br|table|a\s|span|h[1-6])", re.IGNORECASE)
 
 
@@ -92,42 +91,24 @@ def extract_html(path: str) -> str:
     return markdownify(str(soup), heading_style="ATX").strip()
 
 
-def extract_csv(path: str) -> str:
-    """Render CSV as a single GFM markdown table.
-
-    First row is treated as the header. Rows beyond CSV_MAX_ROWS are dropped
-    with a warning.
-    """
+def read_csv(path: str):
+    """Read a CSV as one sheet without a name. The first row is the heading."""
+    from .spreadsheet_extract import Sheet, cut_grid
     check_text_size(path)
-    with open(path, encoding="utf-8", errors="replace", newline="") as f:
-        reader = csv.reader(f)
-        rows = []
-        for i, row in enumerate(reader):
-            if i >= CSV_MAX_ROWS:
-                logger.warning(
-                    f"CSV exceeds {CSV_MAX_ROWS} rows; truncating "
-                    f"({os.path.basename(path)})"
-                )
-                break
-            rows.append(row)
+    with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
+        rows = [row for row in csv.reader(f) if any(cell.strip() for cell in row)]
+    width = max((len(r) for r in rows), default=0)
+    kept_rows, kept_cols, cut = cut_grid(list(range(len(rows))), list(range(width)))
+    for c in cut:
+        logger.warning("a CSV has %d %s; the first %d are kept", c["total"], c["what"], c["kept"])
+    return Sheet(None, cut=cut, rows=[(rows[r] + [""] * width)[:len(kept_cols)] for r in kept_rows])
 
-    if not rows:
-        return ""
 
-    width = max(len(r) for r in rows)
-    header = rows[0] + [""] * (width - len(rows[0]))
-    body = [r + [""] * (width - len(r)) for r in rows[1:]]
-
-    def esc(cell: str) -> str:
-        return cell.replace("|", "\\|").replace("\n", " ").strip()
-
-    lines = [
-        "| " + " | ".join(esc(c) for c in header) + " |",
-        "| " + " | ".join(["---"] * width) + " |",
-    ]
-    for r in body:
-        lines.append("| " + " | ".join(esc(c) for c in r) + " |")
-    return "\n".join(lines)
+def extract_csv(path: str) -> str:
+    """Render a CSV as a single GFM markdown table."""
+    from .spreadsheet_extract import cut_text, markdown_table
+    sheet = read_csv(path)
+    return "\n\n".join([markdown_table(sheet.rows), *cut_text(sheet)]).strip()
 
 
 def _format_email_preamble(
