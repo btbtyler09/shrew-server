@@ -512,6 +512,78 @@ def _pdftext_worker(pdf_path: str) -> str:
         doc.close()
 
 
+# Share of the page height, from the top, where running headers and footers stand.
+_HEADER_END, _FOOTER_START = 0.05, 0.93
+
+
+def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
+    """{page: {"scan", "lines"}}: the lines of the text layer, each with
+    ``kind``: "body", "margin" (running header or footer place), "white" (white
+    text, perhaps not visible) or "hidden" (never drawn, as the old OCR text
+    behind a scan). "scan": a picture covers more than half of the page."""
+    from ctypes import c_double, c_uint
+    raw = pypdfium2.raw
+    out: dict[int, dict] = {}
+    doc = pypdfium2.PdfDocument(pdf_path)
+    try:
+        for number in page_numbers:
+            if not 1 <= number <= len(doc):
+                continue
+            page = doc[number - 1]
+            try:
+                left, bottom, right, top = page.get_cropbox()
+                width, height, turn = (right - left) or 1, (top - bottom) or 1, page.get_rotation()
+                scan = False
+                for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]):
+                    x0, y0, x1, y1 = obj.get_bounds()
+                    scan = scan or (x1 - x0) * (y1 - y0) > width * height / 2
+
+                def kind(index: int) -> str:
+                    obj = raw.FPDFText_GetTextObject(textpage, index)
+                    if obj and raw.FPDFTextObj_GetTextRenderMode(obj) in (3, 7):
+                        return "hidden"
+                    color = [c_uint() for _ in range(4)]
+                    if raw.FPDFText_GetFillColor(textpage, index, *color):
+                        if color[3].value == 0:
+                            return "hidden"
+                        if all(c.value >= 250 for c in color[:3]):
+                            return "white"
+                    x0, x1, y0, y1 = (c_double() for _ in range(4))
+                    raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
+                    x = ((x0.value + x1.value) / 2 - left) / width
+                    y = 1 - ((y0.value + y1.value) / 2 - bottom) / height
+                    place = {0: y, 90: x, 180: 1 - y, 270: 1 - x}[turn]
+                    return "body" if _HEADER_END <= place <= _FOOTER_START else "margin"
+
+                textpage = page.get_textpage()
+                try:
+                    lines, current, first = [], [], None
+                    for index in range(textpage.count_chars() + 1):
+                        code = raw.FPDFText_GetUnicode(textpage, index) if index < textpage.count_chars() else 10
+                        if code not in (10, 13):
+                            char = chr(code) if code else ""
+                            if first is None and char.strip():
+                                first = index
+                            current.append(char)
+                            continue
+                        if first is not None:
+                            lines.append({"text": " ".join("".join(current).split()), "kind": kind(first)})
+                        current, first = [], None
+                finally:
+                    textpage.close()
+                out[number] = {"scan": scan, "lines": lines}
+            finally:
+                page.close()
+        return out
+    finally:
+        doc.close()
+
+
+def extract_pdf_lines(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
+    """Lines of the PDF's own text for the given pages (crash-isolated)."""
+    return _run_isolated("_pdflines_worker", pdf_path, page_numbers)
+
+
 def extract_pdf_text(pdf_path: str) -> str:
     """Extract the PDF's embedded text layer (crash-isolated).
 

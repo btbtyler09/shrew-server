@@ -9,6 +9,7 @@ Reads workbooks deterministically via openpyxl, emitting per-sheet markdown:
 are converted to .xlsx via LibreOffice first.
 """
 
+import html
 import logging
 import os
 import re
@@ -710,7 +711,35 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
             sheets.append(sheet)
     finally:
         wb.close()
+    pivots = _pivot_data_without_source(work_path, [s.name for s in sheets])
+    if pivots:
+        sheets[-1].cut.append({"sheet": None, "what": "pivot_data", "kept": 0, "total": pivots})
     return sheets
+
+
+def _pivot_data_without_source(path: str, sheet_names: list[str]) -> int:
+    """How many hidden copies of pivot data have a source that is not a sheet of
+    this workbook. Their rows are in no cell, so they are not in the text."""
+    import zipfile
+    count = 0
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        tables = {m for n in names if re.fullmatch(r"xl/tables/[^/]+\.xml", n)
+                  for m in re.findall(r'(?:displayName|name)="([^"]*)"', z.read(n).decode("utf-8", "replace"))}
+        tables |= set(re.findall(r'<definedName [^>]*?name="([^"]*)"',
+                                 z.read("xl/workbook.xml").decode("utf-8", "replace")
+                                 if "xl/workbook.xml" in names else ""))
+        for n in names:
+            m = re.fullmatch(r"xl/pivotCache/pivotCacheDefinition(\d+)\.xml", n)
+            if not m or f"xl/pivotCache/pivotCacheRecords{m[1]}.xml" not in names:
+                continue
+            source = re.search(r"<(?:\w+:)?worksheetSource\b[^>]*>", z.read(n).decode("utf-8", "replace"))
+            tag = source[0] if source else ""
+            sheet, name = (re.search(rf'\s{key}="([^"]*)"', tag) for key in ("sheet", "name"))
+            here = (sheet and html.unescape(sheet[1]) in sheet_names) or (name and html.unescape(name[1]) in tables)
+            if not here or "r:id=" in tag:
+                count += 1
+    return count
 
 
 def cut_text(sheet: Sheet) -> list[str]:
@@ -718,7 +747,10 @@ def cut_text(sheet: Sheet) -> list[str]:
     where = f"Sheet {sheet.name}: " if sheet.name else ""
     out = []
     for c in sheet.cut:
-        if c["what"] == "formula_values":
+        if c["what"] == "pivot_data":
+            out.append(f"{c['total']} pivot tables of this workbook have a hidden copy of data that is in no sheet. "
+                       "That data is not in this text.")
+        elif c["what"] == "formula_values":
             out.append(f"{where}{c['total']} formulas have no stored value in the file. "
                        f"The cells are marked with \"no stored value\".")
         else:

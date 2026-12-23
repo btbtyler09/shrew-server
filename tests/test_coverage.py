@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.coverage import DOUBTFUL, MISSING, PRESENT, PageIndex, compare
+from app.coverage import DOUBTFUL, MISSING, PRESENT, PageIndex, check_page, single_margin_lines
 
 PAGE = PageIndex(
     "The supplier delivers twelve pumps to the harbor. Payment follows within 30 days.\n"
@@ -28,7 +28,66 @@ def test_state_of_a_line(line, state):
     assert PAGE.state(line) == state
 
 
-def test_compare_gives_each_missing_line_once_and_in_order():
-    data = {"semantic_chunks": [{"title": "Scope", "content": "Clean the tank."}], "tables": [], "figures": []}
-    source = "Scope\nPaint the fence blue.\nClean the tank.\nClose every valve.\nPaint the fence blue."
-    assert compare(source, data) == {"missing": ["Paint the fence blue.", "Close every valve."], "doubtful": []}
+def _page(text):
+    return {"semantic_chunks": [{"title": "Scope", "content": text}], "tables": [], "figures": []}
+
+
+def _lines(*texts, kind="body"):
+    return [{"text": t, "kind": kind} for t in texts]
+
+
+def _missing(lines, data):
+    found = check_page(lines, data)
+    return [(line["text"], line["sure"]) for line in found.lines]
+
+
+def test_check_page_gives_each_missing_line_once_and_in_order():
+    lines = _lines("Scope", "Paint the fence blue.", "Clean the tank.", "Close every valve.", "Paint the fence blue.")
+    assert _missing(lines, _page("Clean the tank.")) == [
+        ("Paint the fence blue.", True), ("Close every valve.", True)]
+
+
+def test_header_and_hidden_text_do_not_count_and_white_text_is_not_sure():
+    lines = (_lines("Clean the tank.", "Scope") + _lines("Page 4 of 9", kind="margin")
+             + _lines("old picture text", kind="hidden") + _lines("Approved copy only", kind="white"))
+    assert _missing(lines, _page("Clean the tank.")) == [("Approved copy only", False)]
+
+
+GOOD = [f"Step {n}: turn the wheel {n * 11} to the mark {n * 7} and close the valve." for n in range(1, 30)]
+
+
+@pytest.mark.parametrize("lines", [
+    ["(cid:12)(cid:7)(cid:44) (cid:9)(cid:31)", "(cid:88)(cid:2)(cid:3)"],                  # no letters
+    ["\ufffd\ufffd\ufffd \ufffd\ufffd", "\ue012\ue044\ue031"],
+    ["Wkh vxssolhu gholyhuv wzhoyh sxpsv wr wkh kduerxu. Sdbphqw iroorzv zlwklq wkluwb gdbv."],   # wrong character table
+    ["Thesupplierdeliverstwelvepumpstotheharborandpaymentfollowswithinthirtydaysofdelivery"],  # no spaces
+])
+@pytest.mark.parametrize("answer", ["Clean the tank before the pressure test begins.", ""])
+def test_broken_text_of_the_file_is_not_compared(lines, answer):
+    assert not check_page(_lines(*lines), _page(answer) if answer else _page("") | {"semantic_chunks": []}).usable
+
+
+@pytest.mark.parametrize("answer", [GOOD[0], "", "Another text that has nothing to do with this page at all."])
+def test_good_text_and_a_poor_answer_is_incomplete(answer):
+    data = {"semantic_chunks": [{"title": None, "content": answer}] if answer else [], "tables": [], "figures": []}
+    found = check_page(_lines(*GOOD), data)
+    assert found.usable and found.incomplete
+    assert len(found.lines) >= 28
+
+
+def test_a_good_answer_with_one_lost_line_is_not_incomplete():
+    found = check_page(_lines(*GOOD, "The pump house is painted green."), _page("\n".join(GOOD)))
+    assert found.usable and not found.incomplete
+    assert [line["text"] for line in found.lines] == ["The pump house is painted green."]
+
+
+def test_a_page_without_text_of_its_own_is_not_compared():
+    assert not check_page([], _page("Clean the tank.")).usable
+
+
+def test_margin_line_that_stands_on_one_page_only_is_doubtful():
+    pages = {1: _lines("Clean the tank.") + _lines("Rev 4 approved for the harbor", "Plant A page 1", kind="margin"),
+             2: _lines("Close it.") + _lines("Plant A page 2", kind="margin")}
+    single_margin_lines(pages)
+    assert [line["kind"] for line in pages[1]] == ["body", "once", "margin"]
+    assert _missing(pages[1], _page("Clean the tank.")) == [("Rev 4 approved for the harbor", False)]

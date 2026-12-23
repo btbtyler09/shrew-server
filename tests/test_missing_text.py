@@ -1,0 +1,181 @@
+"""A PDF with text of its own: what the model leaves out is found, asked for again,
+added or reported. All text is made up."""
+
+import json
+import threading
+
+import pytest
+
+from app.models import PipelineConfig
+from app.server import _build_response
+from app.structured_pipeline import run_structured_pipeline
+
+BODY = [f"Step {n}: turn the wheel {n * 11} to the mark {n * 7} and close the valve." for n in range(1, 25)]
+DATE = "The completion date changes from 20 December 2031 to 28 February 2032."
+
+
+@pytest.fixture(autouse=True)
+def production_contract(monkeypatch):
+    monkeypatch.setenv("SHREW_CONTRACT", "v0.6")
+    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
+
+
+def _pdf(path, pages, mode=0):
+    """A small PDF with real text: one list of lines for each page."""
+    objects = ["<</Type/Catalog/Pages 2 0 R>>", None, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    kids = []
+    for lines in pages:
+        ops = "".join(f"BT /F1 11 Tf {mode} Tr 60 {720 - 24 * i} Td ({t}) Tj ET\n" for i, t in enumerate(lines))
+        ops += "BT /F1 8 Tf 60 20 Td (Example plant page 1) Tj ET\n"
+        objects.append(f"<</Length {len(ops)}>>stream\n{ops}endstream")
+        objects.append(f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {len(objects)} 0 R"
+                       "/Resources<</Font<</F1 3 0 R>>>>>>")
+        kids.append(f"{len(objects)} 0 R")
+    objects[1] = f"<</Type/Pages/Count {len(kids)}/Kids[{' '.join(kids)}]>>"
+    out, offsets = b"%PDF-1.4\n", []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj{body}endobj\n".encode()
+    start = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer<</Size {len(objects) + 1}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF".encode()
+    path.write_bytes(out)
+    return path
+
+
+def _reply(lines):
+    return json.dumps({
+        "metadata": {"title": "Steps", "authors": [], "organization": None, "year": None, "doc_type": "report"},
+        "summary": "Steps for the valve.", "figures": [], "tables": [],
+        "semantic_chunks": [{"chunk_id": "1", "title": "Steps", "content": "\n".join(lines), "keywords": [],
+                             "section_type": "body"}] if lines else []})
+
+
+class Client:
+    """Gives the replies in turn for page calls; the last one again and again."""
+    model = "shrew-test"
+
+    def __init__(self, *replies):
+        self.replies, self.seeds, self.lock = list(replies), [], threading.Lock()
+
+    def chat_completion(self, messages, extra_params=None, **kwargs):
+        if "image_url" not in str(messages):
+            raise ConnectionError("only pages are answered here")
+        with self.lock:
+            self.seeds.append((extra_params or {}).get("seed"))
+            text = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        return {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+
+
+def _convert(path, tmp_path, client):
+    cfg = PipelineConfig(vlm_url="http://unused", vlm_model="shrew-test", vlm_concurrency=1)
+    return _build_response(run_structured_pipeline(str(path), str(tmp_path / "out"), cfg, client=client), False)
+
+
+def test_a_lost_line_is_added_at_the_end_of_its_page_and_named(tmp_path):
+    client = Client(_reply(BODY))
+    answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY[:3], DATE, *BODY[3:]]]), tmp_path, client)
+    log = answer["processing_log"]
+    assert log["missing_text"] == [{"page": 1, "text": DATE, "added": True}]
+    assert log["missing_text_lines"] == 1 and log["incomplete_pages"] == [] and log["not_compared_pages"] == []
+    assert len(client.seeds) == 1                                   # not asked again for one line
+    last = answer["semantic_chunks"][-1]
+    assert last["content"] == DATE and last["page"] == 1
+    assert DATE in answer["markdown"] and answer["markdown"].count(DATE) == 1
+    assert "Example plant page 1" not in answer["markdown"]         # a footer
+
+
+def test_a_complete_page_changes_nothing(tmp_path):
+    log = _convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, Client(_reply(BODY)))["processing_log"]
+    assert (log["missing_text"], log["incomplete_pages"], log["not_compared_pages"]) == ([], [], [])
+
+
+def test_an_incomplete_page_is_asked_for_again_and_the_better_answer_is_used(tmp_path):
+    client = Client(_reply(BODY[:4]), _reply(BODY))
+    log = _convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, client)["processing_log"]
+    assert len(client.seeds) == 2 and client.seeds[0] != client.seeds[1]
+    assert log["missing_text"] == [] and log["incomplete_pages"] == []
+    assert log["pages"][0]["asked_again"] is True and log["pages"][0]["model_calls"] == 2
+
+
+@pytest.mark.parametrize("lines", [BODY[:4], []])
+def test_a_page_that_stays_incomplete_is_visible_and_has_the_text(tmp_path, lines):
+    client = Client(_reply(lines))
+    answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE]]), tmp_path, client)
+    log = answer["processing_log"]
+    assert len(client.seeds) == 2
+    assert log["incomplete_pages"] == [1] and log["fallback_page_numbers"] == [1]
+    assert log["not_compared_pages"] == [] and log["failed_pages"] == 0
+    assert DATE in answer["markdown"]
+    named = {m["text"] for m in log["missing_text"]}
+    assert all(line in answer["markdown"] or line in named for line in BODY)
+
+
+def test_a_failed_page_gets_the_text_of_the_pdf(tmp_path):
+    answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE]]), tmp_path, Client("<td>0</td>" * 3000))
+    log = answer["processing_log"]
+    assert log["failed_pages"] == 0 and log["fallback_page_numbers"] == [1]
+    assert (log["pages"][0]["source"], log["pages"][0]["model_status"]) == ("file_text", "degenerate")
+    assert all(line in answer["markdown"] for line in [*BODY, DATE])
+    assert answer["images"], "the picture of the failed page stays in the answer"
+
+
+@pytest.mark.parametrize("lines, mode", [
+    (["Wkh vxssolhu gholyhuv wzhoyh sxpsv wr wkh kduerxu. Sdbphqw iroorzv zlwklq wkluwb gdbv."] * 3, 0),
+    (BODY, 3)])                                                       # broken letters; hidden text
+def test_a_page_without_usable_text_is_not_compared(tmp_path, lines, mode):
+    client = Client(_reply(["Clean the tank before the pressure test begins."]))
+    log = _convert(_pdf(tmp_path / "a.pdf", [lines], mode), tmp_path, client)["processing_log"]
+    assert log["not_compared_pages"] == [1]
+    assert log["missing_text"] == [] and log["incomplete_pages"] == [] and len(client.seeds) == 1
+
+
+def test_the_check_can_be_turned_off(tmp_path, monkeypatch):
+    path = _pdf(tmp_path / "a.pdf", [[*BODY, DATE]])
+    monkeypatch.setenv("SHREW_MISSING_TEXT", "report")
+    answer = _convert(path, tmp_path, Client(_reply(BODY)))
+    assert answer["processing_log"]["missing_text"] == [{"page": 1, "text": DATE, "added": False}]
+    assert DATE not in answer["markdown"]
+    monkeypatch.setenv("SHREW_MISSING_TEXT", "0")
+    assert "missing_text" not in _convert(path, tmp_path, Client(_reply(BODY)))["processing_log"]
+
+
+def test_an_error_in_the_second_call_does_not_cost_the_document(tmp_path, monkeypatch):
+    import app.structured_pipeline as sp
+    first = sp._process_one_page
+    calls = []
+
+    def page(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("the model server went away")
+        return first(*args, **kwargs)
+    monkeypatch.setattr(sp, "_process_one_page", page)
+    log = _convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, Client(_reply(BODY[:4])))["processing_log"]
+    assert len(calls) == 2
+    assert log["incomplete_pages"] == [1] and log["missing_text_lines"] >= 1
+
+
+def test_an_error_in_the_comparison_does_not_cost_the_document(tmp_path, monkeypatch):
+    import app.structured_pipeline as sp
+
+    def broken(*args):
+        raise ValueError("bad line")
+    monkeypatch.setattr(sp.coverage, "check_page", broken)
+    answer = _convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, Client(_reply(BODY)))
+    assert answer["processing_log"]["not_compared_pages"] == [1]
+    assert BODY[-1] in answer["markdown"]
+
+
+def test_the_added_line_stands_before_the_next_page(tmp_path):
+    second = [f"Pump {n} delivers {n * 13} litres at {n * 17} bar." for n in range(1, 20)]
+
+    class ByPage(Client):
+        def chat_completion(self, messages, **kwargs):
+            answer = super().chat_completion(messages, **kwargs)
+            return answer
+    client = ByPage(_reply(BODY), _reply(second))
+    answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE], second]), tmp_path, client)
+    text = answer["markdown"]
+    assert text.index(BODY[-1]) < text.index(DATE) < text.index(second[0])

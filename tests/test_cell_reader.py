@@ -148,3 +148,24 @@ def test_picture_that_cannot_be_read_is_reported(tmp_path):
     cuts = []
     assert se.extract_spreadsheet_media(str(path), str(tmp_path), cuts=cuts) == []
     assert cuts == [{"sheet": None, "what": "images", "kept": 0, "total": 1}]
+
+
+@pytest.mark.parametrize("source, total", [
+    ('<worksheetSource ref="A1:B9" sheet="Plan"/>', 0),
+    ('<worksheetSource ref="A1:B9" sheet="Deleted sheet"/>', 1),
+    ('<worksheetSource ref="A1:B9" sheet="Plan" r:id="rId2"/>', 1),       # another workbook
+    ("", 1),                                                             # a database
+])
+def test_pivot_data_that_is_in_no_sheet_is_reported(tmp_path, source, total):
+    import zipfile
+    wb = openpyxl.Workbook()
+    wb.active.title = "Plan"
+    wb.active.append(["a", 1])
+    path = tmp_path / "book.xlsx"
+    wb.save(path)
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("xl/pivotCache/pivotCacheDefinition1.xml",
+                   f'<pivotCacheDefinition><cacheSource type="worksheet">{source}</cacheSource></pivotCacheDefinition>')
+        z.writestr("xl/pivotCache/pivotCacheRecords1.xml", "<pivotCacheRecords/>")
+    sheet = read_workbook(str(path), str(tmp_path))[-1]
+    assert sheet.cut == ([{"sheet": None, "what": "pivot_data", "kept": 0, "total": 1}] if total else [])

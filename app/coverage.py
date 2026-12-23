@@ -18,6 +18,8 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+from collections import Counter
+from dataclasses import dataclass, field
 
 PRESENT, MISSING, DOUBTFUL = "present", "missing", "doubtful"
 
@@ -71,18 +73,93 @@ class PageIndex:
         return DOUBTFUL
 
 
-def compare(source: str, data: dict) -> dict[str, list[str]]:
-    """{"missing": [...], "doubtful": [...]}: lines of ``source``, in its order,
-    each text once."""
-    index = PageIndex(page_text(data))
-    out: dict[str, list[str]] = {MISSING: [], DOUBTFUL: []}
-    seen = set()
-    for line in source.splitlines():
-        line = line.strip()
-        if not line or line in seen:
+ADDED_TITLE = "From the file's own text: left out by the conversion"
+
+# When this share of the words of the answer stand in the source text, the two
+# belong together, and the source text is good.
+_MIN_BACKED = 0.6
+_BAD_CHARACTER = re.compile(r"\(cid:\d+\)|[\ufffd\ue000-\uf8ff\x00-\x08\x0e-\x1f]")
+_LATIN = re.compile(r"[a-z]")
+_LONG_WORD = 40
+_PAGE_NUMBER = re.compile(r"\bpage\s*\d+|\b\d+\s*(?:of|/)\s*\d+\b|^\W*\d+\W*$", re.I)
+
+
+def is_sound(text: str) -> bool:
+    """Is this text readable by itself? False for a font without a character
+    table (no letters), a wrong character table (letters without sense) and text
+    without spaces."""
+    dense = re.sub(r"\s+", "", text)
+    if not dense:
+        return False
+    if sum(len(m) for m in _BAD_CHARACTER.findall(dense)) > 0.05 * len(dense):
+        return False
+    long = sum(len(w) for w in text.split() if len(_LATIN.findall(w.lower())) > _LONG_WORD and "/" not in w)
+    if long > 0.3 * len(dense):
+        return False
+    latin = _LATIN.findall(dense.lower())
+    vowels = sum(c in "aeiouy" for c in latin)
+    return len(latin) < 40 or 0.22 <= vowels / len(latin) <= 0.65
+
+
+@dataclass
+class PageCheck:
+    """``usable``: the source text could be compared. ``lines``: {"text", "sure"}
+    for each line that the page does not have. ``lost``: their share of the text."""
+    usable: bool = False
+    lines: list[dict] = field(default_factory=list)
+    lost: float = 0.0
+
+    @property
+    def incomplete(self) -> bool:
+        return self.usable and self.lost > 0.5
+
+
+def check_page(lines: list[dict], data: dict) -> PageCheck:
+    """Compare the lines of one page ({"text", "kind"}, see
+    rasterizer.extract_pdf_lines) with the model's page.
+
+    The two sides decide. A source text that is broken by itself is not usable.
+    When it is good and the answer has less than half of it, the page is
+    incomplete; that is never the fault of the source text.
+
+    "sure" is False for a doubtful line, for white text, which may not be
+    visible, and for a line in the header or footer place that stands on one page
+    only. Running headers and footers are left out by the model on purpose.
+    """
+    answer = page_text(data)
+    source = "\n".join(line["text"] for line in lines if line["kind"] != "hidden")
+    source_words, answer_words = set(words(source)), words(answer)
+    backed = bool(answer_words) and sum(w in source_words for w in answer_words) >= _MIN_BACKED * len(answer_words)
+    if not source_words or not (backed or is_sound(source)):
+        return PageCheck()
+    index = PageIndex(answer)
+    found, seen, size, gone = [], set(), 0, 0
+    for line in lines:
+        text, kind = line["text"], line["kind"]
+        if kind not in ("body", "white", "once") or text in seen:
             continue
-        seen.add(line)
-        state = index.state(line)
+        seen.add(text)
+        state = index.state(text)
+        if kind == "body":
+            size += len(text)
+            gone += len(text) if state != PRESENT else 0
         if state != PRESENT:
-            out[state].append(line)
-    return out
+            found.append({"text": text, "sure": state == MISSING and kind == "body"})
+    return PageCheck(True, found, gone / size if size else 0.0)
+
+
+def single_margin_lines(pages: dict[int, list[dict]]) -> None:
+    """A line in the header or footer place that stands on one page only, and has
+    no page number, is perhaps text of the page: its kind becomes "once"."""
+    def key(line):
+        return re.sub(r"\d+", "#", line["text"])
+    margin = [(key(line), n) for n, lines in pages.items() for line in lines if line["kind"] == "margin"]
+    count = Counter(k for k, _ in set(margin))
+    for lines in pages.values():
+        for line in lines:
+            if line["kind"] == "margin" and count[key(line)] == 1 and not _PAGE_NUMBER.search(line["text"]):
+                line["kind"] = "once"
+
+
+def own_text(lines: list[dict]) -> str:
+    return "\n".join(line["text"] for line in lines if line["kind"] == "body")

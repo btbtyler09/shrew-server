@@ -511,7 +511,8 @@ def assemble_document(doc_id, file_path, source, page_results,
     # to); bbox null (the whole page), crop_path is the hires render.
     if hires_images:
         for pr in page_results:
-            if pr.get("ok"):
+            # page_image: the page has the PDF's own text; its picture still helps.
+            if pr.get("ok") and not pr.get("page_image"):
                 continue
             page = pr["page"]
             render = hires_images.get(page)
@@ -522,7 +523,7 @@ def assemble_document(doc_id, file_path, source, page_results,
                 "page": page,
                 "bbox": None,
                 "caption": f"[Page {page}: transcription unavailable "
-                           f"({pr.get('status', 'failed')})]",
+                           f"({pr.get('model_status') or pr.get('status', 'failed')})]",
                 "description": None,  # no model output to describe it
                 "crop_path": render,
             })

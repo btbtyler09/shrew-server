@@ -252,6 +252,26 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.rocm.yml up
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.vulkan.yml up
 ```
 
+### What a build from source needs
+
+- **Files:** `pyproject.toml`, `README.md`, `LICENSE`, `app/` and
+  `docker/requirements.lock`. The tokenizer and the orientation detector are in
+  `app/`; the Shrew model itself is not in the repository.
+- **Network, during the build only:** Docker Hub (`python:3.12.16-slim-trixie`),
+  the Debian mirrors (LibreOffice, fonts), PyPI, and huggingface.co for the
+  heron-101 layout model. The legacy pipeline alone uses heron-101 and PyTorch.
+  Without them: install `.[server]` in place of `.[server,figures]`, and take out
+  the step that downloads the model.
+- **At run time** the container needs only the model server (`VLM_URL`). The
+  model server has its own requirements (see the quickstart).
+- **Name the source in the image:** pass `GIT_SHA` and `VERSION`. The version of
+  the server itself is in `app/__init__.py`; `/health` and each answer show it.
+
+```bash
+docker build -f docker/Dockerfile.server -t shrew-server:0.6.2 \
+  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.2 .
+```
+
 ### Running without Compose
 
 ```bash
@@ -297,6 +317,7 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_CONTRACT` | Model contract: `v0.6`, `v0.5` or `v0.4` (the model's release line; `r09` = `v0.6`). Also a per-request form field `contract` — see "Model contracts" | `v0.6` |
 | `SHREW_CONTRACT_ALIASES` | Extra names accepted for a contract, e.g. `old=v0.4,new=v0.5` (for older tooling) | — |
 | `SHREW_FIGURE_CHECK` | v0.5: ask the model whether each figure crop is a real figure or a page artifact, and drop artifacts | `1` |
+| `SHREW_MISSING_TEXT` | Compare each page with the file's own text: `add` puts a missing line at the end of its page, `report` only names it, `0` = no check | `add` |
 | `SHREW_HEADING_FIX` | v0.5: let the model repair heading levels over the document outline | `1` |
 | `SHREW_AUTO_ROTATE` | turn sideways or upside-down pages upright before the VLM call (orientation detector CNN v4, confidence threshold 6.366, fixed; the detected turn is written to `processing_log.pages[].orientation`); `0` = off | `1` |
 | `SHREW_FILLER_MAX_RUN` | Sent as `vllm_xargs {"filler_max_run": N}` on every structured page. A vLLM server with the `shrew-vllm-filler-ban` plugin blocks the (N+1)-th dot in a dot-leader run; a server without the plugin ignores the field. `0` = not sent. **Plugin pin: `shrew-vllm-filler-ban` v0.1.1 (commit 629889b0, home GitLab `btbtyler09/shrew-vllm-filler-ban`).** | `3` |
@@ -617,6 +638,8 @@ Convert a document to markdown + structured JSON.
     "modality": "image",
     "failed_pages": 0, "failed_page_numbers": [], "fallback_page_numbers": [],
     "content_cut": [],
+    "missing_text": [{"page": 3, "text": "9.3 Inputs", "added": true}],
+    "missing_text_lines": 1, "incomplete_pages": [], "not_compared_pages": [],
     "gates": {
       "pages": 12, "first_pass_ok": 11, "schema_coerced": 1,
       "degenerate": 0, "repetition_aborted": 0, "wall_clock_aborts": 0,
@@ -661,6 +684,25 @@ Notes on the shape:
   own text is the page. The page is in `fallback_page_numbers` and in
   `gates.fallback_pages`, and `processing_log.pages[]` has
   `"source": "file_text"` with the failure in `model_status`.
+- **Missing text** (PDFs with text of their own, office files, text files):
+  each page is compared with the file's own text before pages are joined.
+  - `missing_text` names each line that the model left out (at most 500;
+    `missing_text_lines` is the full count). `"added": true`: the line is in
+    the answer. **Added lines stand at the end of their page, not in their
+    place**, in a chunk with the title "From the file's own text: left out by
+    the conversion". `"added": false`: the line is only named, because its
+    words are on the page in another order, or because it is white text or
+    stands once in the header or footer place. Lines of text files are only
+    named.
+  - `incomplete_pages`: the file's text is good, and the answer has less than
+    half of it. The model was asked a second time, and the better answer is
+    used. These pages are also in `fallback_page_numbers`.
+  - `not_compared_pages`: there is nothing to compare with. The page is a scan,
+    has no text, or its text is broken (no letters, no spaces, a wrong
+    character table).
+  - A page that the model fails on gets the PDF's own text when that text is
+    good (`"source": "file_text"`), and its picture stays in `images`.
+  - Running headers and footers, and hidden text, are not reported.
 - **Workbooks and CSV** (xlsx, xlsm, xls, ods, csv): pages and tables come
   straight from the cells (`"source": "cells"`). A page is a block of whole
   rows of one sheet. `tables[]` has one entry for each page, with the sheet
@@ -677,8 +719,9 @@ Notes on the shape:
 - `processing_log.content_cut` lists what is not in the answer, and is empty
   when nothing is cut: `{"sheet", "what", "kept", "total"}`, where `what` is
   `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000), `columns`
-  (`SPREADSHEET_MAX_COLS`, 256), `images` (20 in a workbook) or
-  `formula_values`. The text of the sheet has the same information.
+  (`SPREADSHEET_MAX_COLS`, 256), `images` (20 in a workbook, and pictures that
+  cannot be read), `formula_values`, or `pivot_data` (pivot tables whose hidden
+  copy of data is in no sheet). The text of the sheet has the same information.
 - `server_version`, `model` and `contract` at the top level name what made the
   answer.
 - `processing_log.fidelity` (born-digital PDFs and office docs only) is a
@@ -780,7 +823,7 @@ loses only the last line) under `SHREW_TELEMETRY_DIR`
 id — never the filename. Events:
 
 - `phase` — `rasterize_done`, `transcribe_start/done`, `assemble_start`,
-  `fidelity`, `json_build`, `serialize_start/done`.
+  `missing_text`, `fidelity`, `json_build`, `serialize_start/done`.
 - `page` — page **number**, status enum, latency ms, glyph bucket. No text.
 - `sample` — a resource heartbeat (`rss_mb`, `open_fds`, `threads`,
   `disk_free_mb`, `pages_done`) every `SHREW_TELEMETRY_SAMPLE_S` seconds
