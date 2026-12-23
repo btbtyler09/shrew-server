@@ -128,3 +128,23 @@ def test_chart_sheet_is_not_skipped(tmp_path):
     sheets = _read(tmp_path, fill)
     assert [s.name for s in sheets] == ["Plan", "Picture"]
     assert "Cost by month" in sheets[1].charts[0] and "| 12 |" in sheets[1].charts[0]
+
+
+def test_pivot_caches_are_never_read(tmp_path, monkeypatch):
+    from openpyxl.reader import workbook
+
+    def refuse(self):
+        raise AssertionError("the pivot caches were read")
+    monkeypatch.setattr(workbook.WorkbookParser, "pivot_caches", property(refuse))
+    assert _read(tmp_path, lambda wb, ws: ws.append(["a", "b"]))[0].rows == [["a", "b"]]
+
+
+def test_picture_that_cannot_be_read_is_reported(tmp_path):
+    import zipfile
+    path = tmp_path / "book.xlsx"
+    openpyxl.Workbook().save(path)
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("xl/media/image1.emf", b"not a picture that can be read")
+    cuts = []
+    assert se.extract_spreadsheet_media(str(path), str(tmp_path), cuts=cuts) == []
+    assert cuts == [{"sheet": None, "what": "images", "kept": 0, "total": 1}]

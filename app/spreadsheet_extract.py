@@ -31,6 +31,29 @@ SPREADSHEET_MAX_UNCOMPRESSED_MB = float(
     os.environ.get("SPREADSHEET_MAX_UNCOMPRESSED_MB", "512"))
 
 
+def load_book(path: str, data_only: bool = False):
+    """openpyxl's load_workbook without the pivot caches.
+
+    A pivot cache is a hidden copy of the source rows of a pivot table. The server
+    reads cells only, and in a budget workbook the caches took three quarters of
+    the load time. The pivot table itself stands in the cells and is read.
+    """
+    from openpyxl.reader.excel import ExcelReader
+    from openpyxl.reader.workbook import WorkbookParser
+
+    class Parser(WorkbookParser):
+        pivot_caches = defaultdict(lambda: None)
+
+    class Reader(ExcelReader):
+        def read_workbook(self):
+            super().read_workbook()
+            self.parser.__class__ = Parser
+
+    reader = Reader(path, data_only=data_only)
+    reader.read()
+    return reader.wb
+
+
 def check_workbook_zip_size(path: str) -> None:
     """Reject zip-container workbooks that declare an absurd uncompressed size.
 
@@ -343,10 +366,8 @@ def _has_formula_without_value(path: str) -> bool:
 
 def _formula_texts(path: str) -> dict[str, dict[tuple[int, int], str]]:
     """{sheet: {(row, column): formula text}} for all formulas of a workbook."""
-    from openpyxl import load_workbook
-
     out: dict[str, dict[tuple[int, int], str]] = {}
-    wb = load_workbook(path)
+    wb = load_book(path)
     try:
         for ws in wb.worksheets:
             found = out.setdefault(ws.title, {})
@@ -573,10 +594,10 @@ def _render_chart(wb, chart) -> str:
     return "\n".join(lines).rstrip()
 
 
-def _has_pictures(path: str) -> bool:
+def _picture_count(path: str) -> int:
     import zipfile
     with zipfile.ZipFile(path) as z:
-        return any("/media/" in name for name in z.namelist())
+        return sum("/media/" in name for name in z.namelist())
 
 
 def extract_spreadsheet_media(path: str, output_dir: str,
@@ -592,8 +613,6 @@ def extract_spreadsheet_media(path: str, output_dir: str,
     Returns [{"path", "sheet", "index"}]; files land in output_dir/figures/.
     ``cuts`` receives one record when the workbook has more than ``max_images``.
     """
-    from openpyxl import load_workbook
-
     ext = os.path.splitext(path)[1].lower()
     if ext not in {".xlsx", ".xlsm"}:
         # .xls/.ods go through the LibreOffice round-trip in extract_spreadsheet;
@@ -604,9 +623,10 @@ def extract_spreadsheet_media(path: str, output_dir: str,
 
     try:
         check_workbook_zip_size(path)
-        if not _has_pictures(path):
+        in_file = _picture_count(path)
+        if not in_file:
             return []               # saves a second load, which is slow for a big workbook
-        wb = load_workbook(path)
+        wb = load_book(path)
     except Exception as e:
         logger.warning(f"media extraction: could not load workbook: {e}")
         return []
@@ -653,6 +673,10 @@ def extract_spreadsheet_media(path: str, output_dir: str,
                 fpath = os.path.join(fig_dir, fname)
                 norm.save(fpath, "PNG")
                 out.append({"path": fpath, "sheet": ws.title, "index": len(out)})
+        # Pictures that openpyxl does not give: a format such as EMF, or a picture
+        # in a page header. (One picture file can stand on more than one sheet.)
+        if cuts is not None and len(out) < in_file:
+            cuts.append({"sheet": None, "what": "images", "kept": len(out), "total": in_file})
         return out
     finally:
         wb.close()
@@ -660,8 +684,6 @@ def extract_spreadsheet_media(path: str, output_dir: str,
 
 def read_workbook(path: str, output_dir: str) -> list[Sheet]:
     """Read every sheet of a workbook (.xlsx/.xlsm/.xls/.ods) in file order."""
-    from openpyxl import load_workbook
-
     ext = os.path.splitext(path)[1].lower()
     work_path = path
     # .xlsm is the same OOXML container as .xlsx (plus a VBA macro part that
@@ -672,7 +694,7 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
 
     check_workbook_zip_size(work_path)
     try:
-        wb = load_workbook(work_path, data_only=True)
+        wb = load_book(work_path, data_only=True)
     except Exception as e:
         raise RuntimeError(
             f"Failed to load workbook {os.path.basename(path)}: {e}"
