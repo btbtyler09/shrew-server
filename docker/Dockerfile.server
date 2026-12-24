@@ -29,7 +29,7 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get upgrade -
     && apt-get install -y --no-install-recommends python3 ca-certificates fontconfig \
     libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
     fonts-liberation fonts-noto-cjk fonts-noto-core \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /usr/bin/pebble   # pebble: a service manager of the base image, not used here
 COPY docker/59-shrew-fonts.conf /etc/fonts/conf.d/
 RUN fc-cache -f   # warm at build: LibreOffice otherwise writes font caches to the rootfs at runtime
 
