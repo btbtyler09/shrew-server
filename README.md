@@ -781,7 +781,8 @@ Notes on the shape:
     used. These pages are also in `fallback_page_numbers`. A block of a text
     file that stays incomplete gets the file's own text (`model_status`
     `incomplete`).
-  - `not_compared_pages`: there is nothing to compare with. The page is a scan,
+  - `not_compared_pages`: there is nothing to compare with. The page is a scan
+    (its text, if any, lies behind a picture),
     has no text, or its text is broken (no letters, no spaces, a wrong
     character table).
   - A page that the model fails on gets the PDF's own text when that text is

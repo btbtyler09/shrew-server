@@ -643,7 +643,9 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     behind a scan), and ``at``: the places of its first and last character on the
     page as it is shown (0-1000, like the boxes of the model), and ``scrambled``:
     the characters do not stand on the page in this order, as in "20062.12" for
-    the formula "(2)(1.62)(200)". "scan": a picture covers more than half of the page."""
+    the formula "(2)(1.62)(200)". "scan": a picture of more than half of the page
+    lies over text, so the text can come from a bad text recognition. A picture that was drawn before the text is a background: the
+    text on it is what the reader sees."""
     import math
     from ctypes import c_double, c_uint
     raw = pypdfium2.raw
@@ -657,10 +659,13 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
             try:
                 left, bottom, right, top = page.get_cropbox()
                 width, height, turn = (right - left) or 1, (top - bottom) or 1, page.get_rotation()
-                scan = False
-                for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]):
+                scan, drawn = False, []
+                for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE, raw.FPDF_PAGEOBJ_TEXT]):
                     x0, y0, x1, y1 = obj.get_bounds()
-                    scan = scan or (x1 - x0) * (y1 - y0) > width * height / 2
+                    if obj.type == raw.FPDF_PAGEOBJ_TEXT:
+                        drawn.append(((x0 + x1) / 2, (y0 + y1) / 2))
+                    elif (x1 - x0) * (y1 - y0) > width * height / 2:
+                        scan = scan or any(x0 < x < x1 and y0 < y < y1 for x, y in drawn)
 
                 def spot(index: int) -> tuple[float, float]:
                     """Middle of a character on the page as it is shown, 0 to 1 from the top left."""

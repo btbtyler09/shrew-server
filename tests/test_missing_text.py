@@ -20,14 +20,18 @@ def production_contract(monkeypatch):
     monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
 
 
-def _pdf(path, pages, mode=0, footer=True, turn=0):
-    """A small PDF with real text: one list of lines for each page."""
+def _pdf(path, pages, mode=0, footer=True, turn=0, picture=None):
+    """A small PDF with real text: one list of lines for each page. `picture`: a
+    picture over the whole page, drawn "before" the text or "after" it."""
     objects = ["<</Type/Catalog/Pages 2 0 R>>", None, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
     kids = []
     for lines in pages:
         ops = "".join(f"BT /F1 11 Tf {mode} Tr 60 {720 - 24 * i} Td ({t}) Tj ET\n" for i, t in enumerate(lines))
         if footer:
             ops += "BT /F1 8 Tf 60 20 Td (Example plant page 1) Tj ET\n"
+        if picture:
+            whole = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID E0> EI Q\n"
+            ops = whole + ops if picture == "before" else ops + whole
         objects.append(f"<</Length {len(ops)}>>stream\n{ops}endstream")
         objects.append(f"<</Type/Page/Parent 2 0 R/Rotate {turn}/MediaBox[0 0 612 792]/Contents {len(objects)} 0 R"
                        "/Resources<</Font<</F1 3 0 R>>>>>>")
@@ -492,3 +496,19 @@ def test_a_scan_with_text_and_empty_answers_for_every_page_is_an_error(tmp_path)
         _convert(tmp_path / "a.pdf", tmp_path, Client(""))
     answer = _convert(tmp_path / "a.pdf", tmp_path, Client(_reply([])))
     assert answer["markdown"].count("the model found no text on this page") == 2 == len(answer["images"])
+
+
+def test_text_on_a_background_picture_is_compared(tmp_path):
+    """A slide with a picture behind its text was taken for a scan: lines that the
+    model left out were lost, and only the number of the page was named."""
+    answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE]], picture="before"), tmp_path, Client(_reply(BODY)))
+    assert DATE in answer["markdown"]
+    assert answer["processing_log"]["missing_text"] == [{"page": 1, "text": DATE, "added": True}]
+    assert answer["processing_log"]["not_compared_pages"] == []
+
+
+def test_text_behind_a_picture_is_not_trusted(tmp_path):
+    """A scan with the text of an old text recognition below the picture."""
+    answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE]], picture="after"), tmp_path, Client(_reply(BODY)))
+    assert DATE not in answer["markdown"]
+    assert answer["processing_log"]["not_compared_pages"] == [1]
