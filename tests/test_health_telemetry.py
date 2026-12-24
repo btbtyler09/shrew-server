@@ -21,6 +21,7 @@ class FakeVLM:
 
     def __init__(self, *a, **k):
         self.model = "shrew-9b"
+        self.base_url = "http://fake"
 
     def is_ready(self):
         return True
