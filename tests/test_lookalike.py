@@ -98,6 +98,15 @@ def test_a_row_with_a_second_number_that_differs_in_another_character():
     (["7 seal KX41-9907-A 5 bar", "7 seal KV41-9907-A 5 bar"], [["7", "seal", "KY41-9907-A", "5 bar"]], []),
     # The line stands in the answer already: this row is from a picture.
     (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KX41-9907-A", "5 bar"], ["7", "seal", "KY41-9907-A", "5 bar"]], []),
+    # Amounts, dates and values are never changed: the row can be from the picture of an older table, and the
+    # model left out the row of the text.
+    (["North station 1,154,067.95 2026-12-24"], [["North", "station", "1,154,061.95", "2026-12-24"]], []),
+    (["North station 1154067.95 2026-12-24"], [["North", "station", "1154061.95", "2026-12-24"]], []),
+    (["North station 1,154,067.95 2026-12-24"], [["North", "station", "1,154,067.95", "2026-12-21"]], []),
+    (["North station 24-Dec-2026 7 bar"], [["North", "station", "21-Dec-2026", "7 bar"]], []),
+    (["North station 1154067EUR 7 bar"], [["North", "station", "1154061EUR", "7 bar"]], []),
+    (["North station USD1,154,067.95 7 bar"], [["North", "station", "USD1,154,061.95", "7 bar"]], []),
+    (["North station 20261224 7 bar"], [["North", "station", "20261221", "7 bar"]], []),
     # Two parts of one table, one read as the other: both numbers stand in the file.
     (["7 seal KX41-9907-A 5 bar", "8 seal KX41-9908-A 6 bar"],
      [["7", "seal", "KX41-9908-A", "5 bar"], ["8", "seal", "KX41-9908-A", "6 bar"]], []),

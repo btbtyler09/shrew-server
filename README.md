@@ -773,7 +773,8 @@ Notes on the shape:
   only one spelling is possible. In a table row a number of 8 characters or
   more can also differ in up to two other characters, when the row fits this
   line of the file and no other, two other entries are exactly the same, and no
-  similar number stands in the file. `restored` lists each change. The text of
+  similar number stands in the file; never an amount, a date or a value with a
+  unit. `restored` lists each change. The text of
   pictures is never changed, and PDFs have no such correction.
   `SHREW_FIDELITY_CORRECT=0` keeps flags but disables correction;
   `SHREW_FIDELITY=0` disables the whole layer.

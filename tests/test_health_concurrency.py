@@ -558,3 +558,37 @@ def test_a_client_that_leaves_during_the_upload_leaves_no_file(api_client, monke
     _ask_together([leave])
     assert len(kept) == 1 and not os.path.exists(kept[0])
     assert _conversions(api_client) == {"running": 0, "queued": 0}
+
+
+def test_a_document_that_ends_at_the_moment_it_starts_leaves_no_lease(tmp_path, monkeypatch):
+    """A clean-up can delete the lease while the conversion marks it as running."""
+    from app import concurrency
+    monkeypatch.setenv("SHREW_CONCURRENCY_DIR", str(tmp_path / "leases"))
+    with ThreadPoolExecutor(2) as pool:
+        for _ in range(200):
+            lease, together = concurrency.new_lease(), threading.Barrier(2)
+            for done in [pool.submit(lambda step=step: (together.wait(5), step())) for step in (lease.mark_running, lease.release)]:
+                done.result(timeout=10)
+    assert concurrency.snapshot() == {"running": 0, "queued": 0}
+    assert os.listdir(tmp_path / "leases") == []
+
+
+def test_documents_that_are_cancelled_at_their_start_leave_nothing(api_client, monkeypatch, tmp_path):
+    monkeypatch.setattr(server_module, "_pipeline_gate", threading.Semaphore(8))
+    monkeypatch.setattr(server_module, "run_structured_pipeline",
+                        lambda *a, **k: PipelineResult("# ok", {}, {"total_pages": 1}))
+    kept, take_in = [], server_module._take_in
+    monkeypatch.setattr(server_module, "_take_in", lambda f: kept.append(take_in(f)) or kept[-1])
+
+    async def leave(client, wait):
+        request = asyncio.ensure_future(client.post("/v1/convert", files=_upload_png()))
+        await asyncio.sleep(wait)
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+    for part in range(10):      # 200 documents, cancelled between 0 and 0.2 s after their start
+        _ask_together([lambda c, wait=(i * 10 + part) / 1000: leave(c, wait) for i in range(20)])
+    _wait_until(lambda: _conversions(api_client) == {"running": 0, "queued": 0}, msg="no document")
+    _wait_until(lambda: os.listdir(tmp_path / "leases") == [name for name in os.listdir(tmp_path / "leases")
+                                                            if not name.endswith(".lease")], msg="no lease file")
+    _wait_until(lambda: not [p for taken in kept for p in taken[:2] if os.path.exists(p)], msg="no upload")
+    assert len(kept) > 50

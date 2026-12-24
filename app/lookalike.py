@@ -12,7 +12,7 @@ the spelling of the file, under strict conditions:
 - the line of the file is not in the answer already: then this one is from a
   picture. Captions and descriptions of pictures are never changed.
 
-In a table row one or two long numbers can also differ in another character
+In a table row one or two long part numbers can also differ in another character
 ("IS18-0717-l0" read as "I818-0717-I0"), when the row and the line of the file fit
 each other only, and no similar number stands in the file. See ``_near_rows``.
 
@@ -32,6 +32,9 @@ _TOKEN = re.compile(r"[^\W_]+(?:[-./,_][^\W_]+)*")
 _MARKUP = re.compile(r"</?[A-Za-z][^<>]*>|&#?\w+;")
 _ROW = re.compile(r"<tr\b.*?</tr>", re.S | re.I)
 _MIN_OTHERS = 2
+# An amount, a date, a value with its unit: no part number. The row can be from the
+# picture of an older table, and the model left out the row of the text.
+_VALUE = re.compile(r"^[^A-Za-z]*$|[.,]|^\d+[A-Za-z]{1,4}$|^[A-Za-z]{1,4}\d+$|(?<![a-z])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", re.I)
 _NEAR_LENGTH, _NEAR_CHANGES, _NEAR_TOKENS = 8, 2, 2   # a shorter number can be another one
 
 
@@ -64,7 +67,8 @@ def _fields(data: dict):
 
 
 def _near(read: str, true: str) -> bool:
-    return (min(len(read), len(true)) >= _NEAR_LENGTH and _has_digit(read) and _has_digit(true)
+    return (not _VALUE.search(read) and not _VALUE.search(true)
+            and min(len(read), len(true)) >= _NEAR_LENGTH and _has_digit(read) and _has_digit(true)
             and abs(len(read) - len(true)) <= _NEAR_CHANGES
             and edit_distance(_shape(read), _shape(true)) <= _NEAR_CHANGES)
 
