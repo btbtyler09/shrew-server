@@ -360,12 +360,13 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         texts = [" ".join(lines[i]["text"] for i in row) for row in table]
         if 2 * sum(index.state(text) != PRESENT for text in texts) >= len(table):
             first = min(i for row in table for i in row)       # all rows: a table with holes is worse than one row twice
-            lost_rows |= {i: [] for row in table for i in row} | {first: texts}
+            sound = [not any(lines[i].get("scrambled") for i in row) for row in table]
+            lost_rows |= {i: [] for row in table for i in row} | {first: list(zip(texts, sound))}
     for at, line in enumerate(lines):
         text, kind = line["text"], line["kind"]
         if at in lost_rows:
-            found += [{"text": row, "sure": True, "at": at} for row in lost_rows[at]]
-            size, gone = size + sum(map(len, lost_rows[at])), gone + sum(map(len, lost_rows[at]))
+            found += [{"text": row, "sure": sure, "at": at} for row, sure in lost_rows[at]]
+            size, gone = (n + sum(len(row) for row, _ in lost_rows[at]) for n in (size, gone))
             continue
         if only_picture and kind in ("margin", "once") and not _PAGE_NUMBER.search(text):
             kind = "once"
@@ -398,17 +399,17 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
             size += len(text)
             gone += len(text) if state != PRESENT else 0
         if state == PRESENT and (other_unit or numbers):        # the model "corrected" the author: only the reader can decide
-            found.append({"text": text, "sure": False, "at": at, **({"numbers": numbers} if numbers else {})})
+            found.append({"text": text, "sure": False, "at": at, "only_numbers": not other_unit,
+                          **({"numbers": numbers} if numbers else {})})
         elif state != PRESENT:
             formula = not only_picture and bool(_FORMULA.search(text))
             lost = _has_lost_number(index, compare) if formula else state == MISSING or _is_lost_sentence(index, compare)
             sound = not line.get("scrambled") and (kind == "body" or only_picture and kind == "once")
             found.append({"text": text, "sure": sound and (only_picture or lost), "at": at, "formula": formula and sound,
                           **({"numbers": numbers} if numbers else {})})
-    points = [line for line in found if line.get("numbers")]
-    no_points = changed_numbers.only_the_file_lacks_points([line["text"] for line in lines if line["kind"] != "hidden"], points)
-    if no_points:
-        found = [line for line in found if not line.get("numbers")]
+    found, no_points = changed_numbers.without_lost_points([line["text"] for line in lines if line["kind"] != "hidden"], found)
+    for line in found:
+        line.pop("only_numbers", None)
     _add_formulas_beside(found)
     sentences = sum(line["kind"] == "body" and len(_SMALL_WORD.findall(line["text"])) >= 4 for line in lines)
     counts = backed or not picture or sentences >= _NO_STAMP

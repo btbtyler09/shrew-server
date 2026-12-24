@@ -845,9 +845,9 @@ Notes on the shape:
     has no text, or its text is broken (no letters, no spaces, a wrong
     character table).
   - `numbers_not_compared_pages` (only when it happens): the text of the file has no decimal point on these pages,
-    but the answer has points in three lines or more. Most likely the font of the file has no character for the
-    point. So no changed number is named there: compare the numbers of such a page with the file. The other text is
-    compared.
+    but the answer has points in three lines or more ("15" in the file, "1.5" in the answer). Most likely the font of
+    the file has no character for the point. So a number with only one point more is not named there: compare the
+    numbers of such a page with the file. All other changes are named.
   - A page that the model fails on gets the PDF's own text when that text is
     good (`"source": "file_text"`), and its picture stays in `images`.
   - Running headers and footers, and hidden text, are not reported.

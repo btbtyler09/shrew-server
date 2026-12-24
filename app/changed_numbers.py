@@ -77,12 +77,12 @@ class Page:
 
     def _places(self, line: str) -> list[str]:
         """The parts of the page with the letters and digits of the line. When it is not found as
-        a whole (a formula in it is written in another way), the whole page counts."""
+        a whole (a formula in it is written in another way) or too often, the whole page counts."""
         letters, places, start = _letters(line)[0], [], -1
-        while letters and len(places) < _MAX_PLACES and (start := self.letters.find(letters, start + 1)) >= 0:
+        while letters and len(places) <= _MAX_PLACES and (start := self.letters.find(letters, start + 1)) >= 0:
             first, last = self.at[start], self.at[start + len(letters) - 1]
             places.append(self.text[max(first - 3, 0):last + 4])
-        return places or [self.text]
+        return places if 0 < len(places) <= _MAX_PLACES else [self.text]
 
     def changed(self, line: str) -> list[dict]:
         """[{"file", "answer"}] for each number of the line that is written in another way.
@@ -129,7 +129,25 @@ class Page:
         return found
 
 
-def only_the_file_lacks_points(lines: list[str], found: list[list[dict]]) -> bool:
-    """True when the file's own text has no point in any number, and the answer has them in
-    three lines or more: the font has no character for the point, and the answer is right."""
-    return len(found) >= 3 and not any(re.search(r"\d[.,]\d", _written(line)) for line in lines)
+def _only_a_point_more(change: dict) -> bool:
+    """"15" in the file and "1.5" in the answer: the same digits and sign, and a point."""
+    file, answer = change["file"], change["answer"] or ""
+    return not re.search("[.,]", file) and bool(re.search(r"\d[.,]\d", answer)) and re.sub("[.,]", "", answer) == file
+
+
+def without_lost_points(lines: list[str], found: list[dict]) -> tuple[list[dict], bool]:
+    """(found, True) without the hints that come from a font without a character for the
+    point: the file has no point in any number, and the answer has one more in three lines or
+    more. Then the answer is right. All other changes in ``found`` stay."""
+    lost = [entry for entry in found if any(map(_only_a_point_more, entry.get("numbers") or []))]
+    if len(lost) < 3 or any(re.search(r"\d[.,]\d", _written(line)) for line in lines):
+        return found, False
+    kept = []
+    for entry in found:
+        if entry in lost:
+            numbers = [change for change in entry["numbers"] if not _only_a_point_more(change)]
+            entry = {key: value for key, value in entry.items() if key != "numbers"} | ({"numbers": numbers} if numbers else {})
+            if not numbers and entry.get("only_numbers"):
+                continue
+        kept.append(entry)
+    return kept, True

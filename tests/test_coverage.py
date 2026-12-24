@@ -635,3 +635,47 @@ def test_a_table_that_stands_in_the_answer_too_is_not_added(answer):
 ])
 def test_the_labels_of_a_chart_or_a_drawing_stay_labels(rows):
     assert _in_a_figure(rows) == ([], [row[0] for row in rows])
+
+
+def _check(own, page):
+    lines = [{"text": text, "kind": "body"} for text in [*FILL, *own]]
+    chunk = {"title": None, "content": "\n".join([*FILL, *page])}
+    return check_page(lines, {"semantic_chunks": [chunk], "tables": [], "figures": []})
+
+
+@pytest.mark.parametrize("n", [2, 3, 6])
+def test_three_changed_signs_or_units_are_named_like_two(n):
+    """A file with whole numbers only. The more the model changes, the more must be named."""
+    signs = [f"Load case {name} -{5 + 2 * i} kN" for i, name in enumerate("ABCDEF"[:n])]
+    units = [f"Gap {name} {5 + i} mm" for i, name in enumerate("ABCDEF"[:n])]
+    for own, page in ((signs, [line.replace("-", "") for line in signs]), (units, [line.replace("mm", "in") for line in units])):
+        check = _check(own, page)
+        assert [line["text"] for line in check.lines] == own and check.numbers_compared
+    assert all(line["numbers"] for line in check.lines)
+
+
+def test_a_font_without_a_point_hides_no_other_change():
+    """The points are missing in the file: these hints go away, and only these."""
+    points = [f"The flow of pump {name} is {n}5 gpm in the test." for n, name in enumerate("abcd", 1)]
+    others = ["Load case A -5 kN", "Load case B -7 kN", "Load case C -9 kN", "Gap A 5 mm", "Gap B 6 mm"]
+    both = "The flow of pump e is -65 gpm and 75 psi in the test."
+    page = [line.replace("5 gpm", ".5 gpm") for line in points] + [
+        line.replace("-", "").replace("mm", "in") for line in others] + [both.replace("-65", "65").replace("75", "7.5")]
+    check = _check([*points, *others, both], page)
+    assert [line["text"] for line in check.lines] == [*others, both] and not check.numbers_compared
+    assert check.lines[-1]["numbers"] == [{"file": "-65", "answer": "65"}]
+
+
+@pytest.mark.parametrize("n", [10, 49, 60, 200])
+def test_a_short_number_that_stands_after_many_others_is_found(n):
+    own = ["15"] * n + ["1.5"]
+    assert _check(own, own).lines == []
+
+
+def test_a_scrambled_row_of_a_table_in_a_picture_is_named_and_not_added():
+    lines = [{"text": text, "kind": "body"} for text in FILL]
+    lines += [{"text": text, "kind": "body", "at": [x0, y, x1, y], "scrambled": "20062.12" in text}
+              for text, x0, x1, y in [*ROWS, ("Load 20062.12", 109, 532, 360)]]
+    figure = {"bbox": [80, 190, 925, 600], "caption": None}
+    check = check_page(lines, {"semantic_chunks": [{"title": None, "content": "\n".join(FILL)}], "tables": [], "figures": [figure]})
+    assert [(line["text"], line["sure"]) for line in check.lines] == [*((row[0], True) for row in ROWS), ("Load 20062.12", False)]
