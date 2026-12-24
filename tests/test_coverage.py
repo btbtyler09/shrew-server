@@ -376,3 +376,31 @@ def test_a_lost_number_is_named_although_its_digits_are_on_the_page(line, lost):
 def test_a_number_that_stands_there_in_another_form_is_not_named(answer):
     check = check_page([{"text": _CLAUSES[1], "kind": "body"}], {"semantic_chunks": [{"title": "", "content": answer}]})
     assert check.lines == []
+
+
+# ---- the unit of a number
+
+LONG = ("Upset pressure: P = 192.5 psi (design data table); Rn = 1.5 in (inside radius); S = 20000 psi (allowable stress at the design "
+        "temperature); c = 0.125 mm (corrosion allowance)")
+
+
+@pytest.mark.parametrize("line,answer", [
+    ("tn_req = 0.1405 mm", r"$$tn_{req} = 0.1405 \text{ in}$$"),
+    ("tn_req = 0.1405mm", "tn_req = 0.1405 in"),
+    (LONG, LONG.replace("0.125 mm", "0.125 in")),
+    (LONG, LONG.replace("192.5 psi", "192.5 psig")),
+])
+def test_a_number_with_another_unit_is_named_and_not_added(line, answer):
+    check = check_page([{"text": line, "kind": "body"}], {"semantic_chunks": [{"title": None, "content": f"The wall is 5 mm.\n{answer}"}]})
+    assert check.lines == [{"text": line, "sure": False}]
+
+
+@pytest.mark.parametrize("line,answer", [
+    ("tn_req = 0.1405 mm", r"$$tn_{req} = 0.1405\,\mathrm{mm}$$"),
+    (LONG, LONG.replace("0.125 mm", "0.125mm")), (LONG.replace("0.125 mm", "0.125mm"), LONG),
+    ("The area is 6.5857 in^2 here", r"The area is $6.5857 \text{ in}^2$ here"),
+    ("The pump gives 1200 mm in 5 s.", "The pump gives 1200 mm in 5 s."),
+])
+def test_the_same_unit_in_another_form_is_not_named(line, answer):
+    check = check_page([{"text": line, "kind": "body"}], {"semantic_chunks": [{"title": None, "content": answer}]})
+    assert check.lines == [] and check.lost == 0

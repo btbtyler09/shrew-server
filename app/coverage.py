@@ -7,7 +7,7 @@ holds the text itself, each line is compared with the page:
 - "missing": a third or more of its words are nowhere in the page. The line can
   be added, because it is certain that the page does not have it.
 - "doubtful": the words are there, but not in this order, or a number of the line
-  is gone. The model may have written the line in another form ("4 March 2031"
+  is gone or has another unit. The model may have written the line in another form ("4 March 2031"
   for "03/04/2031"). Such a line is only reported, unless it is a sentence whose
   words stand far apart: then they belong to other sentences.
 
@@ -59,6 +59,11 @@ _WRITTEN_BREAK = re.compile(r"\\[nrt]")      # a backslash and a letter, as in p
 _TAG_OR_VALUE = re.compile(
     r"[A-Z]{1,5}[-./]?\d{2,6}[A-Z]?|[-+±]?\d[\d.,/]*\s?(?:[kM]?V|[km]?A|[kM]?W|kVA|kWh|[kM]?Hz|HP|hp|[kM]?Pa|bar|psi[ag]?|PSI[AG]?|"
     r"GPM|gpm|CFM|cfm|MGD|ft|FT|in|IN|mm|cm|km|kg|lbs?|LBS?|°\s?[CF]|%)\.?")
+
+
+_UNITS = frozenset("""in ft yd mi mm cm m km µm μm um nm mil psi psia psig ksi bar mbar pa kpa mpa gpa kg g mg lb lbs lbf kip kips n kn mn
+    w kw mw va kva mva kwh mwh btu v kv mv a ma ka hz khz mhz ghz hp gpm gpd cfm mgd l ml s ms min h hr hrs rpm ohm""".split())
+_WITH_UNIT = re.compile(r"(\d+)([^\W\d_]+)")
 
 
 def words(text: str) -> list[str]:
@@ -128,6 +133,24 @@ class PageIndex:
         if triples and same >= _MIN_SAME_ORDER * len(triples) and self._has_numbers(parts):
             return PRESENT
         return DOUBTFUL
+
+    def has_units(self, line: str) -> bool:
+        """Each number of the line that has a unit has the same unit in the page."""
+        found, parts = words(line), []
+        if "".join(found) in self.joined:
+            return True                     # letter for letter the same
+        for word in found:
+            both = _WITH_UNIT.fullmatch(word)           # "0.125mm"
+            parts += both.groups() if both and both[2] in _UNITS else (word,)
+        start = 0
+        for i, unit in enumerate(parts):
+            if unit in _UNITS and i > start:
+                number = " ".join(parts[start:i])
+                if f" {number} {unit} " not in self.spaced and f" {number}{unit} " not in self.spaced:
+                    return False
+            if not unit.isdecimal():
+                start = i + 1
+        return True
 
     def _has_numbers(self, parts: list[str]) -> bool:
         """Each number of the line stands in the page as a whole ("7", "2" for
@@ -277,6 +300,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         seen.add(text)
         compare = _open_brackets(line.get("compare", text))
         state = index.state(compare)
+        other_unit = state == PRESENT and not index.has_units(compare)
         if _is_label(line, boxes):
             if state != PRESENT and only_picture and kind != "white":
                 found.append({"text": text, "sure": True})
@@ -286,7 +310,9 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         if kind == "body" and (not only_picture or len(_SMALL_WORD.findall(text)) >= 4):
             size += len(text)
             gone += len(text) if state != PRESENT else 0
-        if state != PRESENT:
+        if other_unit:                      # the model "corrected" the author: only the reader can decide
+            found.append({"text": text, "sure": False})
+        elif state != PRESENT:
             sure = not line.get("scrambled") and (only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, compare)))
             found.append({"text": text, "sure": sure and (kind == "body" or only_picture and kind == "once")})
     return PageCheck(True, found, gone / size if size and (backed or not picture) else 0.0, labels)

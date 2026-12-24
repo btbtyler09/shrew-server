@@ -779,7 +779,8 @@ Notes on the shape:
     apart is added), or because it is white text or
     stands once in the header or footer place, or because only a few letters are
     missing ("dk" can be `$d_k$` in the answer), or because the line has a
-    formula. Addresses of links do not count as text.
+    formula, or because one of its numbers has another unit in the answer
+    ("0.1405 mm" in the file, "0.1405 in" in the answer: compare it with the file). Addresses of links do not count as text.
   - `picture_text` names the labels inside a figure that the answer does not
     have, for example the tags on a drawing or the numbers on the axis of a plot
     (at most 500; `picture_text_lines` is the full count). They are not lost
