@@ -69,8 +69,14 @@ TEXTS = [
 ]
 
 
-def sort(text: str) -> str:
-    return next((name for name, words in CLASSES if any(w in text.lower() for w in words)), "")
+# The document is the cause, and not the server.
+DOCUMENT = ("malformed pdf", "invalid zip", "unidentifiedimage")
+
+
+def sort(text: str) -> tuple[str, bool]:
+    text = text.lower()
+    return (next((name for name, words in CLASSES if any(w in text for w in words)), ""),
+            any(w in text for w in DOCUMENT))
 
 
 def texts_in(file: str) -> list[str]:
@@ -94,5 +100,5 @@ def test_a_new_text_keeps_the_class_of_the_old_one(old, file, start):
 
 
 def test_the_classes_that_callers_need():
-    assert [sort(t) for t in ("Rasterization timed out after 5s.", "Unsupported file type: .xyz.",
+    assert [sort(t)[0] for t in ("Rasterization timed out after 5s.", "Unsupported file type: .xyz.",
                               "scratch space full: there is no room")] == ["timeout", "invalid document", "out of memory"]

@@ -14,6 +14,7 @@ The fix routes all PDFium work through a spawned worker process. These tests
 pin the contract: a worker segfault or hang becomes a RuntimeError for that
 one document, and the server process keeps serving the next one.
 """
+import time
 import os
 
 import pypdfium2
@@ -143,3 +144,28 @@ def test_libreoffice_gets_no_second_try_after_the_time_limit(tmp_path):
     with pytest.raises(RuntimeError, match="timed out"):
         rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=1, binary=str(program))
     assert log.read_text() == "x\n"
+
+
+def test_a_half_file_of_the_first_try_is_never_the_result(tmp_path):
+    """LibreOffice ends with 0 and no file when it cannot read a document. The file of
+    the first try that crashed must not stay there and look like the result."""
+    from app import rasterizer
+    log, program, out = tmp_path / "log", tmp_path / "office", tmp_path / "out"
+    out.mkdir()
+    (out / "a.docx").write_text("the source stays")
+    program.write_text(f'#!/bin/sh\necho x >> "{log}"\nwhile [ "$1" != "--outdir" ]; do shift; done\n'
+                       f'if [ $(wc -l < "{log}") -eq 1 ]; then echo half > "$2/a.pdf"; exit 134; fi\n')
+    program.chmod(0o755)
+    rasterizer.run_libreoffice("pdf", str(out / "a.docx"), str(out), timeout=30, binary=str(program))
+    assert log.read_text() == "x\nx\n" and [p.name for p in out.iterdir()] == ["a.docx"]
+
+
+def test_two_tries_of_libreoffice_have_one_time_limit(tmp_path):
+    from app import rasterizer
+    log, program = tmp_path / "log", tmp_path / "office"
+    program.write_text(f'#!/bin/sh\necho x >> "{log}"\n[ $(wc -l < "{log}") -eq 1 ] && sleep 2 && exit 134\nsleep 60\n')
+    program.chmod(0o755)
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="timed out"):
+        rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=14, binary=str(program))
+    assert log.read_text() == "x\nx\n" and time.monotonic() - start < 20

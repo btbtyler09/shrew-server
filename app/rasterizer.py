@@ -110,8 +110,8 @@ def _run_isolated(fn_name: str, *args):
                 # Worker died before sending — native crash (segfault) path.
                 proc.join(5)
                 raise RuntimeError(
-                    f"Rasterization crashed (exit code {proc.exitcode}). The document was not converted. The PDF is "
-                    "possibly damaged. Save the PDF again from its source, then convert the new file.") from None
+                    f"Rasterization crashed (exit code {proc.exitcode}). The document was not converted. Possibly it "
+                    "is a malformed PDF. Save the PDF again from its source, then convert the new file.") from None
             if status == "err":
                 raise RuntimeError(f"Rasterization failed. The document was not converted. Make sure that the file opens, "
                                    f"then convert it again. Details:\n{payload}")
@@ -249,11 +249,15 @@ def run_libreoffice(convert_to: str, src_path: str, outdir: str,
     """Run one LibreOffice conversion, and once more with a new profile when it
     crashes: about 1 of 100 first conversions in a fresh container ends with
     "Unspecified Application Error", and the same file works in the next try."""
+    end = time.monotonic() + timeout            # both tries together have one time limit
     try:
-        _run_libreoffice_once(convert_to, src_path, outdir, timeout, binary)
+        return _run_libreoffice_once(convert_to, src_path, outdir, timeout, binary)
     except _LibreOfficeCrash as e:
+        left = end - time.monotonic()
+        if left < 10:
+            raise
         logger.warning("%s; trying once more", str(e).strip()[:300])
-        _run_libreoffice_once(convert_to, src_path, outdir, timeout, binary)
+    _run_libreoffice_once(convert_to, src_path, outdir, left, binary)
 
 
 def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: float, binary: str) -> None:
@@ -272,9 +276,11 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
     """
     basename = os.path.basename(src_path)
     profile = tempfile.mkdtemp(prefix="shrew_lo_")
+    # A folder of its own: half a file of a try that crashed must not look like the result.
+    done = tempfile.mkdtemp(prefix="lo_", dir=outdir)
     cmd = [binary, "--headless",
            f"-env:UserInstallation=file://{profile}",
-           "--convert-to", convert_to, "--outdir", outdir, src_path]
+           "--convert-to", convert_to, "--outdir", done, src_path]
     try:
         try:
             # HOME/XDG -> the per-call profile dir: LibreOffice otherwise
@@ -304,8 +310,11 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
             raise _LibreOfficeCrash(
                 f"LibreOffice conversion failed for {basename}. Make sure that the file opens, then "
                 f"convert it again. Details: {err}")
+        for name in os.listdir(done):
+            os.replace(os.path.join(done, name), os.path.join(outdir, name))
     finally:
         shutil.rmtree(profile, ignore_errors=True)
+        shutil.rmtree(done, ignore_errors=True)
 
 
 TEXT_DOCUMENTS = {".docx", ".doc", ".odt"}
