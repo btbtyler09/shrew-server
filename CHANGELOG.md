@@ -9,6 +9,7 @@
 - **The alarm for empty answers ends by itself.** After five empty answers of the model in a row, `/health` says `degraded` (503), and only a page with text ended that. A caller that waits for a healthy server sends nothing, so the server stayed out of work, also after a new start of the model server. Now the alarm ends 5 minutes after the last empty answer (`SHREW_EMPTY_ALERT_S`); if the model server is still sick, five answers bring it back.
 - **`/health` counts all documents** also when the lease folder was deleted.
 - **An office file that fails because the scratch space is full** gets HTTP 507 (try again), not 500.
+- **README, Alpine:** the whole way from the source to a checked container, with a complete Dockerfile, a user without rights, your own OpenCV build (which modules it needs), a CA of your own, and a command that shows whether your OpenCV prepares the same page images as the release.
 - `tests/soak.py`: hours of trouble for a real server, to find a standstill that only a new start ends.
 
 ## v0.6.2 — 2026-12-29

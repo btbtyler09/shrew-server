@@ -147,53 +147,123 @@ calls the `libreoffice` binary); fonts for the scripts in your documents
 (for example Liberation and a CJK font) so those conversions render the right
 glyphs. PDF rendering (pdfium) and OpenCV come from the Python wheels.
 
-**Alpine / musl.** Every dependency has a musl wheel or is pure Python except
-`opencv-python-headless`. Use Alpine's own OpenCV instead and skip that one
-dependency. Keep `tokenizers` below 1.0 (1.0 removed `Tokenizer.encode`):
+### Alpine / musl
+
+Every dependency has a musl wheel or is pure Python except
+`opencv-python-headless`. Alpine's own OpenCV or your own build takes its place.
+
+**1. Get the source of the release.** All commands below run in this folder.
 
 ```bash
-apk upgrade --no-cache       # bring the base image's packages up to date first
-# glib: Alpine 3.24 ships glib 2.88.4, which has CVE-2026-58016 (critical;
-# fixed upstream in 2.90, never backported to 2.88). LibreOffice and py3-opencv
-# both depend on glib, so take the fixed build from Alpine v3.25 main, pinned by
-# version. Only glib comes from v3.25 (the tagged repo is used for nothing else).
-echo '@v325 https://dl-cdn.alpinelinux.org/alpine/v3.25/main' >> /etc/apk/repositories
-apk add 'glib@v325=2.90.2-r0'
-apk add python3 py3-pip py3-opencv libstdc++ libgcc \
+git clone --branch v0.6.3 --depth 1 https://github.com/btbtyler09/shrew-server
+cd shrew-server
+```
+
+**2. Write `Dockerfile.alpine`** (complete, with a user without rights):
+
+```dockerfile
+FROM alpine:3.24
+WORKDIR /src
+COPY pyproject.toml README.md LICENSE ./
+COPY docker/requirements.lock docker/
+COPY app/ app/
+
+RUN apk upgrade --no-cache
+# glib: Alpine 3.24 ships 2.88.4, which has CVE-2026-58016 (critical; fixed upstream
+# in 2.90, never backported). LibreOffice and py3-opencv need glib, so take the fixed
+# one from Alpine v3.25 main. Nothing else comes from there. On Alpine 3.25 or later,
+# leave out this step.
+RUN echo '@v325 https://dl-cdn.alpinelinux.org/alpine/v3.25/main' >> /etc/apk/repositories \
+ && apk add --no-cache 'glib@v325>=2.90'
+
+# Your own OpenCV build: leave out py3-opencv here and see "Your own OpenCV" below.
+# Text in Chinese, Japanese or Korean in office files: add font-noto-cjk.
+RUN apk add --no-cache python3 py3-pip py3-opencv libstdc++ libgcc \
         libreoffice-writer libreoffice-calc libreoffice-impress ttf-liberation
-python3 -m venv --system-site-packages /venv
-/venv/bin/pip install pip==26.3          # the release image's pip (security fixes)
-/venv/bin/pip install -c docker/requirements.lock \
-    requests Pillow "pypdfium2>=5.6,<6" beautifulsoup4 markdownify olefile openpyxl \
-    numpy tokenizers fastapi "uvicorn[standard]" python-multipart sse-starlette
-/venv/bin/pip install --no-deps .
-VLM_URL=http://<model server>:8000 VLM_MODEL=<served name> /venv/bin/shrew serve
+
+# --system-site-packages: the environment must see the OpenCV of the system.
+# --no-deps for the server itself: pip must not look for opencv-python-headless.
+RUN python3 -m venv --system-site-packages /venv \
+ && /venv/bin/pip install --no-cache-dir pip==26.3 \
+ && /venv/bin/pip install --no-cache-dir -c docker/requirements.lock \
+        requests Pillow "pypdfium2>=5.6,<6" beautifulsoup4 markdownify olefile openpyxl \
+        numpy tokenizers fastapi "uvicorn[standard]" python-multipart sse-starlette \
+ && /venv/bin/pip install --no-cache-dir --no-deps .
+
+ENV SHREW_SCRATCH_DIR=/scratch/shrew
+USER 10001:10001
+EXPOSE 8080
+CMD ["/venv/bin/shrew", "serve"]
 ```
 
-Check the glib fix in the finished image:
+**3. Build and start.** The document folders are in RAM (`--tmpfs`); without
+`/scratch` the server does not start.
 
 ```bash
-apk info -e -v glib    # must print glib-2.90.2-r0
-apk info -r glib       # the installed packages that need glib (LibreOffice, OpenCV, ...)
-grype <image> --only-fixed --fail-on critical   # no glib finding
+docker build -f Dockerfile.alpine -t shrew-server:0.6.3-alpine .
+docker run -d --name shrew -p 8080:8080 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=1g,mode=1777 \
+  -e VLM_URL=http://<model server>:8000 -e VLM_MODEL=<served name> \
+  shrew-server:0.6.3-alpine
 ```
 
-On Alpine 3.25 or later, glib 2.90 is already in main: leave out the two glib
-lines. On 3.24, drop the pin once 3.24's own glib carries the fix.
+- **A model server with a key:** `-e VLM_API_KEY=...`.
+- **A model server with a certificate of your own CA:** mount the CA file and name
+  it: `-v /path/ca.pem:/ca.pem:ro -e REQUESTS_CA_BUNDLE=/ca.pem`.
+- **An older model:** set `SHREW_CONTRACT` (see the note at the top).
 
-Checked on Alpine 3.24 for v0.5.4 (Python 3.14, system OpenCV 4.12, glib
-2.90.2 as above): the test suite passes, and a one-page PDF and a .docx
-(through LibreOffice) convert. The byte-identity check below was not repeated
-on OpenCV 4.12.
+**4. Check the image.**
 
-Checked on Alpine 3.21 (Python 3.12, system OpenCV 4.10.0 in place of the
-pinned 5.0 wheel): the test suite passes, office conversion works, and the
-page preprocessing — the model's input — is byte-identical to the release
-image on 24 of 24 test pages across buckets B1-B3. The server uses OpenCV
-only there (resize, CLAHE, blur, adaptive threshold, connected components)
-and in the v0.5 near-blank check, which reuses the same adaptive threshold
-(its ink values matched to six decimals on Alpine); if you use a different
-OpenCV build, compare the prepared page images before trusting scores. Document bytes (uploads, per-request work files) go only to the RAM-only
+```bash
+curl -s localhost:8080/health          # "server_version": "0.6.3" and "status": "ok"
+docker exec shrew apk info -e -v glib  # glib-2.90 or newer
+docker exec shrew /venv/bin/pip check  # one line is right: opencv-python-headless is not installed
+grype shrew-server:0.6.3-alpine --only-fixed --fail-on critical   # no glib finding
+```
+
+The OpenCV build prepares the page for the model, so it must give the same
+image as the release. This prints `B1 17.0 dd925c64e07f250d`:
+
+```bash
+docker exec -i shrew /venv/bin/python - <<'EOF'
+import hashlib, numpy as np
+from PIL import Image
+from app.preprocess import glyph_height, prepare_image_bucketed
+r, page = np.random.RandomState(7), np.full((2200, 1700), 255, np.uint8)
+for y in range(100, 2100, 40):
+    for x in range(100, 1600, 14):
+        page[y:y + 17, x:x + 9] = np.where(r.rand(17, 9) < 0.6, 0, 255)
+height = glyph_height(Image.fromarray(page))
+image, bucket = prepare_image_bucketed(Image.fromarray(page), height)
+print(bucket, height, hashlib.sha256(image.tobytes()).hexdigest()[:16])
+EOF
+```
+
+Another value: the model gets other pages than the ones it was tested with. The
+server works, but compare its results with the release image before you trust them.
+
+**Your own OpenCV.** The server needs only the modules `core` and `imgproc` and the
+Python binding; no image formats, no GUI, no video. Put `cv2` into the
+site-packages of the system Python (`/usr/lib/python3.14/site-packages` on Alpine
+3.24). Build it against numpy 2, the version line in `docker/requirements.lock`.
+This was tested with OpenCV 4.12.0:
+
+```bash
+cmake -S opencv -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+  -DBUILD_LIST=core,imgproc,python3 -DBUILD_SHARED_LIBS=OFF -DWITH_IPP=OFF \
+  -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_opencv_apps=OFF \
+  -DOPENCV_PYTHON3_INSTALL_PATH=/usr/lib/python3.14/site-packages
+```
+
+**What was tested on Alpine 3.24** (Python 3.14, 12-2026): the test suite; and 10
+files (PDF, scan, picture, Word, PowerPoint) with Alpine's OpenCV 4.12.0. For 9 of
+them each request to the model is the same, byte for byte, as from the release
+image. The tenth is a PDF with a symbol font that is not in the file: brackets and
+equals signs look a little different there, because the PDF library takes another
+font. With the small OpenCV build above, the same 9 files were the same too.
+
+Document bytes (uploads, per-request work files) go only to the RAM-only
 `SHREW_SCRATCH_DIR`; `shrew-concurrency/` and `shrew-telemetry/` (no document content) go to
 the system temp dir or `SHREW_TELEMETRY_DIR`. See [Data handling](#data-handling).
 
@@ -268,8 +338,8 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.vulkan.yml 
   the server itself is in `app/__init__.py`; `/health` and each answer show it.
 
 ```bash
-docker build -f docker/Dockerfile.server -t shrew-server:0.6.2 \
-  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.2 .
+docker build -f docker/Dockerfile.server -t shrew-server:0.6.3 \
+  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.3 .
 ```
 
 ### Running without Compose
@@ -632,7 +702,7 @@ Convert a document to markdown + structured JSON.
       "caption": "...", "description": "...", "page": 2, "bbox": [557.1, 155.0, 830.0, 300.0]
     }
   ],
-  "server_version": "0.6.2", "model": "shrew", "contract": "v0.6",
+  "server_version": "0.6.3", "model": "shrew", "contract": "v0.6",
   "processing_log": {
     "total_pages": 12, "total_figures": 4, "total_time_seconds": 45.2,
     "modality": "image",
@@ -820,6 +890,11 @@ activity aggregated across all uvicorn workers:
   }
 }
 ```
+
+After five empty answers of the model in a row, the status is `degraded` (503):
+the model server answers but writes nothing. The alarm ends with the next page
+that has text, or 5 minutes after the last empty answer (`SHREW_EMPTY_ALERT_S`),
+so that a caller that waits for a healthy server can try again.
 
 A conversion counts as `queued` from admission until it acquires its worker's
 pipeline gate, and `running` until it completes, fails, is cancelled, or the
