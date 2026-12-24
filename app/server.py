@@ -141,8 +141,8 @@ _figure_converter = None
 _shrew_lora_map: Optional[dict] = None
 _shrew_lora_format: str = "none"
 _vlm_pool = None
-# Questions to the model server ("are you there?") have threads of their own:
-# running documents and open streams hold the threads of the common pool.
+# Questions to the model server ("are you there?") have threads of their own, so
+# that a silent model server holds none of the common pool.
 _ready_pool = _ThreadPoolExecutor(max_workers=4, thread_name_prefix="shrew-ready")
 _ready_asked: dict = {}
 HEALTH_WAIT_S = 1.0     # /health does not wait longer for a silent model server
@@ -919,7 +919,13 @@ async def convert(
                 progress=progress,
             )
 
-        result = await loop.run_in_executor(None, _run)
+        # A thread of its own: the gate limits how many there are, and nobody
+        # else can take the place of a document that has its turn.
+        own = _ThreadPoolExecutor(max_workers=1, thread_name_prefix="shrew-convert")
+        try:
+            result = await loop.run_in_executor(own, _run)
+        finally:
+            own.shutdown(wait=False)
         trace.phase("serialize_start")
         response = _build_response(result, skip_extraction, model=vlm_model)
         trace.phase("serialize_done")
@@ -1047,8 +1053,19 @@ async def convert_stream(
     # not a separate stream capacity). Released by whichever cleanup path runs.
     lease = _leases.new_lease()
 
+    def clean_up():
+        # Lease release is unlink+close — instant file ops.
+        lease.release()
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        shutil.rmtree(output_dir, ignore_errors=True)
+
     def run_in_thread():
-        _pipeline_gate.acquire()
+        while not _pipeline_gate.acquire(timeout=0.25):
+            if progress.is_cancelled():     # the client left before its turn
+                clean_up()
+                progress.sentinel()
+                return
         lease.mark_running()
         trace = _tel.new_trace(_run_id(tmp_path), sample_interval_s=_tel_sample_s())
         trace_status = "done"
@@ -1115,30 +1132,27 @@ async def convert_stream(
         finally:
             trace.close(trace_status)
             _pipeline_gate.release()
-            # Lease release is unlink+close — instant file ops, and this runs
-            # on the worker thread, never the event loop.
-            lease.release()
-            os.unlink(tmp_path)
-            shutil.rmtree(output_dir, ignore_errors=True)
+            clean_up()
             progress.sentinel()
 
-    def _drain_queue():
+    async def next_event():
+        """The next event, or None at the end. An open stream holds no thread."""
         while True:
             try:
-                return progress.queue.get(timeout=1.0)
+                return progress.queue.get_nowait()
             except queue.Empty:
                 if progress.is_cancelled():
                     return None
+                await asyncio.sleep(0.1)
 
     async def event_generator():
         thread = threading.Thread(target=run_in_thread, daemon=True)
         started = False
-        loop = asyncio.get_running_loop()
         try:
             thread.start()
             started = True
             while True:
-                event = await loop.run_in_executor(None, _drain_queue)
+                event = await next_event()
                 if event is None:
                     break
                 evt_name = event.pop("event", "progress")
@@ -1154,10 +1168,7 @@ async def convert_stream(
             if not started:
                 # Cancelled before the worker existed: nothing else will
                 # clean the upload/output dir — do it here (audit issue #11).
-                lease.release()
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-                shutil.rmtree(output_dir, ignore_errors=True)
+                clean_up()
             raise
 
     return EventSourceResponse(event_generator())

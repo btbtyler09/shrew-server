@@ -349,11 +349,14 @@ def test_a_lost_lease_file_does_not_stop_a_conversion(tmp_path, monkeypatch):
 # ── a model server that takes the question and does not answer ──────────────
 
 
-def _ask_together(coroutines):
-    """All requests on one event loop, as in the real server."""
+def _ask_together(coroutines, threads=None):
+    """All requests on one event loop, as in the real server. `threads`: size of
+    the common pool (the default is the number of processors + 4, at most 32)."""
     import httpx
 
     async def run():
+        if threads:
+            asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(threads))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=30) as client:
             return await asyncio.gather(*(c(client) for c in coroutines))
     start = time.time()
@@ -415,3 +418,42 @@ def test_forty_documents_at_once_all_get_an_answer(api_client, monkeypatch):
     results, _ = _ask_together([lambda c: c.post("/v1/convert", files=_upload_png())] * 40 + [health])
     assert results[-1][0] >= 30 and results[-1][1] < 1.5
     assert {r.status_code for r in results[:-1]} == {200}
+
+
+def test_open_streams_do_not_take_the_place_of_a_document(api_client, monkeypatch):
+    """Each open stream held a thread while it waited for its turn. A document
+    that got its turn found none, kept the turn, and nothing went on."""
+    monkeypatch.setattr(server_module, "run_structured_pipeline",
+                        lambda *a, **k: time.sleep(0.05) or PipelineResult("# ok", {}, {"total_pages": 1}))
+    results, _ = _ask_together([lambda c: c.post("/v1/convert/stream", files=_upload_png())] * 40
+                               + [lambda c: c.post("/v1/convert", files=_upload_png())] * 4, threads=4)
+    assert {r.status_code for r in results} == {200}
+    assert all('"markdown"' in r.text for r in results)
+    assert _conversions(api_client) == {"running": 0, "queued": 0}
+
+
+def test_a_stream_that_its_client_left_gives_up_its_place(api_client, monkeypatch):
+    fake = _BlockingPipeline()
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def leave(client):
+        first = asyncio.ensure_future(client.post("/v1/convert", files=_upload_png()))
+        while not fake.entered.is_set():
+            await asyncio.sleep(0.05)
+        stream = asyncio.ensure_future(client.post("/v1/convert/stream", files=_upload_png()))
+        while (await _counts(client)) != {"running": 1, "queued": 1}:
+            await asyncio.sleep(0.05)
+        stream.cancel()
+        left = time.time()
+        while (await _counts(client))["queued"] and time.time() - left < 5:
+            await asyncio.sleep(0.05)
+        waiting = (await _counts(client))["queued"]
+        fake.release.set()
+        await first
+        return waiting
+
+    async def _counts(client):
+        conv = (await client.get("/health")).json()["concurrency"]["conversions"]
+        return {k: conv[k] for k in ("running", "queued")}
+    (waiting,), _ = _ask_together([leave])
+    assert waiting == 0
