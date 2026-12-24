@@ -783,8 +783,9 @@ Notes on the shape:
     ("0.1405 mm" in the file, "0.1405 in" in the answer: compare it with the file). Addresses of links do not count as text.
   - `picture_text` names the labels inside a figure that the answer does not
     have, for example the tags on a drawing or the numbers on the axis of a plot
-    (at most 20,000 labels and 2 million characters; `picture_text_lines` is the full count). They are not lost
-    text and are not added. A whole sentence inside a figure counts as text.
+    (at most 20,000 labels and 2 million characters; `picture_text_lines` is the full count). 20,000 labels make
+    the answer about 0.6 MB larger, and at most about 6.5 MB: a program with a limit on the size of an answer must
+    know this. The labels are not lost text and are not added. A whole sentence inside a figure counts as text.
     **A page that is only a picture**, for example a drawing, is different: all
     its visible text in the file is added, so that a search finds the drawing by
     its number.

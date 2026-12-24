@@ -206,15 +206,16 @@ def test_the_alarm_for_empty_answers_ends_without_a_document(api_client, monkeyp
         structured_page.reset_empty_200_streak()
 
 
-@pytest.mark.parametrize("code", [1, 0])
-def test_a_full_scratch_is_not_named_a_fault_of_the_document(tmp_path, monkeypatch, code):
+@pytest.mark.parametrize("code, leaves", [(1, ""), (0, ""), (0, ".~lock.a.pdf#")])
+def test_a_full_scratch_is_not_named_a_fault_of_the_document(tmp_path, monkeypatch, code, leaves):
     """LibreOffice says "source file could not be loaded" when it has no room.
     The caller must hear 507 (try again), not 500 (bad document). LibreOffice 25.8
-    (Alpine) writes no file then, and still ends with 0."""
+    (Alpine) writes no file then, or leaves only its lock file, and still ends with 0."""
     from collections import namedtuple
     from app import rasterizer, scratch
     broken = tmp_path / "office"
-    broken.write_text("#!/bin/sh\necho 'Error: source file could not be loaded' >&2\nexit %d\n" % code)
+    broken.write_text("#!/bin/sh\necho 'Error: source file could not be loaded' >&2\n"
+                      "while [ \"$1\" != --outdir ]; do shift; done\n[ -z '%s' ] || : > \"$2/%s\"\nexit %d\n" % (leaves, leaves, code))
     broken.chmod(0o755)
     call = lambda: rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), binary=str(broken))  # noqa: E731
     with pytest.raises(RuntimeError) as bad:

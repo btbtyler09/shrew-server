@@ -304,13 +304,15 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
             raise RuntimeError(
                 f"LibreOffice conversion timed out after {timeout:.0f}s for {basename}. The document was not "
                 "converted. Split the document, then convert the parts.")
-        if proc.returncode != 0 or not os.listdir(done):    # 25.8 (Alpine) ends with 0 after an error too
+        # 25.8 (Alpine) ends with 0 after an error too. On a full disk its lock file stays (".~lock.a.pdf#").
+        results = [name for name in os.listdir(done) if not name.startswith(".~lock.")]
+        if proc.returncode != 0 or not results:
             if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES:
                 raise OSError(errno.ENOSPC, "no room for the LibreOffice conversion")
             raise _LibreOfficeCrash(
                 f"LibreOffice conversion failed for {basename}. Make sure that the file opens, then "
                 f"convert it again. Details: {err}")
-        for name in os.listdir(done):
+        for name in results:
             os.replace(os.path.join(done, name), os.path.join(outdir, name))
     finally:
         shutil.rmtree(profile, ignore_errors=True)
