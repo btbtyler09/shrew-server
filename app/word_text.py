@@ -48,15 +48,45 @@ def has_signs(path: str) -> bool:
         return any(symbols.with_signs(data) != data for data in (_read(z, name) for name in _parts(z)))
 
 
+# A list line of a slide whose first line starts to the right of the others. Some versions
+# of LibreOffice (25.8 and 26.2, not 26.8) print it without a space after the bullet: "•Baseline".
+_SHAPE = re.compile(rb"<p:sp[ >].*?</p:sp>", re.S)
+_LINE = re.compile(rb"<a:pPr\b([^>]*?)(/>|>.*?</a:pPr>)", re.S)
+_INDENT, _MARGIN = re.compile(rb'\bindent="(\d+)"'), re.compile(rb'\bmarL="(\d+)"')
+_NO_LIST = re.compile(rb'<p:ph\b[^>]*\btype="(?:title|ctrTitle|subTitle|dt|ftr|sldNum)"')
+
+
+def with_hanging_bullets(xml_bytes: bytes) -> bytes:
+    """The list lines of a slide with the bullet at the margin and the text after it."""
+    def line(m: re.Match, in_list: bool) -> bytes:
+        indent, margin = _INDENT.search(m.group(1)), _MARGIN.search(m.group(1))
+        listed = in_list or b"<a:buChar" in m.group(2) or b"<a:buAutoNum" in m.group(2)
+        if not indent or not margin or not int(indent.group(1)) or not listed or b"<a:buNone" in m.group(2):
+            return m.group(0)
+        by = int(indent.group(1))
+        tag = _INDENT.sub(b'indent="-%d"' % by, m.group(1), count=1)
+        return b"<a:pPr" + _MARGIN.sub(b'marL="%d"' % (int(margin.group(1)) + by), tag, count=1) + m.group(2)
+
+    def shape(m: re.Match) -> bytes:
+        in_list = b"<p:ph" in m.group(0) and not _NO_LIST.search(m.group(0))
+        return _LINE.sub(lambda x: line(x, in_list), m.group(0))
+    return _SHAPE.sub(shape, xml_bytes) if _INDENT.search(xml_bytes) else xml_bytes
+
+
+def has_first_line_bullets(path: str) -> bool:
+    with zipfile.ZipFile(path) as z:
+        return any(with_hanging_bullets(data) != data for data in (_read(z, name) for name in _parts(z)))
+
+
 def accept_changes(source: str, target: str) -> None:
-    """Write a copy of the file with its text as it is after the changes, and
-    with the letters of symbol fonts as signs."""
+    """Write a copy of the file with its text as it is after the changes, with the
+    letters of symbol fonts as signs, and with a space after each bullet."""
     with zipfile.ZipFile(source) as z, zipfile.ZipFile(target, "w") as out:
         parts = set(_parts(z))
         for info in z.infolist():
             data = _read(z, info.filename) if info.filename in parts else z.read(info)
             if info.filename in parts:
-                data = symbols.with_signs(_accepted(data) if _CHANGE.search(data) else data)
+                data = with_hanging_bullets(symbols.with_signs(_accepted(data) if _CHANGE.search(data) else data))
             out.writestr(info, data)
 
 

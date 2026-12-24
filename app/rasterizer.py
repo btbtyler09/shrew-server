@@ -345,7 +345,8 @@ def _copy_to_print(path: str, output_dir: str) -> str:
                 if not symbols.names_a_font(f.read()):
                     return path
         source = word_file(path, output_dir)
-        if not word_text.has_changes(source) and not word_text.has_signs(source):
+        if not (word_text.has_changes(source) or word_text.has_signs(source)
+                or word_text.has_first_line_bullets(source)):
             return path
         folder = os.path.join(output_dir, "accepted")
         os.makedirs(folder, exist_ok=True)
