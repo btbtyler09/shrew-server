@@ -20,10 +20,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import Decimal
-from functools import lru_cache
 from typing import Any
 
-from . import symbols
+from openpyxl.cell.rich_text import CellRichText
+from openpyxl.styles.numbers import is_date_format
+from openpyxl.utils.datetime import CALENDAR_MAC_1904, from_excel
+
+from . import number_format, symbols
 
 logger = logging.getLogger("shrew.spreadsheet_extract")
 
@@ -137,7 +140,7 @@ def load_book(path: str, data_only: bool = False):
                 return sheet
             self.wb.create_sheet = create_sheet
 
-    reader = Reader(_usual_names(path), data_only=data_only)
+    reader = Reader(_usual_names(path), data_only=data_only, rich_text=data_only)
     reader.read()
     return reader.wb
 
@@ -238,6 +241,8 @@ def _stringify(value: Any) -> str:
         value = value.date()        # a date cell; the clock time was never entered
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, CellRichText):
+        return _parts_text(value, None)
     if isinstance(value, float):
         # Excel holds 15 significant digits: 0.30000000000000004 is 0.3.
         text = format(value, ".15g")
@@ -245,112 +250,71 @@ def _stringify(value: Any) -> str:
     return str(value)
 
 
-# Parts of a number format that show no digit and no sign of their own: a width
-# escape ("_)"), a fill escape ("* "), a color or a language code in brackets.
-_FORMAT_FILL = re.compile(r"_.|\*.")
-_FORMAT_CURRENCY = re.compile(r"\[\$([^\]-]*)[^\]]*\]")
-_FORMAT_BRACKET = re.compile(r"\[[^\]]*\]")
-_FORMAT_QUOTED = re.compile(r'"[^"]*"|\\.')
+_UP = dict(zip("0123456789+-\u2212=()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾"))
+_DOWN = dict(zip("0123456789+-\u2212=()", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎"))
+_ORDINAL = {"st", "nd", "rd", "th"}
 
 
-@dataclass(frozen=True)
-class NumberFormat:
-    percent: bool = False
-    decimals: int = 0           # at least this many; a value with more keeps them all
-    zeros: int = 0              # width of a whole number with leading zeros
-    currency: str = ""
-    currency_after: bool = False
-    brackets: bool = False      # a negative amount stands in brackets
-    before: str = ""            # text of the format: "P-" in "P-"000, " mm" in 0.0" mm"
-    after: str = ""
+def _raised(text: str, before: str) -> str:
+    """A superscript: 10⁶, not 106. Letters after a word stay: they change no number."""
+    core = text.strip()
+    if not core or not before[-1:].isdigit() and not any(c.isdigit() for c in core) or core.lower() in _ORDINAL \
+            or core[0] in "[*":                                 # a footnote, and it reads as one
+        return text
+    return text.replace(core, "".join(map(_UP.get, core)) if all(c in _UP for c in core) else f"^{{{core}}}")
 
 
-_FORMAT_PIECE = re.compile(r'"([^"]*)"|\\(.)|([0#?](?:[0#?.,/]*[0#?])?(,*)(?:[eE][+-]0+)?|General)|( )|.', re.I)
+def _lowered(text: str, before: str, after: str) -> str:
+    """A subscript. It stays as it is (H2S), unless a digit stands beside it: log₁₀5."""
+    if text and all(c in _DOWN for c in text) and (before[-1:].isdigit() or after[:1].isdigit()):
+        return "".join(map(_DOWN.get, text))
+    return text
 
 
-def _format_text(sections: list[str]) -> tuple[str, str]:
-    """The text that a number format puts before and after the number.
-
-    Nothing when it is not the same for each value, or when the value is shown
-    divided by 1000 (a comma after the last digit): "88000k" would be wrong."""
-    def read(section):
-        before, after, digits = "", "", 0
-        for quoted, escaped, number, scale, blank in _FORMAT_PIECE.findall(section):
-            if scale:
-                return None
-            if number:
-                digits += 1
-            elif digits:
-                after += quoted + escaped + blank
-            else:
-                before += quoted + escaped + blank
-        if digits != 1:
-            return None
-        return tuple(text if re.search(r"[^\W_]", text) else "" for text in (before, after))
-    if re.search(r"\[[<>=]", sections[0]):
-        return "", ""
-    found = read(_FORMAT_BRACKET.sub("", sections[0]))
-    if found is None or len(sections) > 1 and (found[0] or found[1]) and re.search(r"[0#?]", sections[1]) and read(
-            _FORMAT_BRACKET.sub("", sections[1])) != found:
-        return "", ""
-    return found
+def _struck(text: str) -> str:
+    core = text.strip()
+    return text.replace(core, f"~~{core}~~") if core else text
 
 
-@lru_cache(maxsize=1024)
-def _number_format(code: str) -> NumberFormat:
-    sections = _FORMAT_FILL.sub("", code).split(";")
-    main = sections[0]
-    named = _FORMAT_CURRENCY.search(main)
-    sign = named or re.search(r"[$€£¥]", main)
-    symbol = "" if not sign else named[1] if named else sign[0]
-    bare = _FORMAT_QUOTED.sub("", _FORMAT_BRACKET.sub("", main))
-    decimals = re.search(r"\.(0+)", bare)
-    if re.search(r"[eE][+-]", bare):
-        decimals = None
-    before, after = _format_text(sections)
-    first_digit = re.search(r"[0#?]", _FORMAT_CURRENCY.sub(lambda m: "$" * len(m[0]), main))
-    return NumberFormat(
-        percent="%" in bare,
-        decimals=len(decimals[1]) if decimals else 0,
-        zeros=len(bare) if re.fullmatch(r"0{2,}", bare) else 0,
-        currency=symbol,
-        currency_after=bool(symbol and first_digit and sign.start() > first_digit.start()),
-        brackets=len(sections) > 1 and "(" in sections[1] and ")" in sections[1],
-        before=before,
-        after=after,
-    )
+def _parts_text(value, font) -> str:
+    """The text of a cell with parts in different fonts. ``font``: the font of the cell."""
+    parts = [(p, font) if isinstance(p, str) else (p.text or "", p.font) for p in value]
+    out, struck = "", ""
+    for n, (text, own) in enumerate(parts):
+        text = symbols.text(getattr(own, "rFont", None) or getattr(font, "name", None), text)
+        if own is not None and own.vertAlign == "superscript":
+            text = _raised(text, (out + struck).rstrip("~"))
+        elif own is not None and own.vertAlign == "subscript":
+            text = _lowered(text, out + struck, parts[n + 1][0] if n + 1 < len(parts) else "")
+        if own is not None and own.strike:
+            struck += text
+            continue
+        out, struck = out + _struck(struck) + text, ""
+    return out + _struck(struck)
 
 
 def _cell_text(cell) -> str:
-    """The text of a cell, in the sense of its number format.
-
-    The format adds what the bare value lacks: a percent or currency sign,
-    leading zeros, brackets for a negative amount. It never takes a digit away:
-    1234.56 with the format ``#,##0`` stays 1234.56. No thousands separators.
-    """
+    """The text of a cell as the reader of the sheet sees it, see number_format."""
     value = cell.value
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        return symbols.text(cell.font.name, value) if isinstance(value, str) and cell.has_style else _stringify(value)
-    fmt = _number_format(cell.number_format or "")
-    if fmt == NumberFormat():
-        return _stringify(value)
-    number = Decimal(_stringify(abs(value)))
-    if fmt.percent:
-        number *= 100
-    text = format(number.normalize(), "f")
-    if fmt.zeros:
-        text = text if "." in text else text.zfill(fmt.zeros)
-    elif fmt.decimals:
-        whole, _, part = text.partition(".")
-        text = f"{whole}.{part.ljust(fmt.decimals, '0')}"
-    if fmt.percent:
-        text += "%"
-    if fmt.currency:
-        text = f"{text} {fmt.currency}" if fmt.currency_after else fmt.currency + text
-    text = f"{fmt.before}{text}{fmt.after}".strip()
-    if value < 0:
-        text = f"({text})" if fmt.brackets else f"-{text}"
-    return text
+    if value is None:
+        return ""
+    font = cell.font if cell.has_style else None
+    if isinstance(value, CellRichText):
+        return number_format.words(_parts_text(value, font), cell.number_format or "")
+    if isinstance(value, str):
+        text = value
+        if font is not None:
+            text = number_format.words(symbols.text(font.name, value), cell.number_format or "")
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        text = _stringify(value)
+        if cell.has_style and cell.number_format not in (None, "", "General"):
+            text = number_format.number(value, _stringify(abs(value)), cell.number_format)
+    elif isinstance(value, time) and cell.parent.parent.epoch == CALENDAR_MAC_1904 and "y" in cell.number_format.lower():
+        # Day 0 of these workbooks is a date; openpyxl takes it for a time of the day.
+        text = _stringify(datetime.combine(CALENDAR_MAC_1904.date(), value))
+    else:
+        text = _stringify(value)
+    return _struck(text) if font is not None and font.strike else text
 
 
 def _col_to_idx(col: str) -> int:
@@ -1015,7 +979,7 @@ def extract_spreadsheet(path: str, output_dir: str) -> str:
             sections.append("_(empty sheet)_")
         if sheet.rows:
             sections.append(markdown_table(sheet.rows))
-        sections += [t for t in (hidden_text(sheet), *cut_text(sheet), *sheet.charts) if t]
+        sections += sheet.charts
         if sheet.notes:
             sections.append("Cell notes:\n" + "\n".join(f"- {_esc(n)}" for n in sheet.notes))
     return "\n\n".join(sections)

@@ -30,9 +30,9 @@ def cell(value, code="General", font=None):
     # The value is shown divided by 1000: "88000k" would be a wrong number.
     (88000, '#,##0,"k"', "88000"),
     (2500000, '0.0,," M"', "2500000.0"),
-    # Another text for some values only: not sure, so the bare value.
-    (5, '[>=1000]0" big";0" small"', "5"),
-    (-5, '0" up";0" down"', "-5"),
+    # Another text for some values only.
+    (5, '[>=1000]0" big";0" small"', "5 small"),
+    (-5, '0" up";0" down"', "5 down"),
     # No text: blanks, signs, the known currency forms.
     (5, '"$"#,##0.00', "$5.00"),
     (5, '0" "', "5"),

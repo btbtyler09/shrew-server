@@ -810,9 +810,12 @@ Notes on the shape:
   for each sheet. The model is asked once, for the summary and the metadata.
   When this call fails, the summary is a list of the sheets that says so
   (`doc_summary.mode_used` = `sheet_list`).
-- **Values in cells** keep all stored digits. The number format adds a percent
-  or currency sign, leading zeros, and brackets for a negative amount. Dates
-  are ISO dates. A formula without a stored value is written as
+- **Values in cells** keep all stored digits, without thousands separators. The
+  number format adds what it shows: a percent or currency sign, leading zeros,
+  brackets for a negative amount, units, signs (`±0.05`, `< 0.05`) and the dashes
+  of a part number. A word that the format shows for some values (`yes`, `none`)
+  is written in place of the number. Superscripts are written as `10⁶` or `10^{n}`,
+  struck-out text as `~~45~~`. Dates are ISO dates. A formula without a stored value is written as
   `[no stored value: =A2*B2]`; nothing is calculated. Hidden sheets, rows and
   columns are included and named (`processing_log.workbook.sheets[]`).
 - `processing_log.content_cut` lists what is not in the answer, and is empty
