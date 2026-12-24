@@ -37,7 +37,7 @@ Fix: text that the server holds is no longer lost.
 - **A file with content never gives an empty answer with HTTP 200:** the new reason `no_text` (HTTP 422) names it, also for a scan of one page. A page where the model finds nothing to read, such as a blank form, is no error: the answer has the picture of the page and the note "the model found no text on this page".
 - **Large workbooks** are read faster: hidden copies of pivot data are no longer loaded (two budgets: 30 s and 22 s before, 8 s now). A copy whose data is in no sheet is named in `content_cut`.
 - **`/health` shows `server_version`**, in every state.
-- **A look at `/health` can no longer stop a conversion.** When it came in the short moment in which a new document arrived, the server deleted the marker file of this document, and the conversion ended with HTTP 500. The fault is rare; it is in the code since v0.3.7.
+- **A document could fail with status 500 when `/health` was asked at the moment of its arrival.** The server took the marker file of the new document for one of a dead process and deleted it. This no longer happens. The fault is in the code since v0.3.7.
 - **New fields:** `server_version`, `model`, `contract` at the top level; `processing_log.failed_page_numbers`, `fallback_page_numbers`, `content_cut`, `workbook`, `missing_text`, `missing_text_lines`, `picture_text`, `picture_text_lines`, `incomplete_pages`, `not_compared_pages`, `fidelity.restored`; `processing_log.pages[].source`, `model_status`, `asked_again` and `incomplete`. No field changed its name. `gates.fallback_pages` now also counts text pages that have the file's own text.
 - `SPREADSHEET_MAX_ROWS` can be set. It is also the limit for CSV.
 - The version stands in one place, `app/__init__.py`.

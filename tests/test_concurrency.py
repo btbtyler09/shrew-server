@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -119,6 +120,43 @@ def test_startup_prune_clears_stale_counts(lease_dir):
     cc.prune_stale()
     assert os.listdir(lease_dir) == []
     assert cc.snapshot() == {"running": 0, "queued": 0}
+
+
+def test_other_processes_that_count_never_remove_a_new_lease(lease_dir):
+    """Three more server processes answer /health without a pause."""
+    lease_dir.mkdir(mode=0o700, exist_ok=True)
+    src = os.path.abspath(os.path.join(os.path.dirname(cc.__file__), ".."))
+    script = f"import sys; sys.path.insert(0, {src!r})\nfrom app import concurrency as cc\nprint(1, flush=True)\nwhile True: cc.snapshot()"
+    counters = [subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE,
+                                 env={**os.environ, "SHREW_CONCURRENCY_DIR": str(lease_dir)}) for _ in range(3)]
+    try:
+        for process in counters:
+            process.stdout.readline()
+        lost = 0
+        for _ in range(400):
+            lease = cc.new_lease()
+            lease.mark_running()
+            lost += not (isinstance(lease, cc.Lease) and os.path.exists(lease._path))
+            lease.release()
+        assert lost == 0
+    finally:
+        for process in counters:
+            process.kill()
+            process.wait()
+            process.stdout.close()
+    assert cc.snapshot() == {"running": 0, "queued": 0} and os.listdir(lease_dir) == []
+
+
+def test_a_process_killed_before_the_lock_leaves_nothing(lease_dir):
+    """Its file has the name new-*: it is never counted, and it is deleted when
+    it is old. A young one can be a request that arrives now."""
+    lease_dir.mkdir(mode=0o700, exist_ok=True)
+    old, young = lease_dir / "new-a.lease", lease_dir / "new-b.lease"
+    for file in (old, young):
+        file.touch(mode=0o600)
+    os.utime(old, (time.time() - 3600,) * 2)
+    assert cc.snapshot() == {"running": 0, "queued": 0}
+    assert os.listdir(lease_dir) == ["new-b.lease"]
 
 
 # ── security ────────────────────────────────────────────────────────────────

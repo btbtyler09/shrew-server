@@ -42,6 +42,7 @@ from . import scratch as _scratch
 logger = logging.getLogger("shrew.concurrency")
 
 _SUFFIX = ".lease"
+_NEW_S = 60.0       # seconds: an older new-* file has no living process
 _OPEN_FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -166,12 +167,16 @@ def snapshot(prune: bool = True) -> dict:
             state = "queued"
         elif name.startswith("running-") and name.endswith(_SUFFIX):
             state = "running"
+        elif name.startswith("new-") and name.endswith(_SUFFIX):
+            state = None        # not locked yet, or its process was killed before the lock
         else:
             continue
         path = os.path.join(d, name)
         try:
             st = os.lstat(path)
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                continue
+            if state is None and time.time() - st.st_mtime < _NEW_S:
                 continue
             fd = os.open(path, os.O_RDONLY | _OPEN_FLAGS)
         except OSError:
@@ -180,7 +185,7 @@ def snapshot(prune: bool = True) -> dict:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as e:
-                if e.errno in (errno.EAGAIN, errno.EACCES):
+                if state and e.errno in (errno.EAGAIN, errno.EACCES):
                     counts[state] += 1  # locked -> holder alive
                 continue
             # Lock acquired: the holder is dead. Prune the footprint.
