@@ -298,7 +298,7 @@ Other GPU variants: replace `docker-compose.cuda.yml` with `docker-compose.rocm.
 
 | Variant | Dockerfile | Base image | Purpose |
 |---------|-----------|------------|---------|
-| **server** | `Dockerfile.server` | `python:3.12-slim` | Shrew API + figure detection + LibreOffice |
+| **server** | `Dockerfile.server` | `ubuntu:26.04` (Python 3.14) | Shrew API + figure detection + LibreOffice |
 | **ocr-cuda** | `Dockerfile.ocr-cuda` | `ghcr.io/ggml-org/llama.cpp:server-cuda` | **shrew-ocr-preview Q8_0** (structured pipeline) on NVIDIA GPU |
 | **cuda** | `Dockerfile.cuda` | `ghcr.io/ggml-org/llama.cpp:server-cuda` | Legacy Doc Processing model on NVIDIA GPU |
 | **rocm** | `Dockerfile.rocm` | `ghcr.io/ggml-org/llama.cpp:server-rocm` | Legacy Doc Processing model on AMD GPU |
@@ -333,8 +333,8 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.vulkan.yml 
 - **Files:** `pyproject.toml`, `README.md`, `LICENSE`, `app/` and
   `docker/requirements.lock`. The tokenizer and the orientation detector are in
   `app/`; the Shrew model itself is not in the repository.
-- **Network, during the build only:** Docker Hub (`python:3.12.16-slim-trixie`),
-  the Debian mirrors (LibreOffice, fonts), PyPI, and huggingface.co for the
+- **Network, during the build only:** Docker Hub (`ubuntu:26.04`),
+  the Ubuntu mirrors (LibreOffice, fonts), PyPI, and huggingface.co for the
   heron-101 layout model. The legacy pipeline alone uses heron-101 and PyTorch.
   Without them: install `.[server]` in place of `.[server,figures]`, and take out
   the step that downloads the model.
