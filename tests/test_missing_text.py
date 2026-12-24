@@ -512,3 +512,35 @@ def test_text_behind_a_picture_is_not_trusted(tmp_path):
     answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE]], picture="after"), tmp_path, Client(_reply(BODY)))
     assert DATE not in answer["markdown"]
     assert answer["processing_log"]["not_compared_pages"] == [1]
+
+
+STAMP = ["Digitally signed by the engineer of record on 14 March 2031,", "and released for the construction of the valve house."]
+
+
+def test_a_stamp_on_a_scan_is_not_the_text_of_the_page(tmp_path):
+    """A scan with a visible stamp that was added later. When the model fails, the
+    page stays a failed page: the stamp must not stand for the page."""
+    path = _pdf(tmp_path / "a.pdf", [STAMP, BODY], picture="before", footer=False)
+    first = []
+
+    class FailsOnPage1(Client):
+        def chat_completion(self, messages, extra_params=None, **kwargs):
+            picture = str(messages)
+            first.append(picture) if not first and "image_url" in picture else None
+            self.replies = [""] if picture == first[0] else [_reply(BODY)]
+            return super().chat_completion(messages, extra_params, **kwargs)
+    log = _convert(path, tmp_path, FailsOnPage1(""))["processing_log"]
+    assert log["failed_page_numbers"] == [1]
+
+
+def test_a_scan_with_a_stamp_is_not_incomplete(tmp_path):
+    client = Client(_reply(BODY))
+    answer = _convert(_pdf(tmp_path / "a.pdf", [STAMP], picture="before", footer=False), tmp_path, client)
+    assert answer["processing_log"]["incomplete_pages"] == [] and len(client.seeds) == 1
+    assert all(line in answer["markdown"] for line in STAMP)        # it is text of the page, so it is added
+
+
+def test_a_slide_with_a_background_that_lost_half_is_asked_again(tmp_path):
+    client = Client(_reply(BODY[:8]), _reply(BODY))
+    answer = _convert(_pdf(tmp_path / "a.pdf", [BODY], picture="before"), tmp_path, client)
+    assert len(client.seeds) == 2 and BODY[20] in answer["markdown"]

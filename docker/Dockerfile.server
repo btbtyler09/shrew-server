@@ -21,6 +21,9 @@ RUN python -c "from transformers import RTDetrV2ForObjectDetection, RTDetrImageP
     RTDetrImageProcessor.from_pretrained('ds4sd/docling-layout-heron-101')"
 
 ENV HF_HUB_OFFLINE=1
+# The server has more than 100 threads. Without this, glibc keeps freed memory apart for
+# many of them, and the process grows to more than 2 GB (measured: 0.4 GB with it).
+ENV MALLOC_ARENA_MAX=2
 
 # Which source this image was built from:
 #   docker build --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=<version from app/__init__.py> ...

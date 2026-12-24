@@ -633,7 +633,9 @@ examples below allow one waiting upload per slot. Worked examples for scanned PD
 
 Born-digital PDFs are sized by pages (1.3 MB each): a 100 MB, 4,000-page PDF needs about
 5.2 GB on its own, so raise `SHREW_SCRATCH_SIZE` if you expect those. Add the server process
-itself on top. Container memory peaked at about 8.5 GB at one pipeline
+itself on top. Outside the supplied image, on a system with glibc (Debian, Ubuntu, Red Hat), start
+the server with `MALLOC_ARENA_MAX=2`: without it, the process keeps freed memory and can grow to
+more than 2 GB. Container memory peaked at about 8.5 GB at one pipeline
 slot, scratch and page cache included. A tmpfs `size=` is a cap, not a reservation: RAM is
 used only while documents are in flight. A document that does not fit gets a 507 instead
 of a disk fallback.

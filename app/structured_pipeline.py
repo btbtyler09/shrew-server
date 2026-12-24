@@ -1591,9 +1591,9 @@ def _stop_without_content(page_results, hires_images) -> None:
                       f"(page status: {', '.join(kinds)})")
 
 
-def _compare(lines: list[dict], data: dict) -> coverage.PageCheck:
+def _compare(page: dict, data: dict) -> coverage.PageCheck:
     try:
-        return coverage.check_page(lines, data)
+        return coverage.check_page(page["lines"], data, picture=page.get("picture", False))
     except Exception as e:  # noqa: BLE001 - a check must never cost the document
         logger.warning("missing text check: a page cannot be compared: %s", type(e).__name__)
         return coverage.PageCheck()
@@ -1621,7 +1621,8 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     - A page that has less than half of the text is asked for once more
       (``ask_again``), and the better answer is used. When it is still incomplete,
       it is named in ``incomplete_pages`` and with the fallback pages.
-    - A failed page of a PDF with good text gets that text.
+    - A failed page of a PDF with good text gets that text, but not when a picture
+      covers the page: a stamp on a scan must not stand for the page.
     - A block of a text file that stays incomplete gets the text of the file.
     - A line that is surely missing goes on the returned list of chunks, for the
       end of its page. Other lines are only reported.
@@ -1655,8 +1656,8 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         if pr["ok"] and pr["source"] == "model":
             if may_restore and not page["scan"]:
                 _restore_numbers(pr, pr["data"], source, file_tokens)
-            checks[pr["page"]] = coverage.PageCheck() if page["scan"] else _compare(page["lines"], pr["data"])
-        elif not pr["ok"] and add and not is_text and not outage and not page["scan"]:
+            checks[pr["page"]] = coverage.PageCheck() if page["scan"] else _compare(page, pr["data"])
+        elif not pr["ok"] and add and not is_text and not outage and not (page["scan"] or page["picture"]):
             text = coverage.own_text(page["lines"])
             if coverage.is_sound(text):
                 _use_own_text(pr, text)
@@ -1677,7 +1678,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
                     if may_restore:
                         new["page"] = pr["page"]
                         _restore_numbers(new, new["data"], source, file_tokens)
-                    check = _compare(source[pr["page"]]["lines"], new["data"])
+                    check = _compare(source[pr["page"]], new["data"])
                     if check.usable and check.lost < checks[pr["page"]].lost:
                         pr.update(new)
                         checks[pr["page"]] = check

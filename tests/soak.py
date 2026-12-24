@@ -281,10 +281,11 @@ def main():
                 if time.time() - start > slowest[0]:
                     slowest[:] = [time.time() - start, model.mode]
         threading.Thread(target=watch, daemon=True).start()
-        end, turn = time.time() + a.minutes * 60, 0
+        end, turn, table = time.time() + a.minutes * 60, 0, {}
         kinds = ["waits"] * 4 + ["streams"] * 3 + ["leaves"] * 6 + ["half", "reads_nothing"]
         while time.time() < end and server.poll() is None:
             turn += 1
+            before, faults_before = collections.Counter(clients.count), len(faults)
             mode, place = random.choice(MODES), random.choice(FOLDERS)
             threads = [threading.Thread(target=clients.one, args=[random.choice(kinds)], daemon=True)
                        for _ in range(random.randint(5, a.clients))]
@@ -334,14 +335,24 @@ def main():
             wrong = new_document()
             if wrong:
                 fault(f"round {turn} ({mode}, folder {place}): new document: {wrong}")
+            done = clients.count["convert 200"] + clients.count["stream 200 complete"]
             print(f"round {turn}: {mode}, folder {place}, {len(threads)} clients, as new after {calm:.0f} s, "
-                  f"{state(server.pid)}", flush=True)
+                  f"{done} documents so far, {state(server.pid)}", flush=True)
+            for key in (mode, f"folder {place}"):
+                row = table.setdefault(key, {"rounds": 0, "faults": 0, "longest": 0, "answers": collections.Counter()})
+                row["rounds"] += 1
+                row["faults"] += len(faults) - faults_before
+                row["longest"] = max(row["longest"], round(calm))
+                row["answers"] += clients.count - before
         stop.set()
         if server.poll() is not None:
             fault(f"the server ended with {server.poll()}")
         print(f"rounds {turn}, faults {len(faults)}, slowest /health {slowest[0]:.1f} s ({slowest[1]}), "
               f"most calls at the model at once {model.most}")
         print("clients", dict(sorted(clients.count.items())))
+        for key, row in sorted(table.items()):
+            print(f"{key}: {row['rounds']} rounds, {row['faults']} faults, as new after {row['longest']} s at most,",
+                  dict(sorted(row["answers"].items())))
     finally:
         stop.set()                          # a server that ends takes no new call: that is no fault
         server.terminate()

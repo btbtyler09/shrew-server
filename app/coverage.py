@@ -228,7 +228,7 @@ def _is_label(line: dict, boxes: list) -> bool:
                for x0, y0, x1, y1 in boxes)
 
 
-def check_page(lines: list[dict], data: dict) -> PageCheck:
+def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageCheck:
     """Compare the lines of one page ({"text", "kind"}, see
     rasterizer.extract_pdf_lines) with the model's page.
 
@@ -243,6 +243,10 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
     A page that is only a picture (a drawing) gets all visible text of the file,
     also labels and margin lines: without it, nobody finds the drawing by its
     number, and there is no text that it could repeat.
+
+    ``picture``: a picture covers the page. When the answer has other words than
+    the file, the page is a scan and the file's text is a stamp on it. A missing
+    stamp does not make the page incomplete.
     """
     answer = page_text(data)
     source = "\n".join(line["text"] for line in lines if line["kind"] != "hidden")
@@ -274,7 +278,7 @@ def check_page(lines: list[dict], data: dict) -> PageCheck:
         if state != PRESENT:
             sure = not line.get("scrambled") and (only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, line.get("compare", text))))
             found.append({"text": text, "sure": sure and (kind == "body" or only_picture and kind == "once")})
-    return PageCheck(True, found, gone / size if size else 0.0, labels)
+    return PageCheck(True, found, gone / size if size and (backed or not picture) else 0.0, labels)
 
 
 def single_margin_lines(pages: dict[int, list[dict]]) -> None:
