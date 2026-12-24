@@ -122,7 +122,7 @@ def test_libreoffice_gets_a_second_try_after_a_crash(tmp_path, crashes, tries, w
     from app import rasterizer
     log, program = tmp_path / "log", tmp_path / "office"
     program.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nif [ $(wc -l < "{log}") -le {crashes} ]; then\n'
-                       '  echo "Unspecified Application Error" >&2; exit 134\nfi\necho x > "$6/a.pdf"\n')
+                       '  echo "Unspecified Application Error" >&2; exit 134\nfi\necho %%EOF > "$6/a.pdf"\n')
     program.chmod(0o755)
 
     def convert():
@@ -170,3 +170,60 @@ def test_two_tries_of_libreoffice_have_one_time_limit(tmp_path):
     with pytest.raises(RuntimeError, match="timed out"):
         rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=14, binary=str(program))
     assert log.read_text() == "x\nx\n" and time.monotonic() - start < 20
+
+
+WHOLE_PDF = b"%PDF-1.7\n" + b"x" * 9000 + b"\n%%EOF\n"
+
+
+def _whole_zip():
+    import io
+    import zipfile
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("word/document.xml", "x" * 9000)
+    return data.getvalue()
+
+
+def _office(tmp_path, kind, *tries):
+    """A LibreOffice that ends with 0 each time and writes these bytes, one after the other."""
+    for n, data in enumerate(tries, 1):
+        (tmp_path / f"try{n}").write_bytes(data)
+    program = tmp_path / "office"
+    program.write_text(f'#!/bin/sh\necho x >> "{tmp_path}/log"\nwhile [ "$1" != --outdir ]; do shift; done\n'
+                       f'n=$(wc -l < "{tmp_path}/log")\ncp "{tmp_path}/try$n" "$2/a.{kind}"\n')
+    program.chmod(0o755)
+    out = tmp_path / "out"
+    out.mkdir()
+    return lambda: rasterizer_run(kind, tmp_path, out, program) or (out / f"a.{kind}").read_bytes()
+
+
+def rasterizer_run(kind, tmp_path, out, program):
+    from app import rasterizer
+    rasterizer.run_libreoffice(kind, str(tmp_path / "a.src"), str(out), timeout=30, binary=str(program))
+
+
+@pytest.mark.parametrize("kind, whole, cut", [
+    ("pdf", WHOLE_PDF, WHOLE_PDF[:8192]), ("docx", _whole_zip(), _whole_zip()[:4096]), ("xlsx", _whole_zip(), b""),
+    ("txt", b"Line of the pump\n" * 600, (b"Line of the pump\n" * 600)[:8192]), ("txt", b"Line\n", b"")])
+def test_a_file_that_a_full_disk_cut_is_not_the_result(tmp_path, monkeypatch, kind, whole, cut):
+    """LibreOffice 25.8 (Alpine) ends with 0 when the disk is full, and the file has only its
+    first blocks. A cut text looks like a whole one: 525 of 3,000 lines were the answer."""
+    from collections import namedtuple
+    from app import rasterizer, scratch
+    convert = _office(tmp_path, kind, cut, whole)
+    assert convert() == whole and (tmp_path / "log").read_text() == "x\nx\n"      # there was room again
+    (tmp_path / "log").unlink()
+    (tmp_path / "try2").write_bytes(cut)
+    monkeypatch.setattr(rasterizer.shutil, "disk_usage", lambda path: namedtuple("usage", "total used free")(2 ** 30, 2 ** 30, 0))
+    with pytest.raises(OSError) as full:
+        convert()
+    assert scratch.is_full_error(full.value)
+
+
+def test_a_text_with_the_size_of_a_cut_one_is_good_when_two_tries_agree(tmp_path):
+    text = b"x" * 8191 + b"\n"
+    assert _office(tmp_path, "txt", text, text)() == text
+
+
+def test_a_whole_file_needs_one_try(tmp_path):
+    assert _office(tmp_path, "pdf", WHOLE_PDF)() == WHOLE_PDF

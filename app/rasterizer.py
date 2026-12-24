@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pypdfium2
@@ -244,23 +245,42 @@ class _LibreOfficeCrash(RuntimeError):
     """LibreOffice ended with an error of its own, before the time limit."""
 
 
+def _may_be_cut(path: str, sizes: set[int]) -> bool:
+    """Is this file perhaps only the start of the result? LibreOffice 25.8 (Alpine) ends
+    with 0 when the disk is full, and the first blocks of the file stay. A PDF and a ZIP
+    file have an end mark. A text has none: it can be cut when it fills whole blocks, and
+    it is whole when two tries give the same size (``sizes``: of the tries before)."""
+    size = os.path.getsize(path)
+    if path.endswith(".pdf"):
+        with open(path, "rb") as f:
+            f.seek(max(0, size - 1024))
+            return b"%%EOF" not in f.read()
+    if not path.endswith(".txt"):
+        return not zipfile.is_zipfile(path)
+    again = size in sizes
+    sizes.add(size)
+    return size % 4096 == 0 and (not again or shutil.disk_usage(os.path.dirname(path)).free < _LO_NEEDS_BYTES)
+
+
 def run_libreoffice(convert_to: str, src_path: str, outdir: str,
                     timeout: float = 120.0, binary: str = "libreoffice") -> None:
     """Run one LibreOffice conversion, and once more with a new profile when it
     crashes: about 1 of 100 first conversions in a fresh container ends with
     "Unspecified Application Error", and the same file works in the next try."""
     end = time.monotonic() + timeout            # both tries together have one time limit
+    sizes: set[int] = set()
     try:
-        return _run_libreoffice_once(convert_to, src_path, outdir, timeout, binary)
+        return _run_libreoffice_once(convert_to, src_path, outdir, timeout, binary, sizes)
     except _LibreOfficeCrash as e:
         left = end - time.monotonic()
         if left < 10:
             raise
         logger.warning("%s; trying once more", str(e).strip()[:300])
-    _run_libreoffice_once(convert_to, src_path, outdir, left, binary)
+    _run_libreoffice_once(convert_to, src_path, outdir, left, binary, sizes)
 
 
-def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: float, binary: str) -> None:
+def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: float, binary: str,
+                          sizes: set[int]) -> None:
     """Run ONE isolated LibreOffice headless conversion. Shared by the
     office→pdf, xls/ods→xlsx, and rtf→txt call sites.
 
@@ -306,7 +326,7 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
                 "converted. Split the document, then convert the parts.")
         # 25.8 (Alpine) ends with 0 after an error too. On a full disk its lock file stays (".~lock.a.pdf#").
         results = [name for name in os.listdir(done) if not name.startswith(".~lock.")]
-        if proc.returncode != 0 or not results:
+        if proc.returncode != 0 or not results or any(_may_be_cut(os.path.join(done, name), sizes) for name in results):
             if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES:
                 raise OSError(errno.ENOSPC, "no room for the LibreOffice conversion")
             raise _LibreOfficeCrash(
