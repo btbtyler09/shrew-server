@@ -1783,7 +1783,8 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         if sure:
             chunks.append({"chunk_id": f"p{n}_added", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
                            "content": "\n\n".join(sure), "keywords": [], "section_type": "other"})
-        missing += [{"page": n, "text": line["text"], "added": add and line["sure"]} for line in check.lines]
+        missing += [{"page": n, "text": line["text"], "added": add and line["sure"],
+                     **({"numbers": line["numbers"]} if line.get("numbers") else {})} for line in check.lines]
     letters_report = {}
     lost = _undrawn_letters(page_results, file_path, output_dir) if input_class == "office" else []
     if lost:
@@ -1803,8 +1804,10 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     on_slide = os.path.splitext(file_path)[1].lower() in rasterizer.SLIDE_EXTENSIONS
     missing += [{"page": p["page"], "text": p["text"], "added": add, **({} if on_slide else {"page_estimated": True})}
                 for p in lost]
+    no_points = [n for n, c in checks.items() if not c.numbers_compared]
     return {
         **letters_report,
+        **({"numbers_not_compared_pages": no_points} if no_points else {}),
         "missing_text": missing[:_MISSING_TEXT_MAX],
         "missing_text_lines": len(missing),
         "picture_text": _first_labels(labels),

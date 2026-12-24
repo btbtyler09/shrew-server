@@ -22,6 +22,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 
+from . import changed_numbers
 from .contract import envelope
 
 PRESENT, MISSING, DOUBTFUL = "present", "missing", "doubtful"
@@ -262,11 +263,13 @@ def is_sound(text: str) -> bool:
 class PageCheck:
     """``usable``: the source text could be compared. ``lines``: {"text", "sure"}
     for each line that the page does not have. ``lost``: their share of the text.
-    ``labels``: text inside a figure of the page that the page does not have."""
+    ``labels``: text inside a figure of the page that the page does not have.
+    ``numbers_compared``: False when the text of the file has lost its decimal points."""
     usable: bool = False
     lines: list[dict] = field(default_factory=list)
     lost: float = 0.0
     labels: list[str] = field(default_factory=list)
+    numbers_compared: bool = True
 
     @property
     def incomplete(self) -> bool:
@@ -321,7 +324,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     opened = _open_brackets(_TABLE.sub(lambda m: _TAG.sub(" ", m[0]), answer))
     index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer)
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
-    found, labels, seen, size, gone = [], [], set(), 0, 0
+    found, labels, seen, size, gone, written = [], [], set(), 0, 0, None
     for at, line in enumerate(lines):
         text, kind = line["text"], line["kind"]
         if only_picture and kind in ("margin", "once") and not _PAGE_NUMBER.search(text):
@@ -338,6 +341,13 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         compare = _open_brackets(line.get("compare", text))
         state = index.state(compare)
         other_unit = state == PRESENT and not index.has_units(compare)
+        numbers = []
+        if state == PRESENT and not inside and any(c.isdigit() for c in compare):
+            written = written or changed_numbers.Page(answer)
+            numbers = written.changed(compare) + (written.changed_units(compare, _UNITS) if other_unit else [])
+        elif state == DOUBTFUL and not inside and not index.has_units(compare):
+            written = written or changed_numbers.Page(answer)
+            numbers = written.changed_units(compare, _UNITS)
         if inside:
             if state != PRESENT and label:
                 labels.append(text)
@@ -347,17 +357,22 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         if kind == "body" and (not only_picture or len(_SMALL_WORD.findall(text)) >= 4):
             size += len(text)
             gone += len(text) if state != PRESENT else 0
-        if other_unit:                      # the model "corrected" the author: only the reader can decide
-            found.append({"text": text, "sure": False, "at": at})
+        if state == PRESENT and (other_unit or numbers):        # the model "corrected" the author: only the reader can decide
+            found.append({"text": text, "sure": False, "at": at, **({"numbers": numbers} if numbers else {})})
         elif state != PRESENT:
             formula = not only_picture and bool(_FORMULA.search(text))
             lost = _has_lost_number(index, compare) if formula else state == MISSING or _is_lost_sentence(index, compare)
             sound = not line.get("scrambled") and (kind == "body" or only_picture and kind == "once")
-            found.append({"text": text, "sure": sound and (only_picture or lost), "at": at, "formula": formula and sound})
+            found.append({"text": text, "sure": sound and (only_picture or lost), "at": at, "formula": formula and sound,
+                          **({"numbers": numbers} if numbers else {})})
+    points = [line for line in found if line.get("numbers")]
+    no_points = changed_numbers.only_the_file_lacks_points([line["text"] for line in lines if line["kind"] != "hidden"], points)
+    if no_points:
+        found = [line for line in found if not line.get("numbers")]
     _add_formulas_beside(found)
     sentences = sum(line["kind"] == "body" and len(_SMALL_WORD.findall(line["text"])) >= 4 for line in lines)
     counts = backed or not picture or sentences >= _NO_STAMP
-    return PageCheck(True, found, gone / size if size and counts else 0.0, labels)
+    return PageCheck(True, found, gone / size if size and counts else 0.0, labels, not no_points)
 
 
 def _same_on_each_page(text: str, n: int) -> set[str]:

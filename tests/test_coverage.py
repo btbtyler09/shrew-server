@@ -392,7 +392,7 @@ LONG = ("Upset pressure: P = 192.5 psi (design data table); Rn = 1.5 in (inside 
 ])
 def test_a_number_with_another_unit_is_named_and_not_added(line, answer):
     check = check_page([{"text": line, "kind": "body"}], {"semantic_chunks": [{"title": None, "content": f"The wall is 5 mm.\n{answer}"}]})
-    assert check.lines == [{"text": line, "sure": False}]
+    assert [(found["text"], found["sure"]) for found in check.lines] == [(line, False)]
 
 
 @pytest.mark.parametrize("line,answer", [
@@ -516,3 +516,76 @@ def test_a_formula_that_is_only_written_in_another_way_is_not_added():
     ("k = 0.5 and n = 12", "k is one half, n is a dozen")])
 def test_a_number_in_another_style_or_a_short_one_does_not_make_a_formula_sure(line, answer):
     assert not any(_sure([line], answer + " This page has more words of the file.").values())
+
+
+FILL = ["The operator reads the log of the pump station.", "The valve on the second line stays closed."]
+
+
+def _found(own, page, kind="body"):
+    lines = [{"text": text, "kind": kind} for text in [*FILL, *own]]
+    chunk = {"title": None, "content": "\n".join([*FILL, page])}
+    return check_page(lines, {"semantic_chunks": [chunk], "tables": [], "figures": []}).lines
+
+
+@pytest.mark.parametrize("own, page, file, answer", [
+    ("beta,100,50.0,high", "beta,100,50,0,high", "50.0", "50,0"),
+    ("The flow is 1.5 gpm in the test.", "The flow is 15 gpm in the test.", "1.5", "15"),
+    ("The flow is 15 gpm in the test.", "The flow is 1.5 gpm in the test.", "15", "1.5"),
+    ("The flow is 1.5 gpm in the test.", "The flow is 1,5 gpm in the test.", "1.5", "1,5"),
+    ("The flow is 1.5 gpm in the test.", "The flow is 1 5 gpm in the test.", "1.5", "1 5"),
+    ("Total 12.50 kg for the frame", "Total 125.0 kg for the frame", "12.50", "125.0"),
+    ("Total 1,250 kg for the frame", "Total 1.250 kg for the frame", "1,250", "1.250"),
+    ("Pressure drop -0.35 psi at the inlet", "Pressure drop 0.35 psi at the inlet", "-0.35", "0.35"),
+    ("Pressure drop \u20130.35 psi at the inlet", "Pressure drop 0.35 psi at the inlet", "\u20130.35", "0.35"),
+    ("Der Druck ist 1.250,50 kPa am Einlass", "Der Druck ist 1.25050 kPa am Einlass", "1.250,50", "1.25050"),
+    ("The rod is 0.1405 mm wide in the test", "The rod is 0.1405 in wide in the test", "0.1405 mm", "0.1405 in"),
+])
+def test_a_changed_number_is_named_with_both_readings_and_not_added(own, page, file, answer):
+    assert _found([own], page) == [{"text": own, "sure": False, "numbers": [{"file": file, "answer": answer}]}]
+
+
+@pytest.mark.parametrize("own, page", [
+    ("Total 1,250 kg for the frame", "Total 1250 kg for the frame"),
+    ("Total 1250 kg for the frame", "Total 1,250 kg for the frame"),
+    ("Total 1,250,000.5 kg for the frame", r"Total $1{,}250{,}000.5$ kg for the frame"),
+    ("Total 1 250 kg for the frame", "Total 1,250 kg for the frame"),
+    ("Total 1\u202f250 kg for the 30 40 frame", "Total 1250 kg for the 30 40 frame"),      # a narrow space
+    ("Total 1'250 kg for the frame", "Total 1250 kg for the frame"),
+    ("Der Druck ist 1.250,50 kPa am Einlass", "Der Druck ist 1.250,50 kPa am Einlass"),
+    ("The factors .75 and 3 are for the frame of the pump", "The factors 0.75 and 3 are for the frame of the pump"),
+    ("The flow is 1.5 gpm in the test.", r"The flow is $1.5\,\text{gpm}$ in the test."),
+    ("The flow is 1 . 5 gpm in the test.", "The flow is 1.5 gpm in the test."),              # the point is a glyph by itself
+    ("The flow is 1.5 gpm in the test.", "The flow is $1 . 5$ gpm in the test."),
+    ("Pressure drop -0.35 psi at the inlet", "Pressure drop \u22120.35 psi at the inlet"),
+    ("Pressure drop \u22120.35 psi at the inlet", "Pressure drop $-0.35$ psi at the inlet"),
+    ("Pressure drop \u20130.35 psi at the inlet", "Pressure drop - 0.35 psi at the inlet"),
+    ("Range 10-20 psi and 3.4-1 at the inlet", "Range 10 \u2013 20 psi and 3.4 - 1 at the inlet"),
+    ("Range 10 -20 psi at the inlet", "Range 10-20 psi at the inlet"),
+    ("Pump P-101 on 2026-12-24, see 3.1.2.", "Pump P-101 on 2026-12-24, see 3.1.2"),
+    ("Area 40 m2 and 1.5mm plate", "Area 40 $m^2$ and 1.5 mm plate"),
+    ("Rows 1,2,3 are open today", "Rows 1, 2, 3 are open today"),
+    ("alpha,100,50.0,low and the rest", "<table><tr><td>alpha</td><td>100</td><td>50.0</td><td>low and the rest</td></tr></table>"),
+    ("The load is 1.5 of the frame, 5%", r"The load is 1.5 of the frame, 5\%"),
+    ("The limit is 12.51 for the frame", "The limit is 12.5<sup>1</sup> for the frame"),    # a footnote
+    ("The limit is 12.51 for the frame", "The limit is $12.5^{1}$ for the frame"),
+])
+def test_the_same_number_in_another_form_is_not_named(own, page):
+    assert _found([own], page) == []
+
+
+def test_the_right_number_in_another_row_hides_nothing():
+    rows = ["P-101 Gate valve 0.5 open", "P-102 Ball valve 0.5 open", "P-103 Check valve 5 open"]
+    page = "\n".join(rows).replace("Ball valve 0.5", "Ball valve 05")
+    assert _found(rows, page) == [{"text": rows[1], "sure": False, "numbers": [{"file": "0.5", "answer": "05"}]}]
+
+
+def test_a_file_text_without_any_point_names_no_mass_of_numbers():
+    """The font has no character for the point: the text of the file is wrong, not the answer."""
+    own = [f"The flow of pump {name} is {n}5 gpm in the test." for n, name in enumerate("abcdef", 1)]
+    page = "\n".join(text.replace("5 gpm", ".5 gpm") for text in own)
+    assert _found(own, page) == []
+
+
+def test_the_hidden_text_of_an_old_scan_program_is_not_compared():
+    own = ["The flow is 15 gpm in the test.", "Pressure drop 035 psi at the inlet"]
+    assert _found(own, "The flow is 1.5 gpm in the test.\nPressure drop 0.35 psi at the inlet", kind="hidden") == []

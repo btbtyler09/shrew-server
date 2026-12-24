@@ -670,3 +670,36 @@ def test_a_title_of_a_scan_that_the_join_drops_is_named_and_not_added(tmp_path):
     assert answer["semantic_chunks"][0]["pages"] == [1, 2]
     assert answer["processing_log"]["lost_in_document"] == [{"page": 2, "text": "Fan data", "added": False}]
     assert "Fan data" not in answer["markdown"]
+
+
+def test_a_changed_number_has_both_readings_in_the_answer(tmp_path):
+    own = "The flow of the pump is 1.5 gpm in the test."
+    pdf = _pdf(tmp_path / "a.pdf", [[*BODY, own]])
+    answer = _convert(pdf, tmp_path, Client(_reply([*BODY, own.replace("1.5", "15")])))
+    assert answer["processing_log"]["missing_text"] == [
+        {"page": 1, "text": own, "added": False, "numbers": [{"file": "1.5", "answer": "15"}]}]
+    assert "15 gpm" in answer["markdown"] and "1.5 gpm" not in answer["markdown"]
+
+
+@pytest.mark.parametrize("mode, picture", [(3, "before"), (3, "after"), (0, "after")])
+def test_the_wrong_numbers_of_an_old_scan_program_are_not_held_against_the_answer(tmp_path, mode, picture):
+    """It wrote its text behind the picture, or invisible above it. Nobody checked it."""
+    right = [f"Line {n}: the flow of the pump is {n}.5 gpm at -0.{n}5 psi in the test." for n in range(1, 16)]
+    old = [line.replace(".5 gpm", "5 gpm").replace("-0.", "0.") for line in right]
+    pdf = _pdf(tmp_path / "a.pdf", [old, old], mode=mode, picture=picture)
+    log = _convert(pdf, tmp_path, Client(_reply(right)))["processing_log"]
+    assert not any("numbers" in entry for entry in log.get("missing_text") or [])
+
+
+def test_a_page_whose_numbers_cannot_be_compared_is_named(tmp_path):
+    """The font has no character for the point. A check that did not run must not look like one that passed."""
+    right = [f"Line {n}: the flow of the pump is {n}.5 gpm in the test." for n in range(1, 16)]
+    pdf = _pdf(tmp_path / "a.pdf", [[line.replace(".5", "5") for line in right], BODY])
+    log = _convert(pdf, tmp_path, Client(_reply(right), _reply(BODY)))["processing_log"]
+    assert log["missing_text"] == [] and log["not_compared_pages"] == []
+    assert log["numbers_not_compared_pages"] == [1]
+
+
+def test_the_list_of_pages_without_compared_numbers_is_there_only_when_it_happens(tmp_path):
+    log = _convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, Client(_reply(BODY)))["processing_log"]
+    assert "numbers_not_compared_pages" not in log

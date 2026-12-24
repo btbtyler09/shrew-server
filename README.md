@@ -802,7 +802,14 @@ Notes on the shape:
     missing ("dk" can be `$d_k$` in the answer), or because the line has a
     formula (a result such as `Q = 0.16617` is added when its number is not on the page, with a lost formula directly
     beside it), or because one of its numbers has another unit in the answer
-    ("0.1405 mm" in the file, "0.1405 in" in the answer: compare it with the file). Addresses of links do not count as text.
+    ("0.1405 mm" in the file, "0.1405 in" in the answer: compare it with the file), or another decimal point,
+    comma or minus sign. **Such an entry is no lost line, but a changed number.** It has one more field, `numbers`:
+    `[{"file": "1.5", "answer": "15"}]` (`answer` is `null` when the number is not found). Show both to the reader: the
+    answer still has the model's number. "1,250" and "1250" are the same number. **Not each change is found.** We
+    took one decimal point out of good answers, 1,154 times: 957 were named. The number stood once on the page:
+    567 of 567. The same number stood on the page again: 390 of 587, because the line is not always found as a
+    whole (a formula in it is written in another way) or stands there twice. A scan has no text to compare
+    with. Addresses of links do not count as text.
   - `picture_text` names the labels inside a figure that the answer does not
     have, for example the tags on a drawing or the numbers on the axis of a plot
     (at most 20,000 labels and 2 million characters; `picture_text_lines` is the full count). 20,000 labels make
@@ -834,6 +841,10 @@ Notes on the shape:
     the text beside the picture is compared), it
     has no text, or its text is broken (no letters, no spaces, a wrong
     character table).
+  - `numbers_not_compared_pages` (only when it happens): the text of the file has no decimal point on these pages,
+    but the answer has points in three lines or more. Most likely the font of the file has no character for the
+    point. So no changed number is named there: compare the numbers of such a page with the file. The other text is
+    compared.
   - A page that the model fails on gets the PDF's own text when that text is
     good (`"source": "file_text"`), and its picture stays in `images`.
   - Running headers and footers, and hidden text, are not reported.
