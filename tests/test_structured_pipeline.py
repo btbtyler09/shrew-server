@@ -953,3 +953,20 @@ def test_a_caption_that_the_page_has_already_is_not_repeated(title, content):
 
 def test_a_table_without_a_caption_has_no_empty_line_above():
     assert "<page 1>\n<table>" in _table_page(None)
+
+
+@pytest.mark.parametrize("title, shown", [
+    ("Attention Visualizations", True), ("Results", True),
+    ("Figure 3: An example of the pump", False),
+    ("Figure 3: An example of the pu", False),       # the model cuts a long title
+    ("Figure 3", False),
+])
+def test_a_heading_above_a_figure_is_kept(tmp_path, title, shown):
+    Image.new("RGB", (100, 100)).save(tmp_path / "p1.png")
+    caption = "Figure 3: An example of the pump"
+    doc = assemble_document("d", "/f.pdf", "arxiv", [_page(
+        1, chunks=[{"chunk_id": "1", "title": title, "content": caption, "keywords": [], "section_type": "body"}],
+        figures=[{"bbox": [100, 200, 600, 700], "caption": caption}])], hires_images={1: str(tmp_path / "p1.png")}, stitch=False)
+    doc["figures"][0]["crop_path"] = str(tmp_path / "p1.png")
+    md = synthesize_markdown(doc)
+    assert (f"## {title}" in md) is shown and md.count(caption) == 1 and "](img:1)" in md

@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, ooxml, word_text
+from . import cell_pages, coverage, lookalike, ooxml, word_text
 from .assembly import assemble_document, build_table_composite
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -670,8 +670,13 @@ def synthesize_markdown(doc: dict) -> str:
                 # This chunk is a figure's caption echoed in reading order.
                 # Render the image ref HERE, where the figure belongs. The
                 # caption rides along as the image's alt text, so it is not
-                # repeated, and the title is a label; other text stays.
+                # repeated; a heading of its own and other text stay.
                 caption = fig.get("caption") or ""
+                title = chunk.get("title") or ""
+                there = coverage.words(caption)
+                own = [w for w in coverage.words(title) if w not in there]
+                if len(own) > 1 or own and not any(w.startswith(own[0]) for w in there):    # a cut title ends in half a word
+                    parts.append(f"## {title}")
                 parts.append(f"![{caption}](img:{fig_index[fig['figure_id']]})")
                 if rest := _beyond_caption(chunk.get("content"), caption):
                     parts.append(rest)
@@ -1473,8 +1478,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     if latex_wrap_report is not None:
         processing_log["latex_wrap"] = latex_wrap_report
     processing_log["doc_summary"] = doc_summary_report
-    if fidelity_report is not None:
-        processing_log["fidelity"] = fidelity_report
+    restored = [change for pr in page_results for change in pr.get("restored") or []]
+    if fidelity_report is not None or restored:
+        processing_log["fidelity"] = {**(fidelity_report or {}), "restored": restored}
+    if restored:
+        logger.warning("fidelity: %d number(s) with a look-alike character have the spelling of the file", len(restored))
 
     return PipelineResult(clean_markdown, structured_json, processing_log)
 
@@ -1580,6 +1588,15 @@ def _compare(lines: list[dict], data: dict) -> coverage.PageCheck:
         return coverage.PageCheck()
 
 
+def _restore_numbers(pr: dict, data: dict, source: dict[int, dict], file_tokens: set[str]) -> None:
+    """Office files: numbers with a look-alike character get the spelling of the file (see lookalike)."""
+    try:
+        pr["restored"] = [{"page": pr["page"], **change}
+                          for change in lookalike.restore(source[pr["page"]]["lines"], data, file_tokens)]
+    except Exception as e:  # noqa: BLE001 - a correction must never cost the document
+        logger.warning("numbers are not compared with the file: %s", type(e).__name__)
+
+
 def _use_own_text(pr: dict, text: str) -> None:
     """A page that the model failed on gets the text of the file."""
     pr.update(ok=True, status="file_text", source="file_text", model_status=pr["status"],
@@ -1615,11 +1632,18 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     if source is None:
         return None, []
 
+    may_restore = input_class == "office" and os.environ.get("SHREW_FIDELITY", "1") != "0" and os.environ.get(
+        "SHREW_FIDELITY_CORRECT", "1") != "0"
+    file_tokens = {t for page in source.values() for line in page["lines"] for t, _, _ in lookalike.tokens(line["text"])
+                   } if may_restore else set()
+
     checks: dict[int, coverage.PageCheck] = {}
     outage = all(pr["status"] == "transport_error" for pr in page_results)
     for pr in page_results:
         page = source.get(pr["page"]) or {"scan": True, "lines": []}
         if pr["ok"] and pr["source"] == "model":
+            if may_restore and not page["scan"]:
+                _restore_numbers(pr, pr["data"], source, file_tokens)
             checks[pr["page"]] = coverage.PageCheck() if page["scan"] else _compare(page["lines"], pr["data"])
         elif not pr["ok"] and add and not is_text and not outage and not page["scan"]:
             text = coverage.own_text(page["lines"])
@@ -1639,6 +1663,9 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
             for pr, new in zip(again, pool.map(ask, again)):
                 calls = (pr.get("model_calls") or 0) + (new.get("model_calls") or 0)
                 if new["ok"]:
+                    if may_restore:
+                        new["page"] = pr["page"]
+                        _restore_numbers(new, new["data"], source, file_tokens)
                     check = _compare(source[pr["page"]]["lines"], new["data"])
                     if check.usable and check.lost < checks[pr["page"]].lost:
                         pr.update(new)

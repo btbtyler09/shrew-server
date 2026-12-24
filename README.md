@@ -653,7 +653,8 @@ Convert a document to markdown + structured JSON.
          "distance": 1, "where": "doc_summary", "count": 1,
          "class": "ident", "ambiguous": false, "corrected": true}
       ],
-      "vocab_size": 412, "checked": 38, "corrected": 1
+      "vocab_size": 412, "checked": 38, "corrected": 1,
+      "restored": [{"page": 4, "old": "CBQI-5088", "new": "OBQl-5088"}]
     }
   }
 }
@@ -716,6 +717,12 @@ Notes on the shape:
   - A page that the model fails on gets the PDF's own text when that text is
     good (`"source": "file_text"`), and its picture stays in `images`.
   - Running headers and footers, and hidden text, are not reported.
+- **Word files** (docx, doc, odt): the text is as it is after the tracked
+  changes, and a line on the first page says that the file has them. Comments
+  stand after the last page, in a chunk with the title "Comments".
+- **Mails** (eml, msg): the text of the mail, then the mails that are attached to
+  it. Other attachments are only named ("content not converted"). A body that
+  cannot be read has a line that says so.
 - **Workbooks and CSV** (xlsx, xlsm, xls, ods, csv): pages and tables come
   straight from the cells (`"source": "cells"`). A page is a block of whole
   rows of one sheet. `tables[]` has one entry for each page, with the sheet
@@ -734,8 +741,9 @@ Notes on the shape:
   `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000), `columns`
   (`SPREADSHEET_MAX_COLS`, 256), `images` (20 in a workbook, and pictures that
   cannot be read), `formula_values`, `pivot_data` (pivot tables whose hidden
-  copy of data is in no sheet), `text_boxes`, or
-  `speaker_notes` of a presentation (they cannot be read). The text of the sheet has the same information.
+  copy of data is in no sheet), `text_boxes`,
+  `speaker_notes` of a presentation, or `changes_and_comments` of a Word file
+  (they cannot be read). The text of the sheet has the same information.
 - `server_version`, `model` and `contract` at the top level name what made the
   answer.
 - `processing_log.fidelity` (born-digital PDFs and office docs only) is a
@@ -758,6 +766,12 @@ Notes on the shape:
   letter, tokens under 6 characters, **acronyms** (`HTTP`, `HTTPS`), and any
   token with more than one equally near match. Absent for scanned PDFs and image uploads (no
   deterministic source — unavailable, not "all clear").
+  **Word and PowerPoint files:** here the server has the exact text and the
+  model reads a picture of it. A number that differs from the file only in
+  look-alike characters (`0 O Q C o`, `1 l I i`, `5 S s`, `8 B`, `2 Z z`, `6 G`)
+  gets the spelling of the file, when the whole line stands at this place and
+  only one spelling is possible. `restored` lists each change. The text of
+  pictures is never changed, and PDFs have no such correction.
   `SHREW_FIDELITY_CORRECT=0` keeps flags but disables correction;
   `SHREW_FIDELITY=0` disables the whole layer.
 
