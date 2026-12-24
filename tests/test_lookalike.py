@@ -6,7 +6,7 @@ import pytest
 
 from app import rasterizer
 from app.lookalike import restore
-from tests.test_missing_text import BODY, Client, _convert, _pdf, _reply, production_contract  # noqa: F401
+from tests.test_missing_text import BODY, Client, TextClient, _convert, _pdf, _reply, production_contract  # noqa: F401
 
 
 def lines(*texts, **more):
@@ -176,3 +176,68 @@ def test_a_part_read_as_another_part_of_the_table_is_named_and_not_changed(tmp_p
     assert not log["fidelity"].get("restored")
     assert "KX41-9908-A</td><td>5 bar" in result["markdown"]
     assert [m["text"] for m in log["missing_text"]] == [file_rows[0]]
+
+
+def joined(source, data, elsewhere=()):
+    from app.lookalike import join_broken_words
+    return [(c["old"], c["new"]) for c in join_broken_words(source, data, set(elsewhere))]
+
+
+def test_a_name_that_the_model_broke_is_one_word_again():
+    data = page("Present: Odaly s Fennimore.", rows=[["Report the deviation", "Odaly s Fen nimore", "15 October"]],
+                summary="Odaly s Fennimore reports.")
+    data["semantic_chunks"][0]["keywords"] = ["Odaly s Fennimore", "deviation"]
+    assert joined(lines("Present: Odalys Fennimore.", "Report the deviation Odalys Fennimore 15 October"), data) == [
+        ("Odaly s", "Odalys"), ("Fen nimore", "Fennimore")]
+    assert data["semantic_chunks"][0]["content"] == "Present: Odalys Fennimore."
+    assert "<td>Odalys Fennimore</td>" in data["tables"][0]["html"]
+    assert data["summary"] == "Odalys Fennimore reports."
+    assert data["semantic_chunks"][0]["keywords"] == ["Odalys Fennimore", "deviation"]
+
+
+@pytest.mark.parametrize("read, true", [
+    ("Log in to the panel, then turn into the hall.", ["Log in to the panel, then turn into the hall."]),   # both stand on the page
+    ("Set up the pump.", ["The setup is old.", "Set the pump up."]),                # both pieces are words of the page
+    ("Valve PB 1188 is open.", ["Valve PB1188 is open."]),                          # numbers are never joined
+    ("Part A b is new.", ["Part Ab1 is new."]),
+    ("The Odaly s. Then more.", ["Nothing of this name is here."]),
+    ("Use the odaly S type.", ["Use the Odalys type."]),                            # another spelling: not surely the same
+])
+def test_words_that_are_not_surely_broken_stay(read, true):
+    data = page(read)
+    assert joined(lines(*true), data) == [] and data["semantic_chunks"][0]["content"] == read
+
+
+def test_a_page_text_without_spaces_joins_nothing():
+    """The text of some PDFs has no spaces. The pieces stand elsewhere in the file or in the answer."""
+    data = page("The purchase order is late. Each purchase needs an order.")
+    assert joined(lines("Thepurchase order is late. The purchaseorder"), data) == []
+    data = page("The purchase order is late.")
+    assert joined(lines("The purchaseorder is late."), data, ["purchase", "order"]) == []
+
+
+def test_two_cells_are_never_joined():
+    data = page(rows=[["Odaly", "s"], ["Odaly<br>s", "x"]])
+    assert joined(lines("Odalys x"), data) == []
+
+
+def test_lines_that_a_reader_does_not_see_do_not_count():
+    data = page("Odaly s is here.")
+    assert joined([{"text": "Odalys", "kind": "hidden"}], data) == []
+
+
+@pytest.mark.parametrize("name, switch, changed", [("a.docx", "1", True), ("a.pdf", "1", True), ("a.txt", "1", True), ("a.pdf", "0", False)])
+def test_the_pipeline_joins_broken_words_and_names_them(tmp_path, monkeypatch, name, switch, changed):
+    monkeypatch.setenv("SHREW_FIDELITY_CORRECT", switch)
+    text = "Present are Dov Abernethy and Odalys Fennimore."
+    monkeypatch.setattr(rasterizer, "run_libreoffice", lambda to, src, out, **k: _pdf(tmp_path / "out" / "a.pdf", [[*BODY, text]]))
+    path = tmp_path / name
+    if name.endswith("pdf"):
+        _pdf(path, [[*BODY, text]])
+    else:
+        path.write_text("\n".join([*BODY, text]))
+    client = TextClient if name.endswith("txt") else Client
+    answer = _convert(path, tmp_path, client(_reply([*BODY, text.replace("Odalys", "Odaly s")])))
+    assert ("Odalys Fennimore" in answer["markdown"]) is changed
+    joined_words = answer["processing_log"].get("fidelity", {}).get("joined", [])
+    assert joined_words == ([{"page": 1, "old": "Odaly s", "new": "Odalys"}] if changed else [])

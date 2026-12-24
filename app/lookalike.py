@@ -176,3 +176,37 @@ def restore(lines: list[dict], data: dict, file_tokens: set[str]) -> list[dict]:
         if same and isinstance(chunk.get("keywords"), list):
             chunk["keywords"] = [same.get(word, word) if isinstance(word, str) else word for word in chunk["keywords"]]
     return changes[::-1]
+
+
+def join_broken_words(lines: list[dict], data: dict, file_tokens: set[str]) -> list[dict]:
+    """"Odaly s Fen nimore" is "Odalys Fennimore" on the page: join the pieces, in
+    place, and give {"old", "new"} for each. The model breaks rare names, and a search
+    does not find them.
+
+    Two pieces are joined only when the text of the page has them as one word and
+    nowhere as two, and when one of them is no word of its own: it stands nowhere else
+    in the file or in the answer. (The text of some PDFs has no spaces: "purchaseorder".)
+    Letters only: a number is never changed."""
+    seen = [[t for t, _, _ in tokens(line["text"])] for line in lines if line["kind"] not in ("hidden", "white")]
+    whole = {t for parts in seen for t in parts if t.isalpha()}
+    apart = {pair for parts in seen for pair in zip(parts, parts[1:])}
+    texts = [*_fields(data), (data, "summary"), *((t, "description") for t in data.get("tables") or [])]
+    texts = [(box, key) for box, key in texts if isinstance(box.get(key), str)]
+    words = [(chunk["keywords"], i) for chunk in data.get("semantic_chunks") or []
+             if isinstance(chunk.get("keywords"), list) for i, w in enumerate(chunk["keywords"]) if isinstance(w, str)]
+    known, pairs, alone = {t.casefold() for t in file_tokens} | {t.casefold() for t in whole}, Counter(), Counter()
+    for box, key in texts + words:
+        found = tokens(box[key])
+        alone.update(t for t, _, _ in found)
+        for (a, _, end), (b, start, _) in zip(found, found[1:]):
+            if box[key][end:start] == " " and a + b in whole and (a, b) not in apart:
+                pairs[a, b] += 1
+    changes = []
+    for (a, b), times in pairs.items():
+        if all(piece.casefold() in known or alone[piece] > times for piece in (a, b)):
+            continue
+        pattern = re.compile(rf"(?<!\w){a} {b}(?!\w)")
+        for box, key in texts + words:
+            box[key] = pattern.sub(a + b, box[key])
+        changes.append({"old": f"{a} {b}", "new": a + b})
+    return changes

@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, lookalike, ooxml, page_store, undrawn, word_text
+from . import cell_pages, coverage, exact_text, lookalike, ooxml, page_store, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -1437,6 +1437,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # ship the corrected spellings.
     trace.phase("fidelity")
     for chunk in added_chunks:
+        chunk["title_source"] = titles.ADDED
         _insert_chunk(doc["chunks"], chunk)
     for cut in cuts:
         if cut["what"] == "images" and page_results:
@@ -1451,6 +1452,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         remarks, remarks_cut = _changes_and_comments(file_path, output_dir, page_results)
         notes, cuts = [*notes, *remarks], [*cuts, *notes_cut, *remarks_cut]
         for chunk in notes:
+            chunk["title_source"] = titles.ADDED
             _insert_chunk(doc["chunks"], chunk)
 
     # Fail fast on an assembly defect (e.g. a figure with no figure_id) with a
@@ -1524,8 +1526,12 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         processing_log["latex_wrap"] = latex_wrap_report
     processing_log["doc_summary"] = doc_summary_report
     restored = [change for pr in page_results for change in pr.get("restored") or []]
-    if fidelity_report is not None or restored:
-        processing_log["fidelity"] = {**(fidelity_report or {}), "restored": restored}
+    processing_log["titles"] = titles.report(doc["chunks"])
+    joined = [change for pr in page_results for change in pr.get("joined") or []]
+    if fidelity_report is not None or restored or joined:
+        processing_log["fidelity"] = {**(fidelity_report or {}), "restored": restored, "joined": joined}
+    if joined:
+        logger.info("fidelity: %d broken word(s) are whole again", len(joined))
     if restored:
         logger.warning("fidelity: %d number(s) with a look-alike character have the spelling of the file", len(restored))
 
@@ -1647,6 +1653,16 @@ def _restore_numbers(pr: dict, data: dict, source: dict[int, dict], file_tokens:
         logger.warning("numbers are not compared with the file: %s", type(e).__name__)
 
 
+def _correct_page(pr: dict, data: dict, source: dict[int, dict], file_tokens: set[str], input_class: str) -> None:
+    if input_class == "office":
+        _restore_numbers(pr, data, source, file_tokens)
+    try:                                    # "Odaly s" is "Odalys" in the text of the page
+        pr["joined"] = [{"page": pr["page"], **change}
+                        for change in lookalike.join_broken_words(source[pr["page"]]["lines"], data, file_tokens)]
+    except Exception as e:  # noqa: BLE001 - a correction must never cost the document
+        logger.warning("broken words are not looked for: %s", type(e).__name__)
+
+
 def _use_own_text(pr: dict, text: str) -> None:
     """A page that the model failed on gets the text of the file."""
     pr.update(ok=True, status="file_text", source="file_text", model_status=pr["status"],
@@ -1695,18 +1711,17 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     if source is None:
         return None, []
 
-    may_restore = input_class == "office" and os.environ.get("SHREW_FIDELITY", "1") != "0" and os.environ.get(
-        "SHREW_FIDELITY_CORRECT", "1") != "0"
+    may_correct = os.environ.get("SHREW_FIDELITY", "1") != "0" and os.environ.get("SHREW_FIDELITY_CORRECT", "1") != "0"
     file_tokens = {t for page in source.values() for line in page["lines"] for t, _, _ in lookalike.tokens(line["text"])
-                   } if may_restore else set()
+                   } if may_correct else set()
 
     checks: dict[int, coverage.PageCheck] = {}
     outage = all(pr["status"] == "transport_error" for pr in page_results)
     for pr in page_results:
         page = source.get(pr["page"]) or {"scan": True, "lines": []}
         if pr["ok"] and pr["source"] == "model":
-            if may_restore and not page["scan"]:
-                _restore_numbers(pr, pr["data"], source, file_tokens)
+            if may_correct and not page["scan"]:
+                _correct_page(pr, pr["data"], source, file_tokens, input_class)
             checks[pr["page"]] = coverage.PageCheck() if page["scan"] else _compare(page, pr["data"])
         elif not pr["ok"] and add and not is_text and not outage and not (page["scan"] or page["picture"]):
             text = coverage.own_text(page["lines"])
@@ -1726,14 +1741,22 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
             for pr, new in zip(again, pool.map(ask, again)):
                 calls = (pr.get("model_calls") or 0) + (new.get("model_calls") or 0)
                 if new["ok"]:
-                    if may_restore:
+                    if may_correct:
                         new["page"] = pr["page"]
-                        _restore_numbers(new, new["data"], source, file_tokens)
+                        _correct_page(new, new["data"], source, file_tokens, input_class)
                     check = _compare(source[pr["page"]], new["data"])
                     if check.usable and check.lost < checks[pr["page"]].lost:
                         pr.update(new)
                         checks[pr["page"]] = check
                 pr.update(asked_again=True, model_calls=calls)
+
+    for pr in page_results:
+        if pr["page"] in checks:
+            page = source.get(pr["page"]) or {"scan": True, "lines": []}
+            try:
+                titles.mark(pr["data"], page["lines"], not (page["scan"] or page.get("picture")))
+            except Exception as e:  # noqa: BLE001 - then the titles count as not checked
+                logger.warning("the titles of page %d are not checked: %s", pr["page"], type(e).__name__)
 
     missing: list[dict] = []
     labels = [{"page": n, "text": text} for n, check in checks.items() for text in check.labels]

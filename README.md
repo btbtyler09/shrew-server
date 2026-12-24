@@ -698,6 +698,7 @@ Convert a document to markdown + structured JSON.
     {
       "chunk_id": "p1_c1",
       "title": "Abstract and Introduction Overview",
+      "title_source": "model",
       "content": "...",
       "section_type": "abstract",
       "keywords": ["..."],
@@ -741,7 +742,8 @@ Convert a document to markdown + structured JSON.
          "class": "ident", "ambiguous": false, "corrected": true}
       ],
       "vocab_size": 412, "checked": 38, "corrected": 1,
-      "restored": [{"page": 4, "old": "CBQI-5088", "new": "OBQl-5088"}]
+      "restored": [{"page": 4, "old": "CBQI-5088", "new": "OBQl-5088"}],
+      "joined": [{"page": 2, "old": "Odaly s", "new": "Odalys"}]
     }
   }
 }
@@ -768,6 +770,13 @@ Notes on the shape:
   bucket routing counts). A page that fails every tier is counted in
   `failed_pages`, named in `failed_page_numbers` and omitted from content —
   never silently filled.
+- **Titles that the document does not have.** The model gives each chunk a title, and the
+  title is a heading in the markdown, also when the page has no such line. Do not quote
+  such a heading as text of the document. `title_source` of each chunk says where the
+  title is from: `document` (the page has these words), `model` (the page does not have
+  them), `not_checked` (the page has no text to compare with, such as a scan), or `added`
+  (for example "Comments"). For readers of the markdown, `processing_log.titles` has the
+  list `not_in_document` (`page`, `title`) and the list `not_checked_pages`.
 - **Text files** (txt, md, html, rtf, eml, msg): the text of the answer is cut from the
   file, line by line, in its order: program code, one-line JSON and a tag such as
   `<tool_call>` stay as they are. Only HTML files and HTML mails are changed to Markdown first. The model
@@ -881,6 +890,10 @@ Notes on the shape:
   similar number stands in the file; never an amount, a date or a value with a
   unit. `restored` lists each change. The text of
   pictures is never changed, and PDFs have no such correction.
+  **Broken words:** a rare name can come back in two pieces ("Odaly s"). When the text
+  of the page has the pieces only as one word, and one piece is no word of its own, they
+  are joined, also for PDFs with a text layer. `joined` lists each one. Numbers are
+  never joined, and a scan has no text to compare with.
   `SHREW_FIDELITY_CORRECT=0` keeps flags but disables correction;
   `SHREW_FIDELITY=0` disables the whole layer.
 

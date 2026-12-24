@@ -4,6 +4,8 @@
 
 - **After a break, a long document goes on where it stopped.** Finished pages stay in RAM for up to 6 hours. The next request for the same file, with the same model and settings, uses them, and only the other pages go to the model. The answer is the same as without the break. The pages are deleted when the answer is delivered. `SHREW_KEEP_PAGES_HOURS=0` switches this off.
 - **Text without a font is not lost.** LibreOffice leaves out letters that no font of the image has. The letters of an office file are now compared with those of its pages. Paragraphs with missing letters are added from the file and named (`letters_without_font`). At the start the log names the languages without a font.
+- **Broken names are whole again.** The model sometimes puts a space into a rare name ("Odaly s"), and a search does not find it. When the text of the page has it only as one word, the pieces are joined and named in `fidelity.joined`.
+- **Titles that the document does not have are named.** The model gives each chunk a title, and it stands as a heading in the markdown. `title_source` of each chunk is `document`, `model`, `not_checked` or `added`, and `processing_log.titles` lists the titles that the page does not have. The markdown stays as it is.
 - **The progress events of `/v1/convert/stream`** have two new fields while pages are read: `pages_done` and `total_pages`.
 
 ## v0.6.3 — not released

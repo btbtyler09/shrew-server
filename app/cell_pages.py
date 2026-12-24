@@ -98,7 +98,7 @@ def _page(chunks=(), tables=(), summary=None) -> dict:
 
 
 def _chunk(title, content, section_type="table_text") -> dict:
-    return {"title": title, "content": content, "keywords": [], "section_type": section_type}
+    return {"title": title, "title_source": "added", "content": content, "keywords": [], "section_type": section_type}
 
 
 def text_page(text: str) -> dict:
