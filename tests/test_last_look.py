@@ -99,3 +99,28 @@ def test_a_repeated_head_in_several_joined_tables_is_no_loss():
     assert last_look.lost(pages, doc) == []
     doc["tables"][2]["html"] = doc["tables"][2]["html"].replace(_row("P-6", 6), "")
     assert last_look.lost(pages, doc) == [{"page": 6, "text": "P-6 | 6"}]
+
+
+def test_a_head_that_is_really_lost_is_named():
+    pages = _two_pages()
+    doc = _document(pages)
+    doc["tables"][0]["html"] = doc["tables"][0]["html"].replace(HEAD, "")      # joined, and no head is left
+    assert last_look.lost(pages, doc) == [{"page": 1, "text": "Item | Flow"}, {"page": 2, "text": "Item | Flow"}]
+
+
+@pytest.mark.parametrize("gone", [0, 1])
+def test_two_tables_with_the_same_head_need_it_two_times(gone):
+    pages = [_page(1, tables=[_table([_row("P-1", 1)], 100, 300, "Table 1. Pumps")]),
+             _page(2, tables=[_table([_row("P-2", 2)], 400, 600, "Table 2. Fans")])]
+    doc = _document(pages)
+    assert [t["pages"] for t in doc["tables"]] == [[1], [2]]
+    doc["tables"][gone]["html"] = doc["tables"][gone]["html"].replace(HEAD, "")
+    assert [piece["text"] for piece in last_look.lost(pages, doc)] == ["Item | Flow"]
+
+
+def test_a_lost_head_beside_a_joined_table_is_named():
+    pages = [*_two_pages(), _page(3, tables=[_table([_row("P-3", 3)], 400, 600, "Table 2. Fans")])]
+    doc = _document(pages)
+    assert [t["pages"] for t in doc["tables"]] == [[1, 2], [3]]
+    doc["tables"][1]["html"] = doc["tables"][1]["html"].replace(HEAD, "")
+    assert last_look.lost(pages, doc) == [{"page": 3, "text": "Item | Flow"}]

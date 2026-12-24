@@ -631,3 +631,18 @@ def test_an_error_in_the_last_look_does_not_cost_the_document(tmp_path, losing_s
 
 def test_a_document_without_a_loss_has_no_new_field(tmp_path):
     assert "lost_in_document" not in _two_pages(tmp_path)["processing_log"]
+
+
+def test_a_table_head_that_the_model_leaves_out_on_both_pages_is_named_and_added(tmp_path):
+    head, rows = "Component Quantity Resistance", [f"Valve{n} {n * 3} {n * 11}.5" for n in range(1, 17)]
+    pdf = _pdf(tmp_path / "a.pdf", [[*BODY[:8], head, *rows[:8]], [head, *rows[8:], *BODY[8:16]]])
+
+    def reply(text, part, box):
+        answer = json.loads(_reply(text))
+        cells = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row.split()) + "</tr>" for row in part)
+        answer["tables"] = [{"html": f"<table>{cells}</table>", "caption": None, "description": "Valves", "bbox": box}]
+        return json.dumps(answer)
+    client = Client(reply(BODY[:8], rows[:8], [50, 300, 950, 980]), reply(BODY[8:16], rows[8:], [50, 30, 950, 400]))
+    answer = _convert(pdf, tmp_path, client)
+    assert answer["processing_log"]["missing_text"] == [{"page": n, "text": head, "added": True} for n in (1, 2)]
+    assert answer["markdown"].count(head) == 2 and "lost_in_document" not in answer["processing_log"]
