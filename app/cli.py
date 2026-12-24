@@ -5,8 +5,6 @@ import logging
 import os
 import sys
 
-from .models import PipelineConfig
-from .pipeline import run_pipeline
 
 
 def parse_page_range(s: str) -> tuple[int, int]:
@@ -23,6 +21,9 @@ def parse_page_range(s: str) -> tuple[int, int]:
 
 def _run_convert(args):
     """Run the document conversion pipeline."""
+    from .models import PipelineConfig          # here, so that process_one stays small
+    from .pipeline import run_pipeline
+
     level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(
         level=level,
@@ -182,6 +183,9 @@ def main():
     args = parser.parse_args()
 
     if args.command == "serve":
+        if os.getpid() == 1:
+            from . import process_one
+            sys.exit(process_one.run([sys.executable, *sys.orig_argv[1:]]))
         _run_serve(args)
     elif args.command == "convert":
         _run_convert(args)
