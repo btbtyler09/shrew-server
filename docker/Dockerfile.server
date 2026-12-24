@@ -3,9 +3,13 @@ FROM python:3.12.16-slim-trixie
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
     libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
-    fonts-liberation \
-    && rm -rf /var/lib/apt/lists/* \
-    && fc-cache -f   # warm at build: LibreOffice otherwise writes font caches to the rootfs at runtime
+    fonts-liberation fonts-noto-cjk fonts-noto-core \
+    && rm -rf /var/lib/apt/lists/*
+
+# The Noto fonts are for the scripts that Liberation does not have. LibreOffice leaves
+# letters without a font out of the page, and out of the text of the PDF too.
+COPY docker/59-shrew-fonts.conf /etc/fonts/conf.d/
+RUN fc-cache -f   # warm at build: LibreOffice otherwise writes font caches to the rootfs at runtime
 
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./

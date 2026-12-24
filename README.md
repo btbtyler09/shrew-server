@@ -143,9 +143,14 @@ was tested with (`pip install -c docker/requirements.lock .[server]`).
 
 System packages: **LibreOffice** (writer, calc, impress) converts office
 documents and spreadsheets and is needed only for those inputs (the server
-calls the `libreoffice` binary); fonts for the scripts in your documents
-(for example Liberation and a CJK font) so those conversions render the right
-glyphs. PDF rendering (pdfium) and OpenCV come from the Python wheels.
+calls the `libreoffice` binary). **Fonts for each script in your documents** are
+needed too: LibreOffice leaves out letters that no font has, and the text is then
+lost without an error. Install Liberation, and Noto for the other scripts (Debian
+and Ubuntu: `fonts-liberation fonts-noto-cjk fonts-noto-core`). `fc-list :lang=ja`
+must not be empty; the same holds for `zh-cn`, `ko`, `ar`, `th` and `hi`. Copy
+`docker/59-shrew-fonts.conf` to `/etc/fonts/conf.d/`: with it, the Noto fonts do not
+change the pages of English documents. PDF rendering (pdfium) and OpenCV come from
+the Python wheels.
 
 ### Alpine / musl
 
@@ -165,7 +170,7 @@ cd shrew-server
 FROM alpine:3.24
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
-COPY docker/requirements.lock docker/
+COPY docker/requirements.lock docker/59-shrew-fonts.conf docker/
 COPY app/ app/
 
 RUN apk upgrade --no-cache
@@ -177,9 +182,12 @@ RUN echo '@v325 https://dl-cdn.alpinelinux.org/alpine/v3.25/main' >> /etc/apk/re
  && apk add --no-cache 'glib@v325>=2.90'
 
 # Your own OpenCV build: leave out py3-opencv here and see "Your own OpenCV" below.
-# Text in Chinese, Japanese or Korean in office files: add font-noto-cjk.
+# The font-noto packages: without them, text in Chinese, Japanese, Korean, Arabic, Thai
+# and Hindi is lost from office files. For other scripts see `apk search font-noto`.
 RUN apk add --no-cache python3 py3-pip py3-opencv libstdc++ libgcc \
-        libreoffice-writer libreoffice-calc libreoffice-impress ttf-liberation
+        libreoffice-writer libreoffice-calc libreoffice-impress ttf-liberation \
+        font-noto-cjk font-noto-arabic font-noto-thai font-noto-devanagari \
+ && cp docker/59-shrew-fonts.conf /etc/fonts/conf.d/ && fc-cache -f
 
 # --system-site-packages: the environment must see the OpenCV of the system.
 # --no-deps for the server itself: pip must not look for opencv-python-headless.
@@ -218,6 +226,7 @@ docker run -d --name shrew -p 8080:8080 \
 ```bash
 curl -s localhost:8080/health          # "server_version": "0.6.3" and "status": "ok"
 docker exec shrew apk info -e -v glib  # glib-2.90 or newer
+docker exec shrew sh -c 'for l in ja zh-cn ko ar th hi; do echo $l $(fc-list :lang=$l | wc -l); done'   # no 0
 docker exec shrew /venv/bin/pip check  # one line is right: opencv-python-headless is not installed
 grype shrew-server:0.6.3-alpine --only-fixed --fail-on critical   # no glib finding
 ```

@@ -6,9 +6,12 @@ one font and the letters of another. "Sales" became "Sal es", and in "OL-3391"
 the letters stood on each other and were read as "QL-3391"."""
 
 import os
+import pathlib
 import re
 import shutil
 import subprocess
+import unicodedata
+import zipfile
 
 import pytest
 
@@ -75,3 +78,55 @@ def test_the_start_names_a_missing_font(tmp_path, monkeypatch, caplog, fonts, go
     assert ("no font for Office files" not in caplog.text) == good
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
     rasterizer.warn_without_fonts()             # no fontconfig: no error
+
+
+LANGUAGES = {
+    "ja": "ポンプの流量は毎分1080リットルです。", "zh-cn": "泵的流量为每分钟1080升。", "ko": "펌프 유량은 분당 1080리터입니다.",
+    "ar": "معدل تدفق المضخة 1080 لترا في الدقيقة", "th": "อัตราการไหลของปั๊ม 1080 ลิตรต่อนาที",
+    "hi": "पंप की प्रवाह दर 1080 लीटर प्रति मिनट है", "he": "קצב הזרימה של המשאבה 1080 ליטר לדקה",
+    "ru": "Подача насоса 1080 л/мин", "el": "Παροχή αντλίας 1080 λίτρα ανά λεπτό"}
+
+
+OPEN = "http://schemas.openxmlformats.org/"
+
+
+def word_document(path, paragraphs):
+    kind = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", f'<Types xmlns="{OPEN}package/2006/content-types"><Default Extension="rels" '
+                   'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   f'<Override PartName="/word/document.xml" ContentType="{kind}"/></Types>')
+        z.writestr("_rels/.rels", f'<Relationships xmlns="{OPEN}package/2006/relationships"><Relationship Id="r1" '
+                   f'Type="{OPEN}officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        z.writestr("word/document.xml", f'<w:document xmlns:w="{OPEN}wordprocessingml/2006/main"><w:body>'
+                   + "".join(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in paragraphs) + "</w:body></w:document>")
+
+
+def _has_font(language):
+    return bool(shutil.which("fc-list")) and bool(
+        subprocess.run(["fc-list", f":lang={language}"], capture_output=True, text=True).stdout.strip())
+
+
+@pytest.mark.skipif(not (shutil.which("libreoffice") or shutil.which("soffice")), reason="needs LibreOffice")
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_letters_of_each_script_reach_the_page(tmp_path, language):
+    """LibreOffice leaves a letter without a font out of the page and out of the PDF text."""
+    if not _has_font(language):
+        pytest.skip(f"no font for {language}")
+    import pypdfium2
+    path = tmp_path / "a.docx"
+    word_document(path, [LANGUAGES[language]])
+    page = pypdfium2.PdfDocument(rasterizer.convert_office_to_pdf(str(path), str(tmp_path)))[0]
+    drawn = set(unicodedata.normalize("NFKC", page.get_textpage().get_text_range()))
+    assert {c for c in LANGUAGES[language] if c.isalpha()} <= drawn
+
+
+def test_the_image_has_a_font_for_each_script():
+    """The release image and the steps for Alpine install the fonts and the rule that
+    keeps the pages of English documents as they are."""
+    root = pathlib.Path(__file__).parents[1]
+    image, readme = (root / "docker/Dockerfile.server").read_text(), (root / "README.md").read_text()
+    for package in ("fonts-liberation", "fonts-noto-cjk", "fonts-noto-core", "59-shrew-fonts.conf"):
+        assert package in image and package in readme
+    for package in ("ttf-liberation", "font-noto-cjk", "font-noto-arabic", "font-noto-thai", "font-noto-devanagari"):
+        assert package in readme

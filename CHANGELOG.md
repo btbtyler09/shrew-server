@@ -2,6 +2,7 @@
 
 ## v0.6.3 — not released
 
+- **Office files with Chinese, Japanese, Korean, Arabic, Thai or Hindi text:** the text was lost, and for the first three nothing in the answer said so. The image had no font for these scripts, and LibreOffice leaves out letters without a font. The image now has the Noto fonts (134 MB more). The README names them for Alpine and for an image of your own; look with `fc-list :lang=ja`, which must not be empty. Pages in English stay as they were.
 - **A document whose client left gives up its place at once.** The server now also sees it for `/v1/convert`. It ends the call to the model, and the model server is free for the next document. Before, a call to a silent model server held one of the few places for up to 20 minutes, and `/v1/convert` went on to the end for nobody.
 - **A lease folder that is deleted or cannot be used does not stop a conversion.** The folder is in `/tmp`, and a clean-up of `/tmp` can delete it. A call that waited for its turn then waited for ever, and only a new start helped. When the folder cannot be used, `VLM_CONCURRENCY` counts for each process, and the log says so.
 - **An answer of the model that never ends has a time limit**, also when it sends one byte now and then.
