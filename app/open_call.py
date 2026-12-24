@@ -10,6 +10,7 @@ thread wakes up at once, and the model server sees that nobody listens.
 """
 import socket
 import threading
+import weakref
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -82,13 +83,17 @@ class _Adapter(HTTPAdapter):
         super().__init__()
 
     def _watched(self, manager):
-        call = self._call
+        # Not the call itself: urllib3 holds each connection of a pool until the pool
+        # is gone. The error of the call holds, by its traceback, the pool and the
+        # pictures of the page: all of it stayed in the memory for good.
+        known = weakref.ref(self._call)
 
         def watched(pool):
             class Connection(pool.ConnectionCls):
                 def connect(self):
                     super().connect()
-                    call.connected(self.sock)
+                    if (call := known()) is not None:
+                        call.connected(self.sock)
             return type(pool.__name__, (pool,), {"ConnectionCls": Connection})
         manager.pool_classes_by_scheme = {
             scheme: watched(pool) for scheme, pool in manager.pool_classes_by_scheme.items()}
