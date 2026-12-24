@@ -141,6 +141,19 @@ class _Upload:
         self.file = io.BytesIO(data)
 
 
+def test_an_upload_is_written_whole(monkeypatch):
+    """On a disk that is nearly full, one write takes only a part of the bytes and raises no
+    error. The start of the file was then converted as if it were the whole file."""
+    from app import server
+    real = os.write
+    monkeypatch.setattr(server.os, "write", lambda fd, data: real(fd, data[:1000]))
+    path = server._save_upload(_Upload(b"Line of the pump\n" * 600, "a.txt"))
+    try:
+        assert os.path.getsize(path) == 17 * 600
+    finally:
+        os.unlink(path)
+
+
 def test_upload_enospc_is_507(monkeypatch):
     from fastapi import HTTPException
     from app import server

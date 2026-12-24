@@ -709,7 +709,9 @@ def _save_upload(upload: UploadFile) -> str:
                     detail=(f"The file is larger than {MAX_UPLOAD_MB:.0f} MB. Send a smaller file, or "
                             "increase MAX_UPLOAD_MB on the server."),
                 )
-            os.write(fd, chunk)
+            rest = memoryview(chunk)
+            while rest:                 # a disk that is nearly full takes a part, without an error
+                rest = rest[os.write(fd, rest):]
     except Exception as e:
         os.close(fd)
         os.unlink(path)

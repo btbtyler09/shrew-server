@@ -255,8 +255,10 @@ def _may_be_cut(path: str, sizes: set[int]) -> bool:
         with open(path, "rb") as f:
             f.seek(max(0, size - 1024))
             return b"%%EOF" not in f.read()
-    if not path.endswith(".txt"):
+    if path.endswith((".docx", ".odp", ".pptx", ".xlsx")):
         return not zipfile.is_zipfile(path)
+    if not path.endswith(".txt"):
+        return False
     again = size in sizes
     sizes.add(size)
     return size % 4096 == 0 and (not again or shutil.disk_usage(os.path.dirname(path)).free < _LO_NEEDS_BYTES)
