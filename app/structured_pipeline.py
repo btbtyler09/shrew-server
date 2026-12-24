@@ -1102,7 +1102,7 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
     # caller must hear it and try again. (One lost connection is only a marked page.)
     if results and all(r.get("model_status") == "transport_error" for r in results.values()):
         raise ModelBackendDownError(
-            f"The model server does not answer: none of {len(results)} text pages got an answer. {TRY_AGAIN}")
+            f"There is no answer from the model server for any of {len(results)} text pages. {TRY_AGAIN}")
 
     return [results[i] for i in sorted(results)], total_pages, text
 
@@ -1317,7 +1317,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                         trace.died("transcribe_start",
                                    ModelBackendDownError("backend down"))
                         raise ModelBackendDownError(
-                            f"The model server does not answer: {consecutive_transport} transport errors one after "
+                            f"There is no answer from the model server: {consecutive_transport} transport errors one after "
                             f"the other (through page {pno}). The conversion stopped, and the other pages were not "
                             f"converted. {TRY_AGAIN}")
                 else:
@@ -1605,7 +1605,7 @@ def _stop_without_content(page_results, hires_images) -> None:
         return
     kinds = sorted({str(pr.get("model_status") or pr["status"]) for pr in page_results})
     if kinds == ["transport_error"]:
-        raise ModelBackendDownError(f"The model server does not answer: no page got an answer. {TRY_AGAIN}")
+        raise ModelBackendDownError(f"There is no answer from the model server for any page. {TRY_AGAIN}")
     if kinds == ["empty_completion"]:
         raise ModelEmptyAnswersError(
             f"{with_ink} of {with_ink} pages that have text or a picture got an empty answer. The model server is up. "

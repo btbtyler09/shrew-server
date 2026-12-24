@@ -81,8 +81,8 @@ from .vlm_client import VLMClient
 
 logger = logging.getLogger("shrew.server")
 
-MODEL_SERVER_DOWN = "The model server does not answer at the moment. Try again in some minutes."
-DOC_MODEL_SERVER_DOWN = "The Doc Processing model server does not answer at the moment. Try again in some minutes."
+MODEL_SERVER_DOWN = "There is no answer from the model server at the moment. Try again in some minutes."
+DOC_MODEL_SERVER_DOWN = "There is no answer from the Doc Processing model server at the moment. Try again in some minutes."
 
 # Upload byte cap, env-tunable. Enforced twice: a Content-Length middleware
 # rejects before the framework spools the body, and _save_upload counts bytes
@@ -539,7 +539,7 @@ async def health():
             return JSONResponse(
                 status_code=503,
                 content={"server_version": __version__, "status": "degraded", "unavailable": unavailable,
-                         "detail": (f"The model server does not answer: {transport.get('consecutive')} transport errors one "
+                         "detail": (f"There is no answer from the model server: {transport.get('consecutive')} transport errors one "
                                     "after the other, and the connection test failed. Start the model server again."),
                          "transport_errors": transport, "concurrency": concurrency, "scratch": scratch},
             )
