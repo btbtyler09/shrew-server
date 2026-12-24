@@ -175,6 +175,25 @@ def _html_holds_more(plain: str, html: str) -> bool:
     return len(lost) * 10 > len(there) or any(any(c.isdigit() for c in word) for word in lost)
 
 
+OTHER_TEXT = "**Only in another version of this mail's text:**"
+_NO_WORDS = re.compile(r"!\[[^\]]*\]\([^)]*\)|\]\([^)]*\)|\[cid:[^\]]*\]|<?(?:https?://|mailto:|www\.)[^\s>]*>?")
+
+
+def _with_other_text(body: str, others: list[str]) -> str:
+    """The body, then the lines that only another version of it has. A mail can
+    hold its text two or three times (plain, HTML, RTF), and nothing makes the
+    writing program keep them the same. A line counts as different when a number
+    or a third of its words is not there; addresses of links do not count."""
+    there, more = _words(body), []
+    for line in (line.strip() for other in others for line in other.split("\n")):
+        found = _words(_NO_WORDS.sub(" ", line))
+        lost = found - there
+        if len(lost) * 3 >= len(found) > 0 or any(c.isdigit() for word in lost for c in word):
+            more.append(line)
+            there |= found
+    return "\n\n".join([body, OTHER_TEXT, *more]) if body and more else body
+
+
 def _part_text(part) -> str:
     try:
         return part.get_content()
@@ -182,8 +201,14 @@ def _part_text(part) -> str:
         return part.get_payload(decode=True).decode("utf-8", "replace")
 
 
-def _walk_mail(part, depth: int, names: list[str], mails: list[str]) -> list[tuple[str, bool]]:
-    """The texts of a part as (text, is it HTML). Adds the attachments to `names` and `mails`."""
+def _as_markdown(texts: list[tuple[str, bool]]) -> str:
+    return "\n\n".join(filter(None, (
+        _html_or_text_to_markdown(text) if is_html else text.strip() for text, is_html in texts)))
+
+
+def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: list[str]) -> list[tuple[str, bool]]:
+    """The texts of a part as (text, is it HTML). Adds the attachments to `names`
+    and `mails`, and the version of a text that is not taken to `others`."""
     kind, name = part.get_content_type(), part.get_filename()
     if kind == "message/rfc822":
         inner = part.get_payload(0) if part.is_multipart() else None
@@ -194,7 +219,7 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str]) -> list[tup
             mails.append(_attached_mail(_convert_mail(inner, depth + 1)))
         return []
     if part.is_multipart():
-        branches = [_walk_mail(p, depth, names, mails) for p in part.iter_parts()] if part.get_content_maintype() == "multipart" else []
+        branches = [_walk_mail(p, depth, names, mails, others) for p in part.iter_parts()] if part.get_content_maintype() == "multipart" else []
         if kind != "multipart/alternative":
             return [text for branch in branches for text in branch]
         branches = [b for b in branches if any(text.strip() for text, _ in b)]
@@ -203,6 +228,7 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str]) -> list[tup
         if plain is None or html is None:
             return plain or html or []
         more = _html_holds_more("\n".join(t for t, _ in plain), "\n".join(t for t, _ in html))
+        others.append(_as_markdown(plain if more else html))
         return html if more else plain
     if kind in ("text/plain", "text/html") and not name and not part.is_attachment():
         return [(_part_text(part), kind == "text/html")]
@@ -213,9 +239,9 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str]) -> list[tup
 def _convert_mail(msg, depth: int) -> str:
     names: list[str] = []
     mails: list[str] = []
-    texts = _walk_mail(msg, depth, names, mails)
-    body = "\n\n".join(filter(None, (
-        _html_or_text_to_markdown(text) if is_html else text.strip() for text, is_html in texts)))
+    others: list[str] = []
+    texts = _walk_mail(msg, depth, names, mails, others)
+    body = _with_other_text(_as_markdown(texts), others)
     preamble = _format_email_preamble(
         msg.get("subject"),
         msg.get("from"),
@@ -253,11 +279,14 @@ def _outlook_text(fields: dict) -> str:
             r["email"] or r["name"] or "" for r in fields["recipients"]
         ).strip(", ")
 
-    # The first form of the body that holds a text: HTML, plain, RTF.
+    # The first form of the body that holds a text: HTML, plain, RTF, HTML as a string.
     rtf = fields["rtf"]
-    body = (_html_or_text_to_markdown(fields["html"] or "")
-            or _html_or_text_to_markdown(fields["body"] or "")
-            or (_html_or_text_to_markdown(rtf) if fields["rtf_is_html"] else rtf))
+    versions = [text for text in (
+        _html_or_text_to_markdown(fields["html"] or ""),
+        _html_or_text_to_markdown(fields["body"] or ""),
+        _html_or_text_to_markdown(rtf) if fields["rtf_is_html"] else rtf,
+        _html_or_text_to_markdown(fields["html_string"] or "")) if text.strip()]
+    body = _with_other_text(versions[0], versions[1:]) if versions else ""
     if not body and fields["body_unread"]:
         body = BODY_NOT_CONVERTED
     preamble = _format_email_preamble(

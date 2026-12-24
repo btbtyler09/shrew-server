@@ -324,6 +324,7 @@ def read_msg(path: str) -> dict:
     """Parse a .msg file into a dict of plain Python values.
 
     Returns keys: subject, sender, to, cc, sent_date, body, html,
+    html_string (HTML beside a plain body that is stored as a string),
     recipients (list of {name, email, kind}), attachments (list of names),
     rtf and rtf_is_html (the body that is only there as RTF), body_unread
     (there is a body and it cannot be read), mails (the attached mails, each
@@ -355,9 +356,10 @@ def _read_message(ole, top: list[str], outer_codepage: str, depth: int) -> dict:
     body_text = _get_text(props, PR_BODY, codepage)
     html_bytes = _get_binary(props, PR_HTML)
     html_text = _decode_html_body(html_bytes, codepage) if html_bytes else None
-    if not html_text and not (body_text or "").strip():
-        # Some programs store the HTML as a string. It can hold less than the plain body.
-        html_text = _get_text(props, PR_HTML, codepage)
+    # Some programs store the HTML as a string. It can hold less than the plain body.
+    html_string = None if html_text else _get_text(props, PR_HTML, codepage)
+    if html_string and not (body_text or "").strip():
+        html_text, html_string = html_string, None
 
     rtf, rtf_is_html, rtf_read = "", False, True
     rtf_bytes = _get_binary(props, PR_RTF_COMPRESSED)
@@ -400,6 +402,7 @@ def _read_message(ole, top: list[str], outer_codepage: str, depth: int) -> dict:
         "sent_date": sent_date,
         "body": body_text,
         "html": html_text,
+        "html_string": html_string,
         "rtf": rtf,
         "rtf_is_html": rtf_is_html,
         "body_unread": not rtf_read,

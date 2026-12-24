@@ -95,7 +95,37 @@ def test_a_mail_with_html_inside_rtf_keeps_its_body(tmp_path):
 
 def test_the_plain_body_stays_the_first_choice_over_rtf(tmp_path):
     out = convert_msg(tmp_path, message(text={0x1000: "the plain body"}, binary={0x1009: stored(rb"{\rtf1 the RTF body}")}))
-    assert "the plain body" in out and "RTF" not in out
+    assert out == f"the plain body\n\n{OTHER}\n\nthe RTF body"
+
+
+# --- a mail with bodies that do not say the same ----------------------------------------------------------------
+
+OTHER = "**Only in another version of this mail's text:**"
+_HTML = b"<html><body><p>Close valve V-17 today.</p><p>The new seal is in store 4.</p></body></html>"
+
+
+def test_an_outlook_mail_with_three_different_bodies_keeps_all(tmp_path):
+    out = convert_msg(tmp_path, message(text={0x1000: "Close valve V-17 today.\nCall the site lead first."}, binary={
+        0x1013: _HTML, 0x1009: stored(rb"{\rtf1 Close valve V-17 today.\par The pump P-880 stays on.\par}")}))
+    body, other = out.split(OTHER)
+    assert "valve V-17" in body and "store 4" in body and "valve" not in other
+    assert "Call the site lead first." in other and "The pump P-880 stays on." in other
+
+
+def test_a_mail_whose_two_parts_differ_keeps_both(tmp_path):
+    out = convert_eml(tmp_path, mail("Close valve V-17 today.\nThe order number is 5088.\n", _HTML.decode()))
+    body, other = out.split(OTHER)
+    assert "store 4" in body and "The order number is 5088." in other and "valve" not in other
+
+
+@pytest.mark.parametrize("plain", [
+    "Close valve V-17 today.\n\nThe new seal is in\nstore 4.\n",                       # other line breaks
+    "Close valve V-17 today. <https://example.org/a?id=991>\n\nThe new seal is in store 4.\n",   # the address of a link
+    "* Close valve V-17 today.\n[cid:image001.png@01D9]\nThe new seal is in store 4.\n",
+])
+def test_the_same_text_in_another_form_is_not_repeated(tmp_path, plain):
+    assert OTHER not in convert_eml(tmp_path, mail(plain, _HTML.decode()))
+    assert OTHER not in convert_msg(tmp_path, message(text={0x1000: plain}, binary={0x1013: _HTML}))
 
 
 @pytest.mark.parametrize("html", [b"", b"<html><body> </body></html>"])
@@ -236,7 +266,7 @@ def test_an_unknown_character_set_does_not_stop_the_mail(tmp_path):
 def test_html_that_is_stored_as_a_string_is_only_used_without_a_plain_body(tmp_path):
     assert "Ring 08" in convert_msg(tmp_path, message(text={0x1013: "<p>Ring 08</p>"}))
     out = convert_msg(tmp_path, message(text={0x1000: "Search word 5", 0x1013: "<p>Ring 08</p>"}))
-    assert "Search word 5" in out
+    assert out == f"Search word 5\n\n{OTHER}\n\nRing 08"
 
 
 def test_a_name_that_is_not_in_the_declared_utf_8_is_read_as_windows_text(tmp_path):
