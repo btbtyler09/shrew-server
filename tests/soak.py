@@ -245,6 +245,7 @@ def main():
     server = subprocess.Popen([sys.executable, "-m", "app", "serve", "--host", "127.0.0.1", "--port", str(port)],
                               env=env, stdout=log, stderr=log)
     url, clients, faults = f"http://127.0.0.1:{port}", None, []
+    stop = threading.Event()
 
     def health(timeout=10):
         return requests.get(url + "/health", timeout=timeout)
@@ -268,7 +269,7 @@ def main():
             except requests.RequestException:
                 time.sleep(0.5)
         clients = Clients(url, documents(a.files))
-        slowest, stop = [0.0, ""], threading.Event()
+        slowest = [0.0, ""]
 
         def watch():
             while not stop.wait(1):
@@ -294,12 +295,12 @@ def main():
             if place == "deleted":
                 shutil.rmtree(folder / "leases", ignore_errors=True)
             elif place == "full":
-                with open(folder / "balloon", "wb") as f:
-                    try:
+                try:                        # no buffer: a rest in it would be an error when the file is closed
+                    with open(folder / "balloon", "wb", buffering=0) as f:
                         while True:
                             f.write(b"\0" * 2 ** 20)
-                    except OSError:
-                        pass
+                except OSError:
+                    pass
             time.sleep(random.uniform(10, 30))
             model.set("good")
             (folder / "balloon").unlink(missing_ok=True)
@@ -342,6 +343,7 @@ def main():
               f"most calls at the model at once {model.most}")
         print("clients", dict(sorted(clients.count.items())))
     finally:
+        stop.set()                          # a server that ends takes no new call: that is no fault
         server.terminate()
         try:
             server.wait(20)
