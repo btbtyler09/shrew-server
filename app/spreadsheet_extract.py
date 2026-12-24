@@ -24,6 +24,7 @@ from typing import Any
 
 from openpyxl.cell.rich_text import CellRichText
 from openpyxl.styles.numbers import is_date_format
+from openpyxl.utils import column_index_from_string
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, from_excel
 
 from . import number_format, symbols
@@ -41,6 +42,7 @@ SPREADSHEET_MAX_UNCOMPRESSED_MB = float(
 # Merged areas and charts of a workbook repeat the text of cells. A few
 # KB can ask for that without end, so each has room for this many characters.
 _REPEAT_MAX_CHARS = 50_000_000
+_TITLE_AGAIN_CHARS = 300
 _XML_TARGET = re.compile(rb"\sTarget\s*=\s*[\"']([^\"'<>]*\.xml)[\"']")
 
 
@@ -601,15 +603,56 @@ def _stored_copy(data, number=lambda v: v) -> list[Any] | None:
     return [number(points[i]) if i in points else None for i in range(size)]
 
 
+def _date(value):
+    try:
+        return from_excel(value) if isinstance(value, float) else value
+    except (ValueError, OverflowError):         # no date that anybody can write
+        return value
+
+
 def _numbers(data) -> list[Any] | None:
     code = getattr(data, "formatCode", None)
-    dates = bool(code) and is_date_format(code)
-    return _stored_copy(data, lambda v: from_excel(v) if dates and isinstance(v, float) else v)
+    return _stored_copy(data, _date if code and is_date_format(code) else lambda v: v)
 
 
-def _source_values(wb, source) -> tuple[list[Any] | None, str | None]:
+class _TooLarge(Exception):
+    """The data of a chart is more than the charts of a workbook can still repeat."""
+
+
+def _length(value) -> int:
+    """How long a value is in the text of a chart, never too low."""
+    if isinstance(value, str):
+        return len(value) + 8
+    if isinstance(value, CellRichText):
+        return 2 * len(str(value)) + 8          # with the marks of struck-out text
+    if isinstance(value, int):
+        return 16 + value.bit_length() // 3
+    return 16 if not isinstance(value, float) or not value or 1e-9 < abs(value) < 1e12 else 340     # 1e300 is written out
+
+
+def _names_of_levels(cache, room: int) -> list[str] | None:
+    """Names with more than one level, "2026 / Jan". The name of a group stands at its
+    first place only. Its length counts for each place before anything is joined."""
+    levels = [{p.idx: p.v or "" for p in level.pt or [] if 0 <= p.idx < SPREADSHEET_MAX_ROWS} for level in cache.lvl or []]
+    size = min(max([getattr(cache, "ptCount", None) or 0, *(max(level) + 1 for level in levels if level)]), SPREADSHEET_MAX_ROWS)
+    for n, level in enumerate(levels):
+        places = [*sorted(level), size]
+        room -= 16 * size + sum(len(level[at]) * (end - at if n else 1) for at, end in zip(places, places[1:]))
+        if room < 0:
+            raise _TooLarge
+    columns = []
+    for n, level in enumerate(levels):
+        column = [level.get(i) for i in range(size)]
+        for i in range(1, size if n else 0):    # the first level has a name for each place
+            column[i] = column[i - 1] if column[i] is None else column[i]
+        columns.insert(0, column)
+    return [" / ".join(filter(None, names)) for names in zip(*columns)] or None
+
+
+def _source_values(wb, source, room: int) -> tuple[list[Any] | None, str | None]:
     """(values, reference) of one source of a series: the cells, else the copy in
-    the chart. The cells can be in another file or deleted."""
+    the chart. The cells can be in another file or deleted. Only ``_names_of_levels``
+    makes new texts, so only it needs ``room``."""
     if source is None:
         return None, None
     for name, copy in (("numRef", "numCache"), ("strRef", "strCache")):
@@ -620,25 +663,17 @@ def _source_values(wb, source) -> tuple[list[Any] | None, str | None]:
             return values if values is not None else (_numbers if name == "numRef" else _stored_copy)(stored), ref.f
     levels = getattr(source, "multiLvlStrRef", None)
     if levels is not None and levels.multiLvlStrCache is not None:
-        # The names of a group stand at its first place only: "2026" for Jan to Dec.
-        columns = []
-        for level in reversed(levels.multiLvlStrCache.lvl or []):
-            column = _stored_copy(level) or []
-            for i in range(1, len(column)):
-                column[i] = column[i - 1] if column[i] is None else column[i]
-            columns.append(column)
-        size = max(map(len, columns), default=0)
-        return [" / ".join(str(c[i]) for c in columns if i < len(c) and c[i] is not None) for i in range(size)] or None, levels.f
+        return _names_of_levels(levels.multiLvlStrCache, room), levels.f
     return _numbers(getattr(source, "numLit", None)) or _stored_copy(getattr(source, "strLit", None)), None
 
 
-def _series_data(wb, series) -> tuple[list[Any] | None, list[Any] | None, bool]:
+def _series_data(wb, series, room: int) -> tuple[list[Any] | None, list[Any] | None, bool]:
     """Return (values, categories, is_external)."""
     # Bar/line/pie series have `val` and `cat`; scatter/bubble series `yVal` and `xVal`.
-    values, ref = _source_values(wb, getattr(series, "val", None) or getattr(series, "yVal", None))
-    categories, _ = _source_values(wb, getattr(series, "cat", None))
+    values, ref = _source_values(wb, getattr(series, "val", None) or getattr(series, "yVal", None), room)
+    categories, _ = _source_values(wb, getattr(series, "cat", None), room)
     if categories is None:
-        categories, _ = _source_values(wb, getattr(series, "xVal", None))
+        categories, _ = _source_values(wb, getattr(series, "xVal", None), room)
     return values, categories, values is None and "[" in (ref or "")
 
 
@@ -673,12 +708,24 @@ def _unit_header(name: str, unit: str | None) -> str:
 
 def _render_charts(wb, chart, counts: Counts) -> list[str]:
     """One text for each kind in a chart: bars and a line are two charts in one frame,
-    each with its own series and often its own axis."""
-    kinds = getattr(chart, "_charts", None) or [chart]
-    return [_render_chart(wb, kind, counts, whole=chart) for kind in kinds if kind is chart or getattr(kind, "series", None)]
+    each with its own series and often its own axis. A strange chart must not cost the cells."""
+    texts = []
+    for kind in getattr(chart, "_charts", None) or [chart]:
+        if kind is chart or getattr(kind, "series", None):
+            try:
+                texts.append(_render_chart(wb, kind, counts, whole=chart, again=bool(texts)))
+            except Exception as e:  # noqa: BLE001
+                logger.warning("a chart cannot be read: %s", type(e).__name__)
+                texts.append("### Chart\n\nThis chart was not read. Open the file to see it.")
+    return texts
 
 
-def _render_chart(wb, chart, counts: Counts | None = None, whole=None) -> str:
+def _short(text: str | None) -> str | None:
+    """A title that stands in full at the first kind of its chart."""
+    return text[:_TITLE_AGAIN_CHARS] + "…" if text and len(text) > _TITLE_AGAIN_CHARS else text
+
+
+def _render_chart(wb, chart, counts: Counts | None = None, whole=None, again: bool = False) -> str:
     """Tabularize a chart: the chart IS a view of a table, so emit the table.
 
     Presentation intent (type, title, source range) survives in the heading
@@ -698,6 +745,8 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None) -> str:
     if ctype not in {"pie", "doughnut"}:
         x_label = _axis_label(chart, "x_axis") or whole and _axis_label(whole, "x_axis")
         y_label = _axis_label(chart, "y_axis")
+    if again:
+        title, x_label = _short(title), _short(x_label)
 
     series_list = list(getattr(chart, "series", None) or [])
     src = next((r for r in (_series_source_ref(s) for s in series_list) if r), None)
@@ -713,13 +762,17 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None) -> str:
     records = []  # (name, values, categories, is_external)
     for i, s in enumerate(series_list, 1):
         name = _series_name(wb, s, f"Series {i}")
-        values, categories, is_external = _series_data(wb, s)
-        records.append((name, values, categories, is_external))
-        cost = len(name) + sum(len(v) + 8 if isinstance(v, str) else 16
-                               for part in (values, categories) for v in part or ())
+        try:
+            values, categories, is_external = _series_data(wb, s, counts.chart_room)
+        except _TooLarge:
+            cost = counts.chart_room + 1
+        else:
+            records.append((name, values, categories, is_external))
+            cost = len(name) + len(x_label or "") + len(y_label or "") + sum(
+                map(_length, itertools.chain(values or (), categories or ())))
         if cost > counts.chart_room:
             logger.warning("the data of a chart is not repeated: it is too large")
-            lines += ["", "The data of this chart is too large to repeat. It is in the cells of the source."]
+            lines += ["", "The data of this chart is too large to repeat. It is in the source of the chart."]
             return "\n".join(lines)
         counts.chart_room -= cost
 
@@ -891,8 +944,10 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
         # wb.worksheets leaves out chart sheets; the names cover both kinds.
         for ws in (wb[name] for name in wb.sheetnames):
             for place, mark in pictures.get(ws.title, {}).items():
-                if ws[place].value == "#VALUE!":
-                    ws[place].value = mark
+                where = _ONE_CELL.fullmatch(place)
+                cell = getattr(ws, "_cells", {}).get((int(where[2]), column_index_from_string(where[1]))) if where else None
+                if cell is not None and cell.value == "#VALUE!":
+                    cell.value = mark
             sheet = read_cells(ws, formulas.get(ws.title), counts)
             sheet.charts = [text for chart in (getattr(ws, "_charts", None) or []) for text in _render_charts(wb, chart, counts)]
             sheets.append(sheet)
@@ -943,12 +998,15 @@ def _is_description(text: str) -> bool:
     return not _NO_DESCRIPTION.fullmatch(text)
 
 
+_ONE_CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
+
+
 def _rich_cells(xml: bytes) -> list[tuple[str, int]]:
     """(cell, number of its rich value) for the cells of a sheet that have one."""
     found = []
     for tag in re.finditer(rb"<(?:\w+:)?c\s([^<>]*)>", xml):
         if b"vm=" in tag[1]:
-            now = dict(re.findall(r"(\w+)=[\"']([^\"']*)", tag[1].decode("utf-8", "replace")))
+            now = dict(re.findall(r"(?:^|\s)(\w+)=[\"']([^\"']*)", tag[1].decode("utf-8", "replace")))
             if now.get("r") and now.get("vm", "").isdecimal():
                 found.append((now["r"], int(now["vm"])))
     return found

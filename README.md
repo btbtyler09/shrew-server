@@ -763,7 +763,8 @@ Notes on the shape:
   file, line by line, in its order: program code, one-line JSON and a tag such as
   `<tool_call>` stay as they are. Only HTML files and HTML mails are changed to Markdown first. The model
   gives the titles, keywords, `section_type`, metadata and summary. A table stays in the text
-  as it stands in the file, and is in `tables[]` too. No figures are listed. When the model fails on a block, the block's
+  as it stands in the file, and is in `tables[]` too. **For programs that read the answer:** `figures` and
+  `processing_log.missing_text` are always empty for these files. When the model fails on a block, the block's
   own text is the page. The page is in `fallback_page_numbers` and in
   `gates.fallback_pages`, and `processing_log.pages[]` has
   `"source": "file_text"` with the failure in `model_status`.
@@ -778,8 +779,7 @@ Notes on the shape:
     apart is added), or because it is white text or
     stands once in the header or footer place, or because only a few letters are
     missing ("dk" can be `$d_k$` in the answer), or because the line has a
-    formula. Addresses of links do not count as text. For a text file this list
-    is empty.
+    formula. Addresses of links do not count as text.
   - `picture_text` names the labels inside a figure that the answer does not
     have, for example the tags on a drawing or the numbers on the axis of a plot
     (at most 500; `picture_text_lines` is the full count). They are not lost

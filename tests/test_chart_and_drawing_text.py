@@ -156,3 +156,104 @@ def test_the_answer_says_at_its_start_how_many_pictures_it_leaves_out(tmp_path):
     book.save(tmp_path / "a.xlsx")
     text = _convert(tmp_path / "a.xlsx", tmp_path, Client('{"summary": "S"}'))["markdown"]
     assert text.index("Only 20 of 22 pictures of this workbook are in this answer.") < text.index("<table>")
+
+
+LEVELS = "<c:cat><c:multiLvlStrRef><c:f>[1]Gone!$A$1:$B$9</c:f><c:multiLvlStrCache>{}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"
+
+
+def point(place, text):
+    return f'<c:pt idx="{place}"><c:v>{text}</c:v></c:pt>'
+
+
+def with_categories(path, xml):
+    """The first series of the first chart gets these categories."""
+    def change(chart):
+        chart = chart.replace(b"<chartSpace ", b'<chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" ', 1)
+        return chart[:chart.index(b"<cat>")] + xml.encode() + chart[chart.index(b"</cat>") + 6:]
+    return changed(path, "xl/charts/chart1.xml", change)
+
+
+def peak(run):
+    """(result, most memory in MB)."""
+    import tracemalloc
+    tracemalloc.start()
+    try:
+        return run(), tracemalloc.get_traced_memory()[1] / 1e6
+    finally:
+        tracemalloc.stop()
+
+
+def test_names_with_two_levels(combined, tmp_path):
+    levels = f"<c:lvl>{point(0, 'Jan')}{point(1, 'Feb')}</c:lvl><c:lvl>{point(0, '2031')}</c:lvl>"
+    chart = read(with_categories(combined, LEVELS.format(levels)), tmp_path)[0].charts[0]
+    assert "| 2031 / Jan | 5 |" in chart and "| 2031 / Feb | 8 |" in chart
+
+
+@pytest.mark.parametrize("levels", [
+    f"<c:lvl>{point(0, 'y')}{point(9999, 'y')}</c:lvl><c:lvl>{point(0, 'x' * 100_000)}</c:lvl>",
+    f"<c:lvl>{point(9999, 'y')}</c:lvl>" * 3000,
+], ids=["a long name", "many levels"])
+def test_names_with_levels_are_counted_before_they_are_joined(combined, tmp_path, levels):
+    path = with_categories(combined, LEVELS.format(levels))
+    sheets, used = peak(lambda: read(path, tmp_path))
+    assert "too large to repeat" in sheets[0].charts[0] and "| Feb | 885.5 |" in sheets[0].charts[1]
+    assert used < 100
+
+
+def test_the_title_of_an_axis_is_counted_for_each_series(combined, tmp_path):
+    def change(chart):
+        chart = chart.replace(b">Count<", b">" + b"x" * 100_000 + b"<", 1)
+        start, end = chart.index(b"<ser>"), chart.index(b"</ser>") + 6
+        return chart[:start] + chart[start:end] * 2000 + chart[end:]
+    path = changed(combined, "xl/charts/chart1.xml", change)
+    sheets, used = peak(lambda: read(path, tmp_path))
+    assert "too large to repeat" in sheets[0].charts[0] and used < 200
+
+
+def test_the_title_of_a_chart_is_counted_for_each_of_its_kinds(combined, tmp_path):
+    def change(chart):
+        chart = chart.replace(b"Leaks and cost", b"x" * 100_000, 1)
+        start, end = chart.index(b"<lineChart>"), chart.index(b"</lineChart>") + 12
+        return chart[:start] + chart[start:end] * 2000 + chart[end:]
+    path = changed(combined, "xl/charts/chart1.xml", change)
+    sheets, used = peak(lambda: read(path, tmp_path))
+    assert "| Feb | 8 |" in sheets[0].charts[0]
+    assert sum(map(len, sheets[0].charts)) < 60_000_000 and used < 400
+
+
+def test_a_number_that_is_no_date_stays_a_number(combined, tmp_path):
+    numbers = f"<c:cat><c:numLit><c:formatCode>yyyy-mm-dd</c:formatCode>{point(0, '1e300')}{point(1, '46023')}</c:numLit></c:cat>"
+    chart = read(with_categories(combined, numbers), tmp_path)[0].charts[0]
+    assert "| 2026-01-01 | 8 |" in chart and "0 | 5 |" in chart
+
+
+def test_the_length_of_a_value_is_never_too_low():
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+    old = InlineFont(strike=True)
+    rich = CellRichText(*[part for n in range(50) for part in (TextBlock(old, "12"), "ab")])
+    for value in (None, True, 5, 5.5, 1e300, -1e300, 1e-300, 10 ** 400, 123456.123456789, "", "P-5", rich):
+        assert len(spreadsheet_extract._stringify(value)) <= spreadsheet_extract._length(value), value
+
+
+def test_a_chart_that_cannot_be_read_costs_no_cell(combined, tmp_path, monkeypatch):
+    def broken(*args):
+        raise TypeError
+    monkeypatch.setattr(spreadsheet_extract, "_series_data", broken)
+    sheet, = read(combined, tmp_path)
+    assert sheet.rows[1] == ["Jan", "5", "558.5"]
+    assert ["was not read" in chart for chart in sheet.charts] == [True, True]
+
+
+@pytest.mark.parametrize("place", ['r="A1" q:r="A1:Z20000"', 'q:r="A1:Z20000" r="A1"'])
+def test_the_place_of_a_picture_is_one_cell(tmp_path, place):
+    path = with_rich_values(tmp_path, '<s t="_localImage"><k n="Text"/></s>', ["<rv s='0'><v>photo1.png</v></rv>"])
+    changed(path, "xl/worksheets/sheet1.xml", lambda x: x.replace(b"<sheetData>", b'<sheetData xmlns:q="q">').replace(b'r="A1"', place.encode(), 1))
+    assert read(path, tmp_path)[0].rows == [["[picture]"], ["#VALUE!"]]
+
+
+@pytest.mark.parametrize("place", ["A1:Z20000", "A", "7", "A0", "ZZZZ1", "", "B5", "A1048577999", "Sheet!A1"])
+def test_a_strange_place_of_a_picture_changes_nothing(tmp_path, monkeypatch, place):
+    path = with_rich_values(tmp_path, "<s/>", ["<rv s='0'/>"])
+    monkeypatch.setattr(spreadsheet_extract, "_pictures_in_cells", lambda path: {"Sheet": {place: "[picture]"}})
+    assert read(path, tmp_path)[0].rows == [["#VALUE!"], ["#VALUE!"]]
