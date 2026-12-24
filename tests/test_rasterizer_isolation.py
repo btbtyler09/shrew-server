@@ -112,3 +112,34 @@ def test_high_page_count_repeated_rasterization(tmp_path):
         assert total == 200
         assert len(page_images) == 200
         assert len(dims) == 200
+
+
+@pytest.mark.parametrize("crashes, tries, works", [(0, 1, True), (1, 2, True), (9, 2, False)])
+def test_libreoffice_gets_a_second_try_after_a_crash(tmp_path, crashes, tries, works):
+    """It crashes by chance, mostly at the first start in a fresh container ("terminate
+    called after throwing ... Unspecified Application Error"), and the document failed."""
+    from app import rasterizer
+    log, program = tmp_path / "log", tmp_path / "office"
+    program.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nif [ $(wc -l < "{log}") -le {crashes} ]; then\n'
+                       '  echo "Unspecified Application Error" >&2; exit 134\nfi\n')
+    program.chmod(0o755)
+
+    def convert():
+        rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=30, binary=str(program))
+    if works:
+        convert()
+    else:
+        with pytest.raises(RuntimeError, match="Unspecified Application Error"):
+            convert()
+    calls = log.read_text().splitlines()
+    assert len(calls) == tries and len(set(calls)) == tries         # each try has a profile of its own
+
+
+def test_libreoffice_gets_no_second_try_after_the_time_limit(tmp_path):
+    from app import rasterizer
+    log, program = tmp_path / "log", tmp_path / "office"
+    program.write_text(f'#!/bin/sh\necho x >> "{log}"\nsleep 30\n')
+    program.chmod(0o755)
+    with pytest.raises(RuntimeError, match="timed out"):
+        rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=1, binary=str(program))
+    assert log.read_text() == "x\n"

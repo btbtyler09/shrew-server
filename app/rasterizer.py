@@ -240,8 +240,23 @@ def warn_without_fonts() -> None:
 _LO_NEEDS_BYTES = 32 * 2 ** 20
 
 
+class _LibreOfficeCrash(RuntimeError):
+    """LibreOffice ended with an error of its own, before the time limit."""
+
+
 def run_libreoffice(convert_to: str, src_path: str, outdir: str,
                     timeout: float = 120.0, binary: str = "libreoffice") -> None:
+    """Run one LibreOffice conversion, and once more with a new profile when it
+    crashes: about 1 of 100 first conversions in a fresh container ends with
+    "Unspecified Application Error", and the same file works in the next try."""
+    try:
+        _run_libreoffice_once(convert_to, src_path, outdir, timeout, binary)
+    except _LibreOfficeCrash as e:
+        logger.warning("%s; trying once more", str(e).strip()[:300])
+        _run_libreoffice_once(convert_to, src_path, outdir, timeout, binary)
+
+
+def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: float, binary: str) -> None:
     """Run ONE isolated LibreOffice headless conversion. Shared by the
     office→pdf, xls/ods→xlsx, and rtf→txt call sites.
 
@@ -286,7 +301,7 @@ def run_libreoffice(convert_to: str, src_path: str, outdir: str,
         if proc.returncode != 0:
             if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES:
                 raise OSError(errno.ENOSPC, "no room for the LibreOffice conversion")
-            raise RuntimeError(
+            raise _LibreOfficeCrash(
                 f"LibreOffice conversion failed for {basename}. Make sure that the file opens, then "
                 f"convert it again. Details: {err}")
     finally:
