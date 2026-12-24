@@ -350,3 +350,29 @@ def test_the_own_text_of_a_drawing_has_its_title_line():
 def test_text_in_a_description_only_is_missing(data):
     """The Markdown does not show the description of a table or a figure."""
     assert _missing(_lines("End of the table with sixty rows.", "47"), data) == [("End of the table with sixty rows.", True)]
+
+
+_CLAUSES = ["7.1 The safety manager keeps the signed originals in the project folder before the next gate of the plan.",
+            "7.2 The design lead compares the plan with the installed quantities at the end of each reporting period.",
+            "2.7 The cost engineer reports each deviation of more than 12 days within the limits of this plan to the owner.",
+            "1.12 The quality manager closes 7 points with the owner and sends a copy of 2 lists to the project controls."]
+
+
+@pytest.mark.parametrize("line, lost", [(0, "7.1 "), (1, "7.2 "), (2, "2.7 "), (3, "1.12 "), (2, " 12"), (3, " 7"), (3, " 2")])
+def test_a_lost_number_is_named_although_its_digits_are_on_the_page(line, lost):
+    """The words of the line are all there, and "7" and "2" stand in other lines."""
+    answer = list(_CLAUSES)
+    answer[line] = answer[line].replace(lost, "", 1)
+    data = {"semantic_chunks": [{"title": "", "content": "\n\n".join(answer)}]}
+    check = check_page([{"text": t, "kind": "body"} for t in _CLAUSES], data)
+    assert [(f["text"], f["sure"]) for f in check.lines] == [(_CLAUSES[line], False)]
+
+
+@pytest.mark.parametrize("answer", [
+    "## 7.2 The design lead\n\ncompares the plan with the installed quantities at the end of each reporting period.",
+    "**7.2** The design lead compares the plan with the *installed* quantities at the end of each reporting period.",
+    "7.2\n\nThe design lead compares the plan with installed quantities at the end of each reporting period.",
+])
+def test_a_number_that_stands_there_in_another_form_is_not_named(answer):
+    check = check_page([{"text": _CLAUSES[1], "kind": "body"}], {"semantic_chunks": [{"title": "", "content": answer}]})
+    assert check.lines == []

@@ -118,9 +118,24 @@ class PageIndex:
             return MISSING if sure else DOUBTFUL
         triples = list(zip(parts, parts[1:], parts[2:]))
         same = sum(t in self.triples for t in triples)
-        if triples and same >= _MIN_SAME_ORDER * len(triples) and not any(c.isdigit() for w in gone for c in w):
+        if triples and same >= _MIN_SAME_ORDER * len(triples) and self._has_numbers(parts):
             return PRESENT
         return DOUBTFUL
+
+    def _has_numbers(self, parts: list[str]) -> bool:
+        """Each number of the line stands in the page as a whole ("7", "2" for
+        7.2), beside the word before or after it. Its digits alone prove nothing."""
+        start = 0
+        while start < len(parts):
+            end = start
+            while end < len(parts) and any(c.isdigit() for c in parts[end]):
+                end += 1
+            if end > start:
+                sides = [parts[max(start - 1, 0):end], parts[start:end + 1]]
+                if not any(f" {' '.join(side)} " in self.spaced for side in sides if len(side) > end - start or len(parts) == end - start):
+                    return False
+            start = end + 1
+        return True
 
 
 ADDED_TITLE = "From the file's own text: left out by the conversion"
