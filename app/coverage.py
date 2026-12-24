@@ -321,38 +321,45 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     return PageCheck(True, found, gone / size if size and (backed or not picture) else 0.0, labels)
 
 
+def _same_on_each_page(text: str, n: int) -> set[str]:
+    """What a running header with this text has in common on all its pages: the text, or
+    the text without the one number that grows with the pages. Other digits are content:
+    "UC = 0.4988" and "UC = 0.5120" are two results, not one header."""
+    forms = {text}
+    if _PAGE_NUMBER.search(text):
+        forms.add(re.sub(r"\d+", "#", text))
+    for number in list(re.finditer(r"\d{1,9}", text))[:8]:
+        forms.add(f"{text[:number.start()]}#{int(number[0]) - n}#{text[number.end():]}")
+    return forms
+
+
 def single_margin_lines(pages: dict[int, list[dict]]) -> None:
     """Settle what is a running header or footer.
 
     A line just inside the page that stands at the same place on three pages or
-    more, or on both pages of a document with two, is one too: its kind becomes
-    "margin". A line in the header or footer place that stands on one page only,
-    and has no page number, is perhaps text of the page: its kind becomes "once"."""
-    def key(line):
-        return re.sub(r"\d+", "#", line["text"])
-
-    def spots(line):
-        """The text with its height on the page, and the next step up and down."""
-        y = line["at"][1]
-        return [(key(line), y // 10 + step) for step in (-1, 0, 1)]
-    near = {id(line): n for n, lines in pages.items() for line in lines
-            if line["kind"] == "body" and line.get("at") and not 120 < line["at"][1] < 880}
-    where: dict[tuple, set] = {}
-    for n, lines in pages.items():
-        for line in lines:
-            if id(line) in near:
-                for spot in spots(line):
-                    where.setdefault(spot, set()).add(n)
-    for lines in pages.values():
-        for line in lines:
-            if id(line) in near and len(where[spots(line)[1]]) >= min(3, max(2, len(pages))):
+    more, with a page of them near by, or on both pages of a document with two, is
+    one too: its kind becomes "margin". A line in the header or footer place that
+    stands on one page only, and has no page number, is perhaps text of the page:
+    its kind becomes "once"."""
+    order = {n: i for i, n in enumerate(sorted(pages))}
+    near = [(n, line) for n, lines in pages.items() for line in lines
+            if line["kind"] == "body" and line.get("at") and not 120 < line["at"][1] < 880]
+    where: dict[tuple, set] = {}            # the text with its height on the page, and the next step up and down
+    for n, line in near:
+        for form in _same_on_each_page(line["text"], n):
+            for step in (-1, 0, 1):
+                where.setdefault((form, line["at"][1] // 10 + step), set()).add(order[n])
+    for n, line in near:
+        for form in _same_on_each_page(line["text"], n):
+            found, i = where[form, line["at"][1] // 10], order[n]
+            if len(found) >= min(3, max(2, len(pages))) and not found.isdisjoint((i - 2, i - 1, i + 1, i + 2)):
                 line["kind"] = "margin"
-    margin = [(key(line), n) for n, lines in pages.items() for line in lines if line["kind"] == "margin"]
-    count = Counter(k for k, _ in set(margin))
-    for lines in pages.values():
-        for line in lines:
-            if line["kind"] == "margin" and count[key(line)] == 1 and not _PAGE_NUMBER.search(line["text"]):
-                line["kind"] = "once"
+                break
+    margin = [(n, line) for n, lines in pages.items() for line in lines if line["kind"] == "margin"]
+    count = Counter(form for n, form in {(n, form) for n, line in margin for form in _same_on_each_page(line["text"], n)})
+    for n, line in margin:
+        if not _PAGE_NUMBER.search(line["text"]) and all(count[form] == 1 for form in _same_on_each_page(line["text"], n)):
+            line["kind"] = "once"
 
 
 def own_text(lines: list[dict]) -> str:

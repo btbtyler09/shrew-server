@@ -424,3 +424,34 @@ def test_a_page_number_in_the_frame_of_a_page_that_is_only_a_drawing_is_named():
     lines = [_placed("PMP-101", 300, 300), {**_placed("Sheet 2 of 5", 800, 930), "kind": "margin"}]
     check = check_page(lines, {"semantic_chunks": [], "figures": [{"bbox": [10, 10, 990, 990], "caption": None}]})
     assert check.lines == [{"text": "PMP-101", "sure": True}] and check.labels == ["Sheet 2 of 5"]
+
+
+def _kinds(rows, y=89, kind="body"):
+    """The kind of the first line on each page; a page has a title in its place too."""
+    pages = {n: [{**_placed(text, 100, y), "kind": kind}, _placed(f"Text of page {n} in the middle", 100, 500)]
+             for n, text in rows.items()}
+    single_margin_lines(pages)
+    return [lines[0]["kind"] for lines in pages.values()]
+
+
+def test_results_at_the_top_of_many_pages_are_no_running_header():
+    """In a report of 107 pages, "UC = 0.4988 -" was lost and not named: other pages
+    begin with such a result too, and only the digits are different."""
+    results = {n: f"UC = 0.{value} -" for n, value in ((12, 4988), (31, 5120), (56, 3907), (72, 4988), (90, 6120))}
+    assert _kinds(results) == ["body"] * 5
+    assert _kinds(results, y=40, kind="margin") == ["margin", "once", "once", "margin", "once"]
+
+
+@pytest.mark.parametrize("header", ["Pump report 2031, Rev 3", "Sheet P-{n}", "Report 4711 / {n}", "Part 2 - {n} of 40"])
+def test_a_header_whose_number_grows_with_the_pages_is_a_running_header(header):
+    assert _kinds({n: header.format(n=n + 6) for n in range(1, 6)}) == ["margin"] * 5
+    assert _kinds({n: header.format(n=n + 6) for n in range(1, 6)}, y=40, kind="margin") == ["margin"] * 5
+
+
+def test_the_same_result_on_pages_far_apart_is_no_running_header():
+    rows = {n: "UC = 0.30 -" if n in (12, 31, 56, 72) else f"{n * 7 % 5}. Beam B{n * 3}" for n in range(1, 81)}
+    assert set(_kinds(rows)) == {"body"}
+
+
+def test_headers_of_left_and_right_pages_are_running_headers():
+    assert set(_kinds({n: "Pump report" if n % 2 else "Site North" for n in range(1, 9)})) == {"margin"}
