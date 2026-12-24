@@ -639,6 +639,10 @@ def _caption_placeholders(doc: dict) -> dict[str, str]:
     return found
 
 
+# A title of only these words is the model's label for a caption, not a heading.
+_CAPTION_LABELS = {"caption", "figure", "photo", "image", "picture"}
+
+
 def synthesize_markdown(doc: dict) -> str:
     """Deterministic reconstruction of a document's markdown, one block per
     page wrapped in ``<page N> ... </page N>`` tags (matching the legacy
@@ -673,7 +677,7 @@ def synthesize_markdown(doc: dict) -> str:
                 # repeated; a heading of its own and other text stay.
                 caption = fig.get("caption") or ""
                 title = chunk.get("title") or ""
-                there = coverage.words(caption)
+                there = _CAPTION_LABELS.union(coverage.words(caption))
                 own = [w for w in coverage.words(title) if w not in there]
                 if len(own) > 1 or own and not any(w.startswith(own[0]) for w in there):    # a cut title ends in half a word
                     parts.append(f"## {title}")

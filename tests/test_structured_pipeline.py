@@ -957,6 +957,7 @@ def test_a_table_without_a_caption_has_no_empty_line_above():
 
 @pytest.mark.parametrize("title, shown", [
     ("Attention Visualizations", True), ("Results", True),
+    ("Caption", False), ("Photo caption", False),   # the model's label, not a heading of the file
     ("Figure 3: An example of the pump", False),
     ("Figure 3: An example of the pu", False),       # the model cuts a long title
     ("Figure 3", False),
