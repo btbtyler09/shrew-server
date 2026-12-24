@@ -770,7 +770,10 @@ Notes on the shape:
   model reads a picture of it. A number that differs from the file only in
   look-alike characters (`0 O Q C o`, `1 l I i`, `5 S s`, `8 B`, `2 Z z`, `6 G`)
   gets the spelling of the file, when the whole line stands at this place and
-  only one spelling is possible. `restored` lists each change. The text of
+  only one spelling is possible. In a table row a number of 8 characters or
+  more can also differ in up to two other characters, when the row fits this
+  line of the file and no other, two other entries are exactly the same, and no
+  similar number stands in the file. `restored` lists each change. The text of
   pictures is never changed, and PDFs have no such correction.
   `SHREW_FIDELITY_CORRECT=0` keeps flags but disables correction;
   `SHREW_FIDELITY=0` disables the whole layer.
@@ -825,6 +828,11 @@ a worker that dies drops its flock, and its leases are pruned rather than
 counted, so no stale count survives a crash or restart. `vlm.in_flight` is
 the live machine-wide count of VLM calls holding a slot of the cross-process
 `VLM_CONCURRENCY` gate. Reading `/health` never triggers model inference.
+
+When a folder gives no answer within 1 second (a disk that stands still),
+`/health` shows the last known state, and `concurrency.no_answer_from` names
+it: `conversions` and `vlm` (the lease directory), `active` (the telemetry
+directory). The field is absent otherwise.
 
 `conversions.active` lists each in-flight run's live progress, so a long
 document (hundreds/thousands of pages) can be watched in real time:

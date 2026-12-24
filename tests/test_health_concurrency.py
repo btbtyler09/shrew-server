@@ -488,3 +488,73 @@ def test_a_telemetry_disk_that_stands_still_does_not_stop_the_server(api_client,
     assert health.status_code == 200 and waited < 5
     assert health.json()["concurrency"]["conversions"]["running"] == 1
     assert document.status_code == 200
+
+
+def test_folders_that_stand_still_do_not_stop_the_server(api_client, monkeypatch):
+    """Lease files and telemetry can be on a disk. While it stands still, documents
+    and streams wait, /health answers, and afterwards everybody gets an answer."""
+    from app import concurrency, telemetry
+    monkeypatch.setattr(server_module, "_pipeline_gate", threading.Semaphore(3))
+    fake = _BlockingPipeline()
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+    disk = threading.Event()
+    disk.set()
+    for module in (concurrency, telemetry):
+        def stands_still(*args, _dir=module._dir):
+            disk.wait(12)
+            return _dir(*args)
+        monkeypatch.setattr(module, "_dir", stands_still)
+
+    async def ask(client):
+        both = ("/v1/convert", "/v1/convert/stream")
+        running = [asyncio.ensure_future(client.post(url, files=_upload_png())) for url in both]
+        while (await client.get("/health")).json()["concurrency"]["conversions"]["running"] < 2:
+            await asyncio.sleep(0.05)
+        disk.clear()
+        waiting = [asyncio.ensure_future(client.post(url, files=_upload_png())) for url in both * 3]
+        times, answers = [], []
+        for _ in range(3):
+            start = time.time()
+            answers.append(await client.get("/health"))
+            times.append(time.time() - start)
+        fake.release.set()
+        disk.set()
+        return times, answers, await asyncio.gather(*running, *waiting)
+    ((times, answers, documents),), _ = _ask_together([ask])
+    assert max(times) < 3 and {a.status_code for a in answers} == {200}
+    counts = answers[-1].json()["concurrency"]
+    assert counts["conversions"]["running"] == 2            # the last known state
+    assert counts["no_answer_from"] == ["conversions", "vlm", "active"]
+    assert [d.status_code for d in documents] == [200] * 8
+    assert all("# ok" in d.text or '"markdown"' in d.text for d in documents)
+    assert _conversions(api_client) == {"running": 0, "queued": 0}
+    assert "no_answer_from" not in api_client.get("/health").json()["concurrency"]
+
+
+def test_a_client_that_leaves_during_the_upload_leaves_no_file(api_client, monkeypatch, tmp_path):
+    from app import concurrency
+    disk, asked, was = threading.Event(), threading.Event(), concurrency._dir
+
+    def stands_still():
+        asked.set()
+        disk.wait(10)
+        return was()
+    kept = []
+    save = server_module._save_upload
+    monkeypatch.setattr(server_module, "_save_upload", lambda f: kept.append(save(f)) or kept[-1])
+    monkeypatch.setattr(concurrency, "_dir", stands_still)
+
+    async def leave(client):
+        request = asyncio.ensure_future(client.post("/v1/convert", files=_upload_png()))
+        while not asked.is_set():
+            await asyncio.sleep(0.05)
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+        disk.set()
+        for _ in range(100):
+            if not os.path.exists(kept[0]):
+                break
+            await asyncio.sleep(0.05)
+    _ask_together([leave])
+    assert len(kept) == 1 and not os.path.exists(kept[0])
+    assert _conversions(api_client) == {"running": 0, "queued": 0}

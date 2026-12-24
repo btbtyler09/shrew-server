@@ -1,5 +1,7 @@
 """Word and PowerPoint: the server has the text of the file, the model reads a picture of it. All numbers are made up."""
 
+import json
+
 import pytest
 
 from app import rasterizer
@@ -96,6 +98,11 @@ def test_a_row_with_a_second_number_that_differs_in_another_character():
     (["7 seal KX41-9907-A 5 bar", "7 seal KV41-9907-A 5 bar"], [["7", "seal", "KY41-9907-A", "5 bar"]], []),
     # The line stands in the answer already: this row is from a picture.
     (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KX41-9907-A", "5 bar"], ["7", "seal", "KY41-9907-A", "5 bar"]], []),
+    # Two parts of one table, one read as the other: both numbers stand in the file.
+    (["7 seal KX41-9907-A 5 bar", "8 seal KX41-9908-A 6 bar"],
+     [["7", "seal", "KX41-9908-A", "5 bar"], ["8", "seal", "KX41-9908-A", "6 bar"]], []),
+    (["7 seal KX41-9907-A 5 bar", "8 seal KX41-9918-A 6 bar"],
+     [["7", "seal", "KX41-9918-A", "5 bar"], ["8", "seal", "KX41-9907-A", "6 bar"]], []),
     # A sign is left beside the number: the new number would stand next to it.
     (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KX41-9907-", "5 bar"]], []),
     (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "/KY41-9907-A", "5 bar"]], []),
@@ -144,3 +151,19 @@ def test_only_office_files_are_corrected_and_the_answer_names_each_change(tmp_pa
     assert (ROW in answer["markdown"]) is changed
     restored = answer["processing_log"].get("fidelity", {}).get("restored", [])
     assert restored == ([{"page": 1, "old": "OB-1O", "new": "OB-10"}] if changed else [])
+
+
+def test_a_part_read_as_another_part_of_the_table_is_named_and_not_changed(tmp_path, monkeypatch):
+    file_rows = ["7 seal KX41-9907-A 5 bar", "8 seal KX41-9908-A 6 bar"]
+    monkeypatch.setattr(rasterizer, "run_libreoffice",
+                        lambda to, src, out, **k: _pdf(tmp_path / "out" / "a.pdf", [[*BODY, *file_rows]]))
+    path = tmp_path / "a.docx"
+    path.write_bytes(b"x")
+    answer = json.loads(_reply(BODY))
+    answer["tables"] = page(rows=[["7", "seal", "KX41-9908-A", "5 bar"], ["8", "seal", "KX41-9908-A", "6 bar"]])["tables"]
+    answer["tables"][0].update(table_id="1", description="Seals")
+    result = _convert(path, tmp_path, Client(json.dumps(answer)))
+    log = result["processing_log"]
+    assert not log["fidelity"].get("restored")
+    assert "KX41-9908-A</td><td>5 bar" in result["markdown"]
+    assert [m["text"] for m in log["missing_text"]] == [file_rows[0]]

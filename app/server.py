@@ -438,24 +438,29 @@ def _fallback_health() -> dict:
             "max_long_edge": fb.FALLBACK_MAX_LONG_EDGE}
 
 
-_live_pool = _ThreadPoolExecutor(max_workers=1, thread_name_prefix="shrew-live")
-_live_asked: list = []
+# What /health reads from folders. Lease files and telemetry can be on a disk, and
+# a disk can stand still: one thread for each question, and /health does not wait
+# longer than HEALTH_WAIT_S. It then shows the last known state.
+_folder_pool = _ThreadPoolExecutor(max_workers=4, thread_name_prefix="shrew-folder")
+_folder_asked: dict = {}
+_folder_known: dict = {}
 
 
-async def _live_runs() -> list[dict]:
-    """The runs in progress, from the telemetry folder. It can be on a disk, and a
-    disk can stand still: /health then answers without them."""
+async def _from_folder(name: str, read, nothing):
+    """(value, True), or (the last known value, False) without an answer in time."""
     loop = asyncio.get_running_loop()
-    if not _live_asked or _live_asked[0] is not loop or _live_asked[1].done():
-        _live_asked[:] = [loop, loop.run_in_executor(_live_pool, _tel.read_live)]
+    asked = _folder_asked.get(name)
+    if asked is None or asked[0] is not loop or asked[1].done():
+        asked = _folder_asked[name] = (loop, loop.run_in_executor(_folder_pool, read))
     try:
-        return await asyncio.wait_for(asyncio.shield(_live_asked[1]), HEALTH_WAIT_S)
+        _folder_known[name] = await asyncio.wait_for(asyncio.shield(asked[1]), HEALTH_WAIT_S)
+        return _folder_known[name], True
     except Exception as e:  # noqa: BLE001 — /health must never fail on this
-        logger.warning(f"live telemetry read failed: {type(e).__name__}")
-        return []
+        logger.warning(f"/health: no answer for {name}: {type(e).__name__}")
+        return _folder_known.get(name, nothing), False
 
 
-def _concurrency_health(live: list[dict]) -> dict:
+async def _concurrency_health() -> dict:
     """Non-secret capacity + live activity for /health. The pipeline gate is
     PER WORKER (uvicorn workers are separate processes), so its effective
     limit multiplies by the worker count. The VLM gate is CROSS-PROCESS
@@ -470,13 +475,12 @@ def _concurrency_health(live: list[dict]) -> dict:
         workers = int(os.environ.get("SHREW_WORKERS", "1") or 1)
         pl = int(os.environ.get("PIPELINE_CONCURRENCY", "3"))
         vl = int(os.environ.get("VLM_CONCURRENCY", "4"))
-    try:
-        conversions = _leases.snapshot()
-        in_flight = _leases.vlm_in_flight()
-    except Exception as e:  # noqa: BLE001 — /health must never fail on this
-        logger.warning(f"lease snapshot failed: {e}")
-        conversions = {"running": 0, "queued": 0}
-        in_flight = 0
+    asked = {"conversions": (_leases.snapshot, {"running": 0, "queued": 0}),
+             "vlm": (_leases.vlm_in_flight, 0),
+             "active": (lambda: _tel.read_live(), [])}
+    answers = await asyncio.gather(*(_from_folder(name, *question) for name, question in asked.items()))
+    (conversions, in_flight, live), late = [value for value, _ in answers], [
+        name for name, (_, answered) in zip(asked, answers) if not answered]
     # Live in-flight run telemetry (GitLab #24): phase + progress + RSS for
     # each running conversion, so a long book can be watched in real time.
     # Content-free; advisory (a live worker's own liveness is not proven).
@@ -488,13 +492,14 @@ def _concurrency_health(live: list[dict]) -> dict:
         "pipeline": {"per_worker_limit": pl, "effective_limit": workers * pl},
         "vlm": {"limit": vl, "cross_process": True, "in_flight": in_flight},
         "conversions": conversions,
+        **({"no_answer_from": late} if late else {}),
     }
 
 
 @app.get("/health")
 async def health():
-    concurrency = _concurrency_health(await _live_runs())
-    scratch = _scratch.status()
+    concurrency = await _concurrency_health()
+    scratch, _ = await _from_folder("scratch", _scratch.status, {})
     unavailable = []
     vlm = VLMClient(base_url=_config.vlm_url, model=_config.vlm_model, api_key=_config.api_key)
     if not await _is_ready(vlm, HEALTH_WAIT_S):
@@ -699,6 +704,47 @@ def _resolve_model(model_field: Optional[str]) -> tuple[str, str, Optional[str]]
     return _config.vlm_url, model_field or _config.vlm_model, _config.api_key
 
 
+# The file work of a request (upload, work folder, lease file) has threads of its
+# own: when a folder stands still, the request waits and not the server.
+_file_pool = _ThreadPoolExecutor(max_workers=8, thread_name_prefix="shrew-files")
+
+
+def _remove(tmp_path: str, output_dir: str | None, lease=None) -> None:
+    if lease is not None:
+        lease.release()
+    if os.path.exists(tmp_path):
+        os.unlink(tmp_path)
+    if output_dir:
+        shutil.rmtree(output_dir, ignore_errors=True)
+
+
+def _take_in(upload: UploadFile) -> tuple:
+    """(upload, work folder, lease, file class) of a new request."""
+    tmp_path, output_dir = _save_upload(upload), None
+    try:
+        output_dir = tempfile.mkdtemp(prefix="shrew_")
+        # Activity lease: queued now, running when the pipeline gate is acquired,
+        # released by whichever clean-up runs.
+        return tmp_path, output_dir, _leases.new_lease(), classify_file(tmp_path)
+    except Exception as e:
+        _remove(tmp_path, output_dir)
+        if _scratch.is_full_error(e):
+            raise HTTPException(status_code=507, detail=_scratch.FULL_DETAIL) from e
+        raise
+
+
+async def _admit(upload: UploadFile) -> tuple:
+    taken = asyncio.get_running_loop().run_in_executor(_file_pool, _take_in, upload)
+    try:
+        return await asyncio.shield(taken)
+    except asyncio.CancelledError:      # the client left: remove what is still being made
+        def drop(done):
+            if not done.cancelled() and done.exception() is None:
+                _file_pool.submit(_remove, *done.result()[:3])
+        taken.add_done_callback(drop)
+        raise
+
+
 def _run_id(path: str) -> str:
     """A stable, content-DERIVED id for a run — never the filename. Cheap: file
     size plus the first 64 KiB, so the same document correlates across retries
@@ -814,16 +860,8 @@ async def convert(
         if not await _is_ready(shrew_vlm):
             return JSONResponse(status_code=503, content={"error": "Shrew VLM server unavailable"})
 
-    tmp_path = _save_upload(file)
-    try:
-        output_dir = tempfile.mkdtemp(prefix="shrew_")
-    except Exception as e:
-        os.unlink(tmp_path)
-        if _scratch.is_full_error(e):
-            raise HTTPException(status_code=507, detail=_scratch.FULL_DETAIL) from e
-        raise
-
-    skip_chunking = classify_file(tmp_path) in _SKIP_CHUNKING_CLASSES
+    tmp_path, output_dir, lease, file_class = await _admit(file)
+    skip_chunking = file_class in _SKIP_CHUNKING_CLASSES
 
     # try encloses the semaphore acquisition: a request cancelled while
     # QUEUED (client gone, server shutdown) must still clean its upload and
@@ -873,10 +911,6 @@ async def convert(
             await asyncio.sleep(0.1)
         return True
 
-    # Activity lease: queued now (admitted, waiting for the gate); running
-    # after the gate is acquired; released in the finally regardless of
-    # completion, failure, cancellation, or disconnect.
-    lease = _leases.new_lease()
     # The watcher covers the QUEUED phase too: a disconnect or deadline while
     # waiting for capacity must release the slot, not hold it.
     watcher = asyncio.ensure_future(_watch_cancel())
@@ -885,7 +919,6 @@ async def convert(
         acquired = await _acquire_pipeline_gate()
         if not acquired:
             raise CancelledException()
-        lease.mark_running()
         loop = asyncio.get_running_loop()
         config = PipelineConfig(
             vlm_url=vlm_url,
@@ -905,7 +938,7 @@ async def convert(
         )
 
         def _convert(trace):
-            if pipeline_mode in _STRUCTURED_MODES and classify_file(tmp_path) in _STRUCTURED_ELIGIBLE_CLASSES:
+            if pipeline_mode in _STRUCTURED_MODES and file_class in _STRUCTURED_ELIGIBLE_CLASSES:
                 return run_structured_pipeline(
                     tmp_path, output_dir, config,
                     raw=(pipeline_mode == "raw"),
@@ -927,6 +960,7 @@ async def convert(
             # keyed by a cheap content hash (never the filename), records only
             # server state + failure evidence. A NullTrace stands in if disabled.
             # Written in this thread only: each line waits for the disk.
+            lease.mark_running()
             trace = _tel.new_trace(_run_id(tmp_path), sample_interval_s=_tel_sample_s())
             status = "failed"
             try:
@@ -995,10 +1029,9 @@ async def convert(
         watcher.cancel()
         if acquired:
             _pipeline_gate.release()
-        lease.release()
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-        shutil.rmtree(output_dir, ignore_errors=True)
+        # A folder that stands still does not hold back a finished answer for long.
+        await asyncio.wait([asyncio.get_running_loop().run_in_executor(
+            _file_pool, _remove, tmp_path, output_dir, lease)], timeout=1.0)
 
 
 @app.post("/v1/convert/stream")
@@ -1055,34 +1088,14 @@ async def convert_stream(
         if not await _is_ready(shrew_vlm):
             raise HTTPException(status_code=503, detail="Shrew VLM server unavailable")
 
-    tmp_path = _save_upload(file)
-    try:
-        output_dir = tempfile.mkdtemp(prefix="shrew_")
-    except Exception as e:
-        os.unlink(tmp_path)
-        if _scratch.is_full_error(e):
-            raise HTTPException(status_code=507, detail=_scratch.FULL_DETAIL) from e
-        raise
-
-    skip_chunking = classify_file(tmp_path) in _SKIP_CHUNKING_CLASSES
+    tmp_path, output_dir, lease, file_class = await _admit(file)
+    skip_chunking = file_class in _SKIP_CHUNKING_CLASSES
 
     progress = ProgressReporter()
-    # Activity lease: queued now; running once the worker thread acquires the
-    # SHARED pipeline gate (same gate as /v1/convert — one per-worker limit,
-    # not a separate stream capacity). Released by whichever cleanup path runs.
-    lease = _leases.new_lease()
-
-    def clean_up():
-        # Lease release is unlink+close — instant file ops.
-        lease.release()
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-        shutil.rmtree(output_dir, ignore_errors=True)
-
     def run_in_thread():
         while not _pipeline_gate.acquire(timeout=0.25):
             if progress.is_cancelled():     # the client left before its turn
-                clean_up()
+                _remove(tmp_path, output_dir, lease)
                 progress.sentinel()
                 return
         lease.mark_running()
@@ -1106,7 +1119,7 @@ async def convert_stream(
                 section_max_tokens=int(os.environ.get("SECTION_MAX_TOKENS", "6000")),
             )
 
-            if pipeline_mode in _STRUCTURED_MODES and classify_file(tmp_path) in _STRUCTURED_ELIGIBLE_CLASSES:
+            if pipeline_mode in _STRUCTURED_MODES and file_class in _STRUCTURED_ELIGIBLE_CLASSES:
                 result = run_structured_pipeline(
                     tmp_path, output_dir, config, progress=progress,
                     raw=(pipeline_mode == "raw"),
@@ -1151,7 +1164,7 @@ async def convert_stream(
         finally:
             trace.close(trace_status)
             _pipeline_gate.release()
-            clean_up()
+            _remove(tmp_path, output_dir, lease)
             progress.sentinel()
 
     async def next_event():
@@ -1187,7 +1200,7 @@ async def convert_stream(
             if not started:
                 # Cancelled before the worker existed: nothing else will
                 # clean the upload/output dir — do it here (audit issue #11).
-                clean_up()
+                _file_pool.submit(_remove, tmp_path, output_dir, lease)
             raise
 
     return EventSourceResponse(event_generator())
