@@ -156,8 +156,8 @@ def build_pages(sheets: list[Sheet]) -> tuple[list[dict], list[dict]]:
         label = sheet_label(sheet)
         own = _table_pages(sheet.rows, label, f"s{n}") if sheet.rows else [_page(summary=_overview(sheet))]
         own[0]["semantic_chunks"].append(_chunk(label, _overview(sheet)))
-        for text in cut_text(sheet):
-            own[-1]["semantic_chunks"].append(_chunk(None, text))
+        for text in cut_text(sheet):        # before the table: who reads only the start must know it
+            own[0]["semantic_chunks"].append(_chunk(None, text))
         if sheet.notes:
             own[-1]["semantic_chunks"].append(_chunk(
                 f"Cell notes of {label}" if label else "Cell notes", "\n".join(f"- {t}" for t in sheet.notes)))

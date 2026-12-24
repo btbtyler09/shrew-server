@@ -38,7 +38,7 @@ SPREADSHEET_MAX_COLS = int(os.environ.get("SPREADSHEET_MAX_COLS", "256"))
 # a zip-bomb sheet XML otherwise inflates inside load_workbook itself.
 SPREADSHEET_MAX_UNCOMPRESSED_MB = float(
     os.environ.get("SPREADSHEET_MAX_UNCOMPRESSED_MB", "512"))
-# Merged areas of a sheet and charts of a workbook repeat the text of cells. A few
+# Merged areas and charts of a workbook repeat the text of cells. A few
 # KB can ask for that without end, so each has room for this many characters.
 _REPEAT_MAX_CHARS = 50_000_000
 _XML_TARGET = re.compile(rb"\sTarget\s*=\s*[\"']([^\"'<>]*\.xml)[\"']")
@@ -577,7 +577,7 @@ def _series_name(wb, series, default: str) -> str:
             return default
         str_ref = getattr(tx, "strRef", None)
         if str_ref is not None and getattr(str_ref, "f", None):
-            vals = _resolve_values(wb, str_ref.f)
+            vals = _resolve_values(wb, str_ref.f) or _stored_copy(str_ref.strCache)
             if vals and vals[0] is not None:
                 return _stringify(vals[0])
         v = getattr(tx, "v", None)
@@ -588,55 +588,54 @@ def _series_name(wb, series, default: str) -> str:
     return default
 
 
+def _stored_copy(data, number=lambda v: v) -> list[Any] | None:
+    """The values that the chart itself holds. The file gives a place to each one."""
+    points = {p.idx: p.v for p in getattr(data, "pt", None) or [] if 0 <= p.idx < SPREADSHEET_MAX_ROWS}
+    if not points:
+        return None
+    size = min(max(getattr(data, "ptCount", None) or 0, max(points) + 1), SPREADSHEET_MAX_ROWS)
+    return [number(points[i]) if i in points else None for i in range(size)]
+
+
+def _numbers(data) -> list[Any] | None:
+    code = getattr(data, "formatCode", None)
+    dates = bool(code) and is_date_format(code)
+    return _stored_copy(data, lambda v: from_excel(v) if dates and isinstance(v, float) else v)
+
+
+def _source_values(wb, source) -> tuple[list[Any] | None, str | None]:
+    """(values, reference) of one source of a series: the cells, else the copy in
+    the chart. The cells can be in another file or deleted."""
+    if source is None:
+        return None, None
+    for name, copy in (("numRef", "numCache"), ("strRef", "strCache")):
+        ref = getattr(source, name, None)
+        if ref is not None:
+            values = _resolve_values(wb, ref.f) if ref.f else None
+            stored = getattr(ref, copy, None)
+            return values if values is not None else (_numbers if name == "numRef" else _stored_copy)(stored), ref.f
+    levels = getattr(source, "multiLvlStrRef", None)
+    if levels is not None and levels.multiLvlStrCache is not None:
+        # The names of a group stand at its first place only: "2026" for Jan to Dec.
+        columns = []
+        for level in reversed(levels.multiLvlStrCache.lvl or []):
+            column = _stored_copy(level) or []
+            for i in range(1, len(column)):
+                column[i] = column[i - 1] if column[i] is None else column[i]
+            columns.append(column)
+        size = max(map(len, columns), default=0)
+        return [" / ".join(str(c[i]) for c in columns if i < len(c) and c[i] is not None) for i in range(size)] or None, levels.f
+    return _numbers(getattr(source, "numLit", None)) or _stored_copy(getattr(source, "strLit", None)), None
+
+
 def _series_data(wb, series) -> tuple[list[Any] | None, list[Any] | None, bool]:
     """Return (values, categories, is_external)."""
-    values: list[Any] | None = None
-    categories: list[Any] | None = None
-    is_external = False
-    try:
-        # Bar/line/pie series carry values in `val`; scatter/bubble in `yVal`.
-        val = getattr(series, "val", None) or getattr(series, "yVal", None)
-        if val is not None:
-            num_ref = getattr(val, "numRef", None)
-            if num_ref is not None and getattr(num_ref, "f", None):
-                values = _resolve_values(wb, num_ref.f)
-                if values is None and "[" in num_ref.f:
-                    is_external = True
-            else:
-                num_lit = getattr(val, "numLit", None)
-                if num_lit is not None:
-                    pts = getattr(num_lit, "pt", None) or []
-                    values = [getattr(pt, "v", None) for pt in pts]
-    except AttributeError:
-        pass
-    try:
-        cat = getattr(series, "cat", None)
-        if cat is not None:
-            str_ref = getattr(cat, "strRef", None)
-            num_ref = getattr(cat, "numRef", None)
-            if str_ref is not None and getattr(str_ref, "f", None):
-                categories = _resolve_values(wb, str_ref.f)
-            elif num_ref is not None and getattr(num_ref, "f", None):
-                categories = _resolve_values(wb, num_ref.f)
-        if categories is None:
-            # Scatter/bubble series carry x-values in xVal, not cat — without
-            # this the x column silently vanishes and the table is one-legged.
-            xval = getattr(series, "xVal", None)
-            if xval is not None:
-                num_ref = getattr(xval, "numRef", None)
-                str_ref = getattr(xval, "strRef", None)
-                if num_ref is not None and getattr(num_ref, "f", None):
-                    categories = _resolve_values(wb, num_ref.f)
-                elif str_ref is not None and getattr(str_ref, "f", None):
-                    categories = _resolve_values(wb, str_ref.f)
-    except AttributeError:
-        pass
-    # Whole-column references resolve to enormous lists; cap like data sheets.
-    if values is not None and len(values) > SPREADSHEET_MAX_ROWS:
-        values = values[:SPREADSHEET_MAX_ROWS]
-    if categories is not None and len(categories) > SPREADSHEET_MAX_ROWS:
-        categories = categories[:SPREADSHEET_MAX_ROWS]
-    return values, categories, is_external
+    # Bar/line/pie series have `val` and `cat`; scatter/bubble series `yVal` and `xVal`.
+    values, ref = _source_values(wb, getattr(series, "val", None) or getattr(series, "yVal", None))
+    categories, _ = _source_values(wb, getattr(series, "cat", None))
+    if categories is None:
+        categories, _ = _source_values(wb, getattr(series, "xVal", None))
+    return values, categories, values is None and "[" in (ref or "")
 
 
 def _series_source_ref(series) -> str | None:
@@ -693,7 +692,7 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None) -> str:
     x_label: str | None = None
     y_label: str | None = None
     if ctype not in {"pie", "doughnut"}:
-        x_label = _axis_label(chart, "x_axis")
+        x_label = _axis_label(chart, "x_axis") or whole and _axis_label(whole, "x_axis")
         y_label = _axis_label(chart, "y_axis")
 
     series_list = list(getattr(chart, "series", None) or [])
@@ -706,6 +705,7 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None) -> str:
         lines.append("_(no series)_")
         return "\n".join(lines)
 
+    trends = [t.name for s in series_list if (t := getattr(s, "trendline", None)) and t.name]
     records = []  # (name, values, categories, is_external)
     for i, s in enumerate(series_list, 1):
         name = _series_name(wb, s, f"Series {i}")
@@ -757,8 +757,18 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None) -> str:
                 for val in values:
                     lines.append(f"| {_esc(_stringify(val))} |")
             lines.append("")
+    if trends:
+        lines += ["", f"Trend lines: {', '.join(trends)}"]
 
     return "\n".join(lines).rstrip()
+
+
+def _as_xlsx(path: str, output_dir: str) -> str:
+    """The file, or for .xls and .ods the copy that LibreOffice made of it."""
+    if os.path.splitext(path)[1].lower() in {".xlsx", ".xlsm"}:
+        return path
+    converted = os.path.join(output_dir, os.path.splitext(os.path.basename(path))[0] + ".xlsx")
+    return converted if os.path.exists(converted) else _convert_to_xlsx(path, output_dir)
 
 
 def _picture_count(path: str) -> int:
@@ -780,14 +790,7 @@ def extract_spreadsheet_media(path: str, output_dir: str,
     Returns [{"path", "sheet", "index"}]; files land in output_dir/figures/.
     ``cuts`` receives one record when the workbook has more than ``max_images``.
     """
-    ext = os.path.splitext(path)[1].lower()
-    if ext not in {".xlsx", ".xlsm"}:
-        # .xls/.ods go through the LibreOffice round-trip in extract_spreadsheet;
-        # reuse its converted artifact if present, else convert here.
-        converted = os.path.join(
-            output_dir, os.path.splitext(os.path.basename(path))[0] + ".xlsx")
-        path = converted if os.path.exists(converted) else _convert_to_xlsx(path, output_dir)
-
+    path = _as_xlsx(path, output_dir)
     try:
         check_workbook_zip_size(path)
         in_file = _picture_count(path)
@@ -809,8 +812,8 @@ def extract_spreadsheet_media(path: str, output_dir: str,
                         f"extracting the first {max_images} only")
                     if cuts is not None:
                         cuts.append({"sheet": None, "what": "images", "kept": max_images,
-                                     "total": sum(len(getattr(w, "_images", None) or [])
-                                                  for w in wb.worksheets)})
+                                     "total": max(in_file, sum(len(getattr(w, "_images", None) or [])
+                                                               for w in wb.worksheets))})
                     return out
                 try:
                     data = img._data()
@@ -919,8 +922,17 @@ def _pivot_data_without_source(path: str, sheet_names: list[str]) -> int:
     return count
 
 
+_NO_DESCRIPTION = re.compile(r"\s*|.*\.(png|jpe?g|gif|bmp|emf|wmf|tiff?|svg|webp)|(picture|image|graphic|chart|shape)\s*\d*", re.I | re.S)
+
+
+def _is_description(text: str) -> bool:
+    """Programs write the name of the file, or "Picture 5", where nobody wrote a description."""
+    return not _NO_DESCRIPTION.fullmatch(text)
+
+
 def _text_boxes(path: str) -> dict[str, list[str]]:
-    """{sheet name: the text of each text box or shape on it}. openpyxl does not read them."""
+    """{sheet name: the text of each text box or shape on it, and the description of
+    each picture}. openpyxl does not read them."""
     import zipfile
 
     from . import ooxml
@@ -937,8 +949,14 @@ def _text_boxes(path: str) -> dict[str, list[str]]:
                 if not kind.endswith("/drawing") or drawing not in names or drawing in done:
                     continue
                 done.add(drawing)
-                for body in ooxml.named(ooxml.read_part(z, drawing), "txBody"):
-                    text = ooxml.shape_text(body)
+                for element in ooxml.each(ooxml.read_part(z, drawing)):
+                    name = element.tag.rsplit("}", 1)[-1]
+                    if name == "txBody":
+                        text = ooxml.shape_text(element)
+                    elif name == "cNvPr" and _is_description(element.get("descr") or ""):
+                        text = f"Description of a picture: {element.get('descr').strip()}"
+                    else:
+                        continue
                     if text:
                         found.setdefault(sheet.get("name"), []).append(text)
     return found
@@ -973,13 +991,20 @@ def hidden_text(sheet: Sheet) -> str | None:
 def extract_spreadsheet(path: str, output_dir: str) -> str:
     """Extract a spreadsheet (.xlsx/.xlsm/.xls/.ods) to per-sheet markdown."""
     sections: list[str] = []
-    for sheet in read_workbook(path, output_dir):
+    sheets = read_workbook(path, output_dir)
+    pictures = _picture_count(_as_xlsx(path, output_dir))
+    if pictures:
+        sections.append(f"This workbook has {pictures} pictures. Their text is not in this text.")
+    for sheet in sheets:
         sections.append(f"## Sheet: {sheet.name}" + (" (hidden)" if sheet.hidden else ""))
         if not sheet.rows and not sheet.charts:
             sections.append("_(empty sheet)_")
+        sections += [t for t in (hidden_text(sheet), *cut_text(sheet)) if t]
         if sheet.rows:
             sections.append(markdown_table(sheet.rows))
         sections += sheet.charts
         if sheet.notes:
             sections.append("Cell notes:\n" + "\n".join(f"- {_esc(n)}" for n in sheet.notes))
+        if sheet.texts:
+            sections.append("Text boxes:\n" + "\n".join(f"- {_esc(t)}" for t in sheet.texts))
     return "\n\n".join(sections)

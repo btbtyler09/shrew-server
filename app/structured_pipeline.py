@@ -1417,6 +1417,13 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     trace.phase("fidelity")
     for chunk in added_chunks:
         _insert_chunk(doc["chunks"], chunk)
+    for cut in cuts:
+        if cut["what"] == "images" and page_results:
+            first = min(pr["page"] for pr in page_results)
+            _insert_chunk(doc["chunks"], {
+                "chunk_id": f"p{first}_pictures", "pages": [first], "page": first, "title": None,
+                "content": f"Only {cut['kept']} of {cut['total']} pictures of this workbook are in this answer.",
+                "keywords": [], "section_type": "other"})
     fidelity_report = _fidelity_check(doc, file_path, output_dir, input_class)
     if input_class == "office":
         notes, notes_cut = _speaker_notes(file_path, output_dir, page_results)

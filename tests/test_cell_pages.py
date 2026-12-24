@@ -140,7 +140,8 @@ def test_cut_rows_are_in_the_log_and_in_the_text(book, tmp_path, monkeypatch):
     answer = _convert(book, tmp_path, Client(SUMMARY))
     assert answer["processing_log"]["content_cut"] == [
         {"sheet": "R&D <plan>", "what": "rows", "kept": 100, "total": 902}]
-    assert "only the first 100 of 902 rows are in this text." in answer["markdown"]
+    note = answer["markdown"].index("only the first 100 of 902 rows are in this text.")
+    assert note < answer["markdown"].index("<table>")       # who reads only the start must know it
 
 
 def test_chart_data_is_a_table_with_the_chart_title(tmp_path):

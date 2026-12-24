@@ -34,6 +34,14 @@ def named(element, name: str):
             yield from named(child, name)
 
 
+def each(element):
+    """All elements inside this one in order, without the second copy for old programs."""
+    for child in element:
+        if child.tag.rsplit("}", 1)[-1] != "Fallback":
+            yield child
+            yield from each(child)
+
+
 def relation_id(element) -> str | None:
     return next((v for k, v in element.attrib.items() if k.endswith("}id")), None)
 
