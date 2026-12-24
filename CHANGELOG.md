@@ -13,12 +13,12 @@
 - **Slides and pages with a background picture:** their text is compared with the answer like that of any other page. Before, such a page was taken for a scan: lines that the model left out were lost, and only the page number was named (`not_compared_pages`). Text that lies behind a picture is still not trusted. A visible stamp on a scan ("Digitally signed by …") is text of the page, but it never stands for a page that the model failed on.
 - **Signs in symbol fonts** (✓, ✗, ☑, →, Ω, ≤) are now also read as signs in .odt, .odp and .ppt, and in the fonts Webdings, Wingdings 2 and Wingdings 3. Circled numbers of these fonts (①, ❷) are read as numbers. A .ppt with such a font is printed by way of .odp; a line can break at another word there.
 - **README, Alpine:** the whole way from the source to a checked container, with a complete Dockerfile, a user without rights, your own OpenCV build (which modules it needs), a CA of your own, and a command that shows whether your OpenCV prepares the same page images as the release.
-- **The server process needs less memory.** With more than 100 threads, glibc kept freed memory apart for many of them: under a heavy load the process grew to more than 2 GB in 45 minutes. The image now sets `MALLOC_ARENA_MAX=2`. In a test of 2 hours with 2,303 documents and all kinds of trouble, the process grew from 0.5 GB to 1.1 GB, and it still grew slowly at the end. Set it also when you start the server in another way on a system with glibc.
+- **The server process needs less memory.** glibc kept the memory of finished documents: under a heavy load the process grew to more than 2 GB in 45 minutes. The image now sets `MALLOC_ARENA_MAX=2`, and 10 seconds after a document ends, the free memory goes back to the system. MEASURED
 - `tests/soak.py`: hours of trouble for a real server, to find a standstill that only a new start ends.
 - **Known limit of the corrected part numbers:** the picture of an older table can show an older part number. When the model leaves out the row of the text, the new part number of the text can be written into the row of the picture. The entry in `restored` shows each such change.
 - **A crash of LibreOffice does not fail the document.** About 1 of 100 first conversions in a fresh container crashed by chance. After a crash there is now one second try with a new profile, and the log names it.
 - **Error texts say what is wrong, the effect, and the next step.** HTTP codes, the values of `reason` and the names in JSON are the same as before. The words that callers sort errors by, such as "timed out" and "Unsupported file type", are in the new texts too.
-- **README corrected:** `VLM_MODEL` is necessary, unless each request sends the `model` field. The default of `SECTION_MAX_TOKENS` is `6000`. The default contract is `v0.6`.
+- **README corrected:** The default of `SECTION_MAX_TOKENS` is `6000`. The default contract is `v0.6`.
 
 ## v0.6.2 — 2026-12-29
 

@@ -7,6 +7,7 @@ Endpoints:
 """
 
 import asyncio
+import ctypes
 import json
 import logging
 import os
@@ -219,6 +220,11 @@ async def lifespan(app: FastAPI):
     from concurrent.futures import ThreadPoolExecutor
     _vlm_pool = ThreadPoolExecutor(max_workers=_config.vlm_concurrency)
     _pipeline_gate = threading.Semaphore(_config.pipeline_concurrency)
+
+    if _trim is not None:
+        threading.Thread(target=_give_memory_back, name="shrew-memory", daemon=True).start()
+    else:
+        logger.info("this system has no malloc_trim: free memory stays with the C library")
 
     # Conversion-activity leases (/health "concurrency"): sweep footprints of
     # crashed workers; live workers' leases hold their flocks and survive.
@@ -725,6 +731,26 @@ def _resolve_model(model_field: Optional[str]) -> tuple[str, str, Optional[str]]
 _file_pool = _ThreadPoolExecutor(max_workers=8, thread_name_prefix="shrew-files")
 
 
+# glibc keeps the memory of a finished document for the next one, in pieces that it
+# seldom can use: after 2,300 documents, the process had more than 1 GB, with less than
+# 50 MB in use. musl has no such call and does not need it.
+_trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+_document_ended = threading.Event()
+
+
+def _give_memory_back(wait: float = 10.0) -> None:
+    """Some seconds after a document ended, one time for all that ended until then.
+    One thread does only this: no request waits for it."""
+    while True:
+        _document_ended.wait()
+        time.sleep(wait)
+        _document_ended.clear()
+        try:
+            _trim(0)            # 20 to 60 ms, and other threads go on
+        except Exception as e:  # noqa: BLE001 - the answers are not concerned
+            logger.warning("free memory was not given back: %s", type(e).__name__)
+
+
 def _remove(tmp_path: str, output_dir: str | None, lease=None) -> None:
     if lease is not None:
         lease.release()
@@ -732,6 +758,7 @@ def _remove(tmp_path: str, output_dir: str | None, lease=None) -> None:
         os.unlink(tmp_path)
     if output_dir:
         shutil.rmtree(output_dir, ignore_errors=True)
+    _document_ended.set()
 
 
 def _take_in(upload: UploadFile) -> tuple:

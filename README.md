@@ -372,7 +372,7 @@ Configure in `docker/.env` or pass with `-e`:
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `VLM_URL` | URL of your main VLM for page transcription | `http://localhost:8000` |
-| `VLM_MODEL` | Model name at VLM_URL. Necessary, unless each request sends the `model` field. | — |
+| `VLM_MODEL` | Model name at VLM_URL. If it is not set, the first model of the model server is used. For that, the model server must be up when Shrew starts; if not, each request needs the `model` field. | — |
 | `VLM_API_KEY` | API key for the VLM server (necessary for OpenRouter) | — |
 | `VLM_CONCURRENCY` | Max in-flight VLM calls **across all uvicorn workers combined** (cross-process flock gate) | `4` |
 | `PIPELINE_CONCURRENCY` | Max concurrent document pipelines **per uvicorn worker** (one gate shared by `/v1/convert` and `/v1/convert/stream`) | `3` |
