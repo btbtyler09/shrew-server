@@ -42,7 +42,7 @@ from . import rasterizer
 from . import rotation
 from . import telemetry
 from . import cell_pages, coverage, exact_text, lookalike, ooxml, word_text
-from .assembly import assemble_document, build_table_composite
+from .assembly import assemble_document, build_table_composite, keeps_all_words
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
 from .pipeline import CancelledException
@@ -384,8 +384,8 @@ def make_table_refiner(hires_images: dict, output_dir: str, client, stats: dict,
     Declines (returns None -> deterministic row-append fallback) when the
     fragments cannot fit a page canvas at native text scale (never shrinks —
     sub-scale text empirically stalls the model), when extraction fails any
-    gate, or when the re-extracted table has fewer rows than the larger
-    fragment (the known dropped-trailing-tables failure mode). On success
+    gate, or when the re-extracted table lacks a word of one of the fragments
+    (the model sometimes reads only the longer one again). On success
     returns (html, crop_path); the hires composite doubles as the merged
     table's crop.
     """
@@ -458,6 +458,9 @@ def make_table_refiner(hires_images: dict, output_dir: str, client, stats: dict,
         # fragment means content was dropped.
         if _count_rows(best["html"]) < max(_count_rows(prev.get("html", "")),
                                             _count_rows(nxt.get("html", ""))):
+            return None
+        if not keeps_all_words(best["html"], prev, nxt):
+            stats["model_lost_text"] = stats.get("model_lost_text", 0) + 1
             return None
         stats["model_refined"] = stats.get("model_refined", 0) + 1
         return best["html"], hires_path
@@ -1487,6 +1490,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         "table_stitch": {
             "attempted": stitch_stats.get("attempted", 0),
             "model_refined": stitch_stats.get("model_refined", 0),
+            "model_lost_text": stitch_stats.get("model_lost_text", 0),
         },
     }
 

@@ -220,6 +220,13 @@ def _rowappend_html(prev: dict, nxt: dict) -> str:
     return str(psoup)
 
 
+def keeps_all_words(html: str, prev: dict, nxt: dict) -> bool:
+    """Does the joined table have each word and number of both pieces, as often as they do?
+    The model sometimes reads only one of the two pieces again."""
+    from .coverage import words
+    return not Counter(words(_rowappend_html(prev, nxt))) - Counter(words(html))
+
+
 def _merge_table(prev: dict, nxt: dict, refined=None) -> None:
     """Fold nxt into prev in place. prev keeps its table_id and caption.
 

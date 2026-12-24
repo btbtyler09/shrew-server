@@ -855,6 +855,24 @@ def test_refinement_that_drops_rows_is_rejected(tmp_path):
     assert stats == {"attempted": 1}
 
 
+def test_a_joined_table_without_the_rows_of_one_page_is_rejected(tmp_path):
+    """The model read only the longer piece again. It has enough rows, so 24 rows of two
+    reports were lost, and nothing in the answer said so."""
+    head = "<tr><th>Fitting</th><th>K</th></tr>"
+    row = lambda name, k: f"<tr><td>{name}</td><td>{k}</td></tr>"  # noqa: E731
+    pages = _stitchable_pages()
+    pages[0]["data"]["tables"][0]["html"] = f"<table>{head}{row('Gate valve', '0.20')}{row('Check valve', '2.00')}</table>"
+    longer = f"<table>{head}{row('Tee', '0.40')}{row('Entrance', '0.50')}{row('Exit', '1.00')}</table>"
+    pages[1]["data"]["tables"][0]["html"] = longer
+    answer = json.loads(REFINED_TABLE_JSON)
+    answer["tables"][0]["html"] = longer
+    refiner, stats, _ = _refiner_fixture(tmp_path, [(json.dumps(answer), "stop")])
+    table = assemble_document("d", "/f.pdf", "arxiv", pages, table_refiner=refiner)["tables"][0]
+    assert table["pages"] == [1, 2] and table["html"].count("<tr") == 6
+    assert all(name in table["html"] for name in ("Gate valve", "Check valve", "Tee", "Entrance", "Exit"))
+    assert stats == {"attempted": 1, "model_lost_text": 1}
+
+
 def test_oversize_composite_skips_model_call(tmp_path):
     # Full-page fragments on both sides: composite ~4400px tall > 2400 cap.
     frag = "<table><tr><td>x</td><td>y</td></tr></table>"
