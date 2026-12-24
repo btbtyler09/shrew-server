@@ -457,3 +457,13 @@ def test_the_same_result_on_pages_far_apart_is_no_running_header():
 
 def test_headers_of_left_and_right_pages_are_running_headers():
     assert set(_kinds({n: "Pump report" if n % 2 else "Site North" for n in range(1, 9)})) == {"margin"}
+
+
+def test_a_lost_line_with_the_text_of_a_label_is_named_as_a_line():
+    lines = [_placed("PUMP-7731", 300, 300), _placed("The pump stands in the north hall.", 300, 700),
+             _placed("PUMP-7731", 300, 750)]
+    data = {"semantic_chunks": [{"title": None, "content": "The pump stands in the north hall."}],
+            "figures": [{"bbox": [200, 200, 500, 400], "caption": None}]}
+    for order in (lines, lines[::-1]):
+        check = check_page(order, data)
+        assert check.labels == ["PUMP-7731"] and [x["text"] for x in check.lines] == ["PUMP-7731"]

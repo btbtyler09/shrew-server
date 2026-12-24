@@ -40,7 +40,8 @@ def convert(tmp_path, title, pdf=True, scan=False):
     ("Work on the valve", False, "document"), ("Valve Procedures and Roles", False, "model")])
 def test_the_answer_names_the_titles_that_the_model_made(tmp_path, title, pdf, source):
     result = convert(tmp_path, title, pdf)
-    assert result["semantic_chunks"][0]["title_source"] == source
+    # In a text file, a line before the part with this title is a chunk of its own, without a title.
+    assert [c["title_source"] for c in result["semantic_chunks"] if c["title"] == title] == [source]
     assert f"## {title}" in result["markdown"]                      # the markdown stays as it is
     assert result["processing_log"]["titles"] == {
         "not_in_document": [{"page": 1, "title": title}] if source == "model" else [], "not_checked_pages": []}

@@ -298,18 +298,21 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
             kind = "once"
         # In the box of a figure it is a label, also in the place of a header: the tags of
         # two drawings look like a running line, and the title of a drawing stands at its edge.
-        edge = kind == "margin" and _is_label(line, boxes)
-        if kind not in ("body", "white", "once") and not edge or text in seen:
+        inside = _is_label(line, boxes)
+        edge = kind == "margin" and inside
+        # Each text once, but a label does not hide a lost line with the same text.
+        label = edge or inside and not (only_picture and kind != "white")
+        if kind not in ("body", "white", "once") and not edge or (text, label) in seen:
             continue
-        seen.add(text)
+        seen.add((text, label))
         compare = _open_brackets(line.get("compare", text))
         state = index.state(compare)
         other_unit = state == PRESENT and not index.has_units(compare)
-        if edge or _is_label(line, boxes):
-            if state != PRESENT and not edge and only_picture and kind != "white":
-                found.append({"text": text, "sure": True})
-            elif state != PRESENT:
+        if inside:
+            if state != PRESENT and label:
                 labels.append(text)
+            elif state != PRESENT:
+                found.append({"text": text, "sure": True})
             continue
         if kind == "body" and (not only_picture or len(_SMALL_WORD.findall(text)) >= 4):
             size += len(text)
