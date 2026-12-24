@@ -233,11 +233,13 @@ def _kept_or_asked(page_no: int, name: str | None, ask, client, bucket, kept: li
     """The answer for one page: from an earlier try of the same document, or from the
     model. A transport failure (timeout under queue pressure, connection reset) on
     ONE page must surface as a page-level failure record, never crash the document
-    (§5.2 discipline — same as parse/schema failures)."""
+    (§5.2 discipline — same as parse/schema failures).
+    ``kept`` collects the names, so that the pages go away after the delivery. Without
+    it nothing is stored: nobody could delete it."""
+    name = name if kept is not None else None
     answer = page_store.find(name)
     if answer is not None:
-        if kept is not None:
-            kept.append((name, True))
+        kept.append((name, True))
         return _page_result(page_no, answer, bucket)
     try:
         answer = ask()
@@ -249,7 +251,7 @@ def _kept_or_asked(page_no: int, name: str | None, ask, client, bucket, kept: li
             "ok": False, "data": None, "status": "transport_error",
             "error": f"{type(e).__name__}: {e}", "attempts": 0, "raw_len": 0,
         }, bucket)
-    if page_store.keep(name, answer) and kept is not None:
+    if page_store.keep(name, answer):
         kept.append((name, False))
     return result
 

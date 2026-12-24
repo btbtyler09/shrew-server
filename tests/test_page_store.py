@@ -237,3 +237,26 @@ def test_a_text_file_goes_on_too(tmp_path, store):
     convert(path, tmp_path, first)
     convert(path, tmp_path, second)
     assert first.pages > 2 and second.pages < first.pages
+
+
+@pytest.mark.parametrize("kind", ["pdf", "txt", "csv", "xlsx"])
+def test_each_kind_of_file_leaves_nothing_after_the_delivery(tmp_path, store, kind):
+    from openpyxl import Workbook
+    path = tmp_path / f"a.{kind}"
+    if kind == "pdf":
+        _pdf(path, PAGES[:2])
+    elif kind == "xlsx":
+        book = Workbook()
+        for row in (["Item", "Flow"], ["P-101", 40], ["P-102", 55]):
+            book.active.append(row)
+        book.save(path)
+    else:
+        path.write_text("Item,Flow\nP-101,40\nP-102,55\n")
+
+    class Any(Model):
+        def chat_completion(self, messages, extra_params=None, **kwargs):
+            self.pages += 1
+            return answer(_reply(BODY))
+    model = Any()
+    page_store.forget(convert(path, tmp_path, model).kept_pages)
+    assert model.pages and not list(store.glob("*"))
