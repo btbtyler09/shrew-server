@@ -133,6 +133,23 @@ def test_one_long_text_in_many_cells_counts_for_each_cell(tmp_path, monkeypatch)
         read(path, tmp_path)
 
 
+def test_all_sheets_of_a_workbook_count_together(tmp_path, monkeypatch):
+    book = openpyxl.Workbook()
+    for n in range(4):
+        sheet = book.create_sheet(f"S{n}")
+        sheet["A1"], sheet["C1"] = "x" * 1000, "last"
+        sheet.merge_cells("A1:B1")
+        sheet.cell(2, 2, 1)
+    path = str(tmp_path / "a.xlsx")
+    book.save(path)
+    monkeypatch.setattr(spreadsheet_extract, "_REPEAT_MAX_CHARS", 2 * 2 * 1008)
+    assert [s.rows[0][1] == "x" * 1000 for s in read(path, tmp_path) if s.rows] == [True, True, False, False]
+    monkeypatch.setattr(spreadsheet_extract, "check_workbook_zip_size", lambda path: None)
+    monkeypatch.setattr(spreadsheet_extract, "SPREADSHEET_MAX_UNCOMPRESSED_MB", 3000 / MB)
+    with pytest.raises(ValueError, match="when unpacked"):
+        read(path, tmp_path)
+
+
 def test_one_long_formula_for_many_cells_counts_for_each_cell(tmp_path, monkeypatch):
     cells = "".join(f'<row r="{r}"><c r="A{r}"><f t="shared" si="0"' + (
         f' ref="A1:A999">{"+".join(["B1"] * 700)}</f>' if r == 1 else "/>") + "</c></row>" for r in range(1, 1000))
@@ -180,6 +197,8 @@ def test_a_table_cell_over_very_many_columns(tmp_path):
     path = tmp_path / "a.html"
     path.write_text("<table><tr>" + "<td colspan='1000'>x</td>" * 1000 + "</tr></table>")
     assert len(text_extract.extract_html(str(path))) < 1_300_000
+    path.write_text("<table><tr><td colspan='²'>five</td></tr></table>")
+    assert "five" in text_extract.extract_html(str(path))
 
 
 def test_a_mail_with_very_many_recipients():

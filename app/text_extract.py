@@ -31,7 +31,10 @@ def _to_markdown(html: str) -> str:
         tag.decompose()
     for cell in soup.find_all(["td", "th"], colspan=True):
         # The converter writes one empty cell for each column, up to 1000 for each number.
-        if cell["colspan"].isdigit() and int(cell["colspan"][:9]) > _MAX_COLSPAN:
+        # It takes "²" for a number and then fails.
+        if not cell["colspan"].isdecimal():
+            del cell["colspan"]
+        elif int(cell["colspan"][:9]) > _MAX_COLSPAN:
             cell["colspan"] = str(_MAX_COLSPAN)
     return markdownify(str(soup), heading_style="ATX").strip()
 
@@ -115,7 +118,7 @@ def extract_csv(path: str) -> str:
     """Render a CSV as a single GFM markdown table."""
     from .spreadsheet_extract import cut_text, markdown_table
     sheet = read_csv(path)
-    return "\n\n".join([markdown_table(sheet.rows), *cut_text(sheet)]).strip()
+    return "\n\n".join([*cut_text(sheet), markdown_table(sheet.rows)]).strip()
 
 
 def _format_email_preamble(

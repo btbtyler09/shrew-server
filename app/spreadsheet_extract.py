@@ -421,7 +421,15 @@ def _hidden_columns(ws) -> set[int]:
     return out
 
 
-def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
+@dataclass
+class Counts:
+    """What all sheets of a workbook have used together."""
+    size: int = 0                       # characters of cells and notes
+    merged_room: int = field(default_factory=lambda: _REPEAT_MAX_CHARS)
+    chart_room: int = field(default_factory=lambda: _REPEAT_MAX_CHARS)
+
+
+def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None, counts: Counts | None = None) -> Sheet:
     """Read the cells of a worksheet.
 
     Only cells that are in the file are visited (``ws._cells`` is sparse), so a
@@ -430,8 +438,8 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
     stored in the file: the cell gets a visible mark, and the marks are counted.
     Nothing is calculated here.
     """
-    formulas = formulas or {}
-    no_value = size = 0
+    formulas, counts = formulas or {}, counts or Counts()
+    no_value = 0
     sheet = Sheet(ws.title, hidden=getattr(ws, "sheet_state", "visible") != "visible")
     cells: dict[int, dict[int, str]] = defaultdict(dict)
     for (r, c), cell in getattr(ws, "_cells", {}).items():
@@ -443,9 +451,9 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
             cells[r][c] = text
         if getattr(cell, "comment", None) is not None and (cell.comment.text or "").strip():
             sheet.notes.append(f"{cell.coordinate}: {cell.comment.text.strip()}")
-            size += len(sheet.notes[-1])
-        size += len(text)
-        _check_unpacked(size)           # the file can hold a text once and use it in many cells
+            counts.size += len(sheet.notes[-1])
+        counts.size += len(text)
+        _check_unpacked(counts.size)           # the file can hold a text once and use it in many cells
 
     rows, cols, sheet.cut = cut_grid(sorted(cells), sorted({c for row in cells.values() for c in row}))
     for cut in sheet.cut:
@@ -461,7 +469,7 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
 
     # A merged cell gives its value to each kept row and column that it covers.
     merged = getattr(getattr(ws, "merged_cells", None), "ranges", None) or []
-    room, skipped = _REPEAT_MAX_CHARS, 0
+    skipped = 0
     for area in merged:
         value = cells.get(area.min_row, {}).get(area.min_col)
         if value is None:
@@ -469,10 +477,10 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
         inside = _between(cols, area.min_col, area.max_col)
         covered = _between(rows, area.min_row, area.max_row)
         cost = len(inside) * len(covered) * (len(value) + 8)
-        if cost > room:
+        if cost > counts.merged_room:
             skipped += 1                # its text stays in its first cell
             continue
-        room -= cost
+        counts.merged_room -= cost
         for r in covered:
             for c in inside:
                 cells[r].setdefault(c, value)
@@ -696,7 +704,14 @@ def _unit_header(name: str, unit: str | None) -> str:
     return f"{name} ({unit})"
 
 
-def _render_chart(wb, chart, room: list[int] | None = None) -> str:
+def _render_charts(wb, chart, counts: Counts) -> list[str]:
+    """One text for each kind in a chart: bars and a line are two charts in one frame,
+    each with its own series and often its own axis."""
+    kinds = getattr(chart, "_charts", None) or [chart]
+    return [_render_chart(wb, kind, counts, whole=chart) for kind in kinds if kind is chart or getattr(kind, "series", None)]
+
+
+def _render_chart(wb, chart, counts: Counts | None = None, whole=None) -> str:
     """Tabularize a chart: the chart IS a view of a table, so emit the table.
 
     Presentation intent (type, title, source range) survives in the heading
@@ -704,11 +719,11 @@ def _render_chart(wb, chart, room: list[int] | None = None) -> str:
     Axis titles become column-header units; legend entries become column
     titles for multi-series charts sharing categories.
 
-    ``room`` holds the number of characters that the charts of a workbook can still
-    repeat from its cells. A chart that needs more names its source only.
+    ``counts.chart_room`` is the number of characters that the charts of a workbook can
+    still repeat from its cells. A chart that needs more names its source only.
     """
-    room = [_REPEAT_MAX_CHARS] if room is None else room
-    title = _walk_title(getattr(chart, "title", None)) or "(untitled)"
+    counts = counts or Counts()
+    title = _walk_title(getattr(whole or chart, "title", None)) or "(untitled)"
     ctype = _chart_type(chart)
 
     x_label: str | None = None
@@ -734,11 +749,11 @@ def _render_chart(wb, chart, room: list[int] | None = None) -> str:
         records.append((name, values, categories, is_external))
         cost = len(name) + sum(len(v) + 8 if isinstance(v, str) else 16
                                for part in (values, categories) for v in part or ())
-        if cost > room[0]:
+        if cost > counts.chart_room:
             logger.warning("the data of a chart is not repeated: it is too large")
             lines += ["", "The data of this chart is too large to repeat. It is in the cells of the source."]
             return "\n".join(lines)
-        room[0] -= cost
+        counts.chart_room -= cost
 
     cat_keys = [tuple(_stringify(x) for x in (cs or [])) for _, _, cs, _ in records]
     all_have_data = all(v is not None for _, v, _, _ in records)
@@ -894,12 +909,12 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
     formulas = _formula_texts(work_path) if _has_formula_without_value(work_path) else {}
 
     sheets: list[Sheet] = []
-    room = [_REPEAT_MAX_CHARS]
+    counts = Counts()
     try:
         # wb.worksheets leaves out chart sheets; the names cover both kinds.
         for ws in (wb[name] for name in wb.sheetnames):
-            sheet = read_cells(ws, formulas.get(ws.title))
-            sheet.charts = [_render_chart(wb, chart, room) for chart in (getattr(ws, "_charts", None) or [])]
+            sheet = read_cells(ws, formulas.get(ws.title), counts)
+            sheet.charts = [text for chart in (getattr(ws, "_charts", None) or []) for text in _render_charts(wb, chart, counts)]
             sheets.append(sheet)
     finally:
         wb.close()
