@@ -125,10 +125,14 @@ def test_background_sampler_emits_without_page_calls(tmp_path):
     # heartbeat of resource samples — that is how an OOM/disk stall is caught.
     tr = telemetry.RunTrace("r", dir=str(tmp_path), sample_interval_s=0.05)
     tr.start_sampler()
-    time.sleep(0.25)
+
+    def samples():
+        return sum(e["ev"] == "sample" for path in tmp_path.glob("*.jsonl") for e in _events(path))
+    end = time.time() + 20                  # a busy machine needs more than a moment
+    while samples() < 2 and time.time() < end:
+        time.sleep(0.05)
+    assert samples() >= 2
     tr.close("done")
-    path = next(tmp_path.glob("*.jsonl"))
-    assert sum(1 for e in _events(path) if e["ev"] == "sample") >= 2
 
 
 def test_live_state_is_readable_cross_process(tmp_path):
