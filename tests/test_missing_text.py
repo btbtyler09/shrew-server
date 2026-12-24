@@ -22,7 +22,8 @@ def production_contract(monkeypatch):
 
 def _pdf(path, pages, mode=0, footer=True, turn=0, picture=None):
     """A small PDF with real text: one list of lines for each page. `picture`: a
-    picture over the whole page, drawn "before" the text or "after" it."""
+    picture over the whole page, drawn "before" the text or "after" it, or "below":
+    after the text, over the lower 60 % of the page (from the 11th line on)."""
     objects = ["<</Type/Catalog/Pages 2 0 R>>", None, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
     kids = []
     for lines in pages:
@@ -30,7 +31,7 @@ def _pdf(path, pages, mode=0, footer=True, turn=0, picture=None):
         if footer:
             ops += "BT /F1 8 Tf 60 20 Td (Example plant page 1) Tj ET\n"
         if picture:
-            whole = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID E0> EI Q\n"
+            whole = f"q 612 0 0 {490 if picture == 'below' else 792} 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID E0> EI Q\n"
             ops = whole + ops if picture == "before" else ops + whole
         objects.append(f"<</Length {len(ops)}>>stream\n{ops}endstream")
         objects.append(f"<</Type/Page/Parent 2 0 R/Rotate {turn}/MediaBox[0 0 612 792]/Contents {len(objects)} 0 R"
@@ -525,6 +526,28 @@ def test_text_behind_a_picture_is_not_trusted(tmp_path):
     answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE]], picture="after"), tmp_path, Client(_reply(BODY)))
     assert DATE not in answer["markdown"]
     assert answer["processing_log"]["not_compared_pages"] == [1]
+
+
+def test_text_beside_a_large_picture_is_compared(tmp_path):
+    """The picture covers the last two lines only. They are not trusted, and the page
+    stays in the list of pages that are not (completely) compared."""
+    behind = ["Text behind the picture that no reader sees.", "Another line behind the picture of the page."]
+    lines = [*SECOND[:9], DATE, *behind]
+    log = (answer := _convert(_pdf(tmp_path / "a.pdf", [lines], picture="below", footer=False), tmp_path,
+                              Client(_reply(SECOND[:9]))))["processing_log"]
+    assert log["missing_text"] == [{"page": 1, "text": DATE, "added": True}]
+    assert "behind the picture" not in answer["markdown"]
+    assert log["not_compared_pages"] == [1]
+
+
+def test_a_page_with_a_picture_and_much_text_is_asked_again(tmp_path):
+    """The answer has quite different words than the page. With two lines of text that is
+    a stamp on a scan; with a page of sentences it is a bad answer."""
+    text = [f"The operator of station {n} closes the valve and writes the time into the log." for n in range(1, 13)]
+    wrong = ["Quarterly revenue grew across every region during autumn.", "Investors welcomed higher dividends."]
+    client = Client(_reply(wrong), _reply(text))
+    log = _convert(_pdf(tmp_path / "a.pdf", [text], picture="before"), tmp_path, client)["processing_log"]
+    assert len(client.seeds) == 2 and log["missing_text"] == [] and log["incomplete_pages"] == []
 
 
 STAMP = ["Digitally signed by the engineer of record on 14 March 2031,", "and released for the construction of the valve house."]

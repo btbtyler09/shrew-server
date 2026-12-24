@@ -243,6 +243,7 @@ class PageCheck:
         return self.usable and self.lost > 0.5
 
 
+_NO_STAMP = 10              # lines with a sentence: more than a stamp or a note on a scan has
 _FIGURE_EDGE = 10           # how far a label may stand outside the box, 0-1000
 _SMALL_WORD = re.compile(r"(?<![^\W\d_])[a-z]{3,}(?![^\W\d_])")
 
@@ -276,7 +277,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
 
     ``picture``: a picture covers the page. When the answer has other words than
     the file, the page is a scan and the file's text is a stamp on it. A missing
-    stamp does not make the page incomplete.
+    stamp does not make the page incomplete; many sentences are no stamp.
     """
     answer = page_text(data)
     source = "\n".join(line["text"] for line in lines if line["kind"] != "hidden")
@@ -318,7 +319,9 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         elif state != PRESENT:
             sure = not line.get("scrambled") and (only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, compare)))
             found.append({"text": text, "sure": sure and (kind == "body" or only_picture and kind == "once")})
-    return PageCheck(True, found, gone / size if size and (backed or not picture) else 0.0, labels)
+    sentences = sum(line["kind"] == "body" and len(_SMALL_WORD.findall(line["text"])) >= 4 for line in lines)
+    counts = backed or not picture or sentences >= _NO_STAMP
+    return PageCheck(True, found, gone / size if size and counts else 0.0, labels)
 
 
 def _same_on_each_page(text: str, n: int) -> set[str]:

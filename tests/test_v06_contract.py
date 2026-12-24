@@ -4,8 +4,11 @@ v0.6 behaves exactly like the v0.5 contract (the r09 prompts, decode settings
 and gates). The name is new; the behaviour is not. v0.6 is the server default.
 r09, v0.5 and v0.4 stay accepted.
 """
+import hashlib
 import json
 import os
+import re
+from pathlib import Path
 
 import pytest
 
@@ -117,3 +120,21 @@ def test_health_reports_v06_capacity(tmp_path, monkeypatch):
     assert body["contract"] == "v0.6"
     assert body["capacity"]["contract"] == "v0.6"
     assert "budget_v05" in body and "loop_guard_v05" in body
+
+
+# sha256 of the command names that must not stand in the public code
+_HIDDEN_CMD_SHA256 = {
+    "31f11a4bfd3a0fab0b97f0bf977f8063918356eacccba7af76337b28834b95ad",
+    "600e0f68c4cf6cc4db99614fe3e1e7913e9f262c7302a83e4b8d0a4b5113a2de",
+    "493f28e2e142ec6bb835055d7c1e611f8dd495989729659f0fbb89c67b63fb29",
+}
+
+
+def test_no_hidden_commands_exposed():
+    root = Path(sp.__file__).parent
+    files = [p for p in (*root.rglob("*.py"), *root.rglob("*.md"), root.parent / "README.md", root.parent / "CHANGELOG.md")
+             if p.is_file()]
+    words = {w for p in files for w in re.findall(r"[a-z_]{6,}", p.read_text(errors="ignore"))}
+    assert len(words) > 1000                                    # the files were really read
+    hits = {w for w in words if hashlib.sha256(w.encode()).hexdigest() in _HIDDEN_CMD_SHA256}
+    assert not hits, f"{len(hits)} hidden command name(s) in the public files"

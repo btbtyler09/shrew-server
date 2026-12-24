@@ -812,15 +812,17 @@ Notes on the shape:
     cannot read them. It has the number of `paragraphs`, their `pages` and the
     `scripts` (`"HANGUL"`). These paragraphs are added from the file (also in
     `missing_text`): on their slide, or in a text document on the page of the text
-    before them, in the chunk for added lines. That place is an estimate. Install the font: then the text stands in its place. Signs (✓, 😀)
-    are not checked.
+    before them, in the chunk for added lines. That page is an estimate: the entry in
+    `missing_text` then has `"page_estimated": true`. Install the font, and the text
+    stands in its place. Signs (✓, 😀) are not checked.
   - `incomplete_pages`: the file's text is good, and the answer has less than
     half of it. The model was asked a second time, and the better answer is
     used. These pages are also in `fallback_page_numbers`. A block of a text
     file that stays incomplete gets the file's own text (`model_status`
     `incomplete`).
-  - `not_compared_pages`: there is nothing to compare with. The page is a scan
-    (its text, if any, lies behind a picture),
+  - `not_compared_pages`: there is nothing to compare with, or not for all of the
+    page. The page is a scan, a large picture lies over a part of its text (then only
+    the text beside the picture is compared), it
     has no text, or its text is broken (no letters, no spaces, a wrong
     character table).
   - A page that the model fails on gets the PDF's own text when that text is

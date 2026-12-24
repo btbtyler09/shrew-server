@@ -723,12 +723,13 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     page as it is shown (0-1000, like the boxes of the model), and ``scrambled``:
     the characters do not stand on the page in this order, as in "20062.12" for
     the formula "(2)(1.62)(200)". "scan": a picture of more than half of the page
-    lies over text, so the text can come from a bad text recognition. A picture that was drawn before the text is a background:
+    lies over all of the text, so the text can come from a bad text recognition.
+    "covered": it lies over a part of the text; these lines are "hidden". A picture that was drawn before the text is a background:
     the text on it is what the reader sees. "picture": there is a picture of that
     size at all. It can be a scan with a stamp, so the text is perhaps not all
     that the page says."""
     import math
-    from ctypes import c_double, c_uint
+    from ctypes import c_double, c_uint, c_void_p, cast
     raw = pypdfium2.raw
     out: dict[int, dict] = {}
     doc = pypdfium2.PdfDocument(pdf_path)
@@ -740,14 +741,14 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
             try:
                 left, bottom, right, top = page.get_cropbox()
                 width, height, turn = (right - left) or 1, (top - bottom) or 1, page.get_rotation()
-                scan, picture, drawn = False, False, []
-                for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE, raw.FPDF_PAGEOBJ_TEXT]):
+                picture, drawn, over = False, {}, []
+                for turn_no, obj in enumerate(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE, raw.FPDF_PAGEOBJ_TEXT])):
                     x0, y0, x1, y1 = obj.get_bounds()
                     if obj.type == raw.FPDF_PAGEOBJ_TEXT:
-                        drawn.append(((x0 + x1) / 2, (y0 + y1) / 2))
+                        drawn[cast(obj.raw, c_void_p).value] = turn_no
                     elif (x1 - x0) * (y1 - y0) > width * height / 2:
                         picture = True
-                        scan = scan or any(x0 < x < x1 and y0 < y < y1 for x, y in drawn)
+                        over.append((turn_no, x0, y0, x1, y1))
 
                 def spot(index: int) -> tuple[float, float]:
                     """Middle of a character on the page as it is shown, 0 to 1 from the top left."""
@@ -756,6 +757,15 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                     x = ((x0.value + x1.value) / 2 - left) / width
                     y = 1 - ((y0.value + y1.value) / 2 - bottom) / height
                     return {0: (x, y), 90: (1 - y, x), 180: (1 - x, 1 - y), 270: (y, 1 - x)}[turn]
+
+                def covered(index: int) -> bool:
+                    """A large picture was drawn over this character."""
+                    x0, x1, y0, y1 = (c_double() for _ in range(4))
+                    raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
+                    x, y = (x0.value + x1.value) / 2, (y0.value + y1.value) / 2
+                    obj = raw.FPDFText_GetTextObject(textpage, index)
+                    when = drawn.get(cast(obj, c_void_p).value, -1) if obj else -1
+                    return any(when < after and a < x < c and b < y < d for after, a, b, c, d in over)
 
                 def scrambled(line: list[tuple[int, str]]) -> bool:
                     line = [(index, char) for index, char in line if char.strip()]
@@ -785,7 +795,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
 
                 textpage = page.get_textpage()
                 try:
-                    lines, current, first, last = [], [], None, None
+                    lines, current, first, last, behind = [], [], None, None, 0
                     for index in range(textpage.count_chars() + 1):
                         code = raw.FPDFText_GetUnicode(textpage, index) if index < textpage.count_chars() else 10
                         if code not in (10, 13):
@@ -795,13 +805,17 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                             current.append((index, char))
                             continue
                         if first is not None:
-                            lines.append({"text": clean_line("".join(c for _, c in current)), "kind": kind(first),
+                            under = bool(over) and (covered(first) or covered(last))
+                            behind += under
+                            lines.append({"text": clean_line("".join(c for _, c in current)),
+                                          "kind": "hidden" if under else kind(first),
                                           "scrambled": scrambled(current),
                                           "at": [round(1000 * v) for v in (*spot(first), *spot(last))]})
                         current, first = [], None
                 finally:
                     textpage.close()
-                out[number] = {"scan": scan, "picture": picture, "lines": lines}
+                seen = any(line["kind"] in ("body", "once") for line in lines)
+                out[number] = {"scan": behind > 0 and not seen, "covered": behind > 0, "picture": picture, "lines": lines}
             finally:
                 page.close()
         return out

@@ -55,7 +55,8 @@ def test_text_without_a_font_is_added_and_named(tmp_path, office):
     answer = _convert(docx(tmp_path / "a.docx", body(*BODY, JAPANESE)), tmp_path, Client(_reply(BODY)))
     assert JAPANESE in answer["markdown"]
     log = answer["processing_log"]
-    assert any(m["text"] == JAPANESE and m["added"] for m in log["missing_text"])
+    assert [m for m in log["missing_text"] if m["text"] == JAPANESE] == [
+        {"page": 1, "text": JAPANESE, "added": True, "page_estimated": True}]
     assert log["letters_without_font"]["paragraphs"] == 1
     assert {"KATAKANA", "HIRAGANA", "CJK"} == set(log["letters_without_font"]["scripts"])
 
@@ -64,6 +65,7 @@ def test_a_slide_gets_its_own_text(tmp_path, office):
     answer = _convert(pptx(tmp_path / "a.pptx", [BODY, [*BODY, KOREAN]]), tmp_path, Client(_reply(BODY)))
     first, second = answer["markdown"].split("</page 1>")
     assert KOREAN in second and KOREAN not in first
+    assert not any("page_estimated" in m for m in answer["processing_log"]["missing_text"])    # a slide is a page
 
 
 def test_a_file_with_all_its_letters_on_the_page_gets_nothing(tmp_path, office):

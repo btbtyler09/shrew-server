@@ -1793,7 +1793,10 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     if missing:
         logger.warning("missing text: the model left out %d line(s) on %d page(s); %d added",
                        len(missing), len({m["page"] for m in missing}), sum(m["added"] for m in missing))
-    missing += [{"page": p["page"], "text": p["text"], "added": add} for p in lost]
+    # A slide has its own page. In a text document, the page is that of the text before the paragraph.
+    on_slide = os.path.splitext(file_path)[1].lower() in rasterizer.SLIDE_EXTENSIONS
+    missing += [{"page": p["page"], "text": p["text"], "added": add, **({} if on_slide else {"page_estimated": True})}
+                for p in lost]
     return {
         **letters_report,
         "missing_text": missing[:_MISSING_TEXT_MAX],
@@ -1801,7 +1804,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         "picture_text": _first_labels(labels),
         "picture_text_lines": len(labels),
         "incomplete_pages": [n for n, c in checks.items() if c.incomplete],
-        "not_compared_pages": [n for n, c in checks.items() if not c.usable],
+        "not_compared_pages": [n for n, c in checks.items() if not c.usable or (source.get(n) or {}).get("covered")],
     }, chunks
 
 
