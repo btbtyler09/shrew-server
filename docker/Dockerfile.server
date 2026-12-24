@@ -1,28 +1,44 @@
-FROM python:3.12.16-slim-trixie
-
+# Scan of 2026-12-24: the system packages of Ubuntu 26.04 have no critical and no high finding,
+# those of Debian 13 have 1 critical and 102 high, without a repair. Look at each new image with
+# scripts/vuln_gate.sh.
+# Two stages, because pip is needed only to build: it has an old setuptools inside (CVE-2025-47273).
+FROM ubuntu:26.04 AS builder
+ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN apt-get update && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends \
-    libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
-    fonts-liberation fonts-noto-cjk fonts-noto-core \
+    && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-
-# The Noto fonts are for the scripts that Liberation does not have. LibreOffice leaves
-# letters without a font out of the page, and out of the text of the PDF too.
-COPY docker/59-shrew-fonts.conf /etc/fonts/conf.d/
-RUN fc-cache -f   # warm at build: LibreOffice otherwise writes font caches to the rootfs at runtime
+RUN python3 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
 
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY docker/requirements.lock ./
 COPY app/ app/
-
-RUN pip install --no-cache-dir pip==26.3 \
-    && pip install --no-cache-dir -c requirements.lock .[server,figures]
+RUN pip install -c requirements.lock .[server,figures]
 
 # Pre-download heron-101 layout model for figure detection
 RUN python -c "from transformers import RTDetrV2ForObjectDetection, RTDetrImageProcessor; \
     RTDetrV2ForObjectDetection.from_pretrained('ds4sd/docling-layout-heron-101'); \
     RTDetrImageProcessor.from_pretrained('ds4sd/docling-layout-heron-101')"
+RUN pip uninstall -y pip
+
+FROM ubuntu:26.04
+# The Noto fonts are for the scripts that Liberation does not have. LibreOffice leaves
+# letters without a font out of the page, and out of the text of the PDF too.
+RUN export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends python3 ca-certificates fontconfig \
+    libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
+    fonts-liberation fonts-noto-cjk fonts-noto-core \
+    && rm -rf /var/lib/apt/lists/*
+COPY docker/59-shrew-fonts.conf /etc/fonts/conf.d/
+RUN fc-cache -f   # warm at build: LibreOffice otherwise writes font caches to the rootfs at runtime
+
+COPY --from=builder /root/.cache/huggingface /root/.cache/huggingface
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+WORKDIR /app
+COPY pyproject.toml README.md LICENSE ./
+COPY app/ app/
 
 ENV HF_HUB_OFFLINE=1
 # The server has more than 100 threads. Without this, glibc keeps freed memory apart for
