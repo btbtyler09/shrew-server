@@ -8,6 +8,7 @@ cancellation, no live inference from /health.
 import asyncio
 import io
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -113,7 +114,8 @@ class _BlockingPipeline:
     def __call__(self, tmp_path, output_dir, config, progress=None, raw=False,
                  client=None, trace=None, **kwargs):   # **kwargs: summary_mode/summary_max_chars
         self.entered.set()
-        while not self.release.wait(timeout=0.05):
+        give_up = time.time() + 60      # a failed check never sets release: end, so that the test can report it
+        while not self.release.wait(timeout=0.05) and time.time() < give_up:
             if progress is not None and progress.is_cancelled():
                 raise CancelledException()
         return PipelineResult("# ok", {}, {"total_pages": 1, "total_figures": 0,
@@ -312,3 +314,33 @@ def test_health_names_the_version_in_every_state(api_client, monkeypatch, state)
         monkeypatch.setattr(server_module, "empty_200_streak", lambda: 10_000)
     body = api_client.get("/health").json()
     assert body["status"] == state and body["server_version"] == __version__
+
+
+def test_a_health_check_never_removes_a_new_request(api_client, monkeypatch):
+    """/health can look between the creation of the lease file and its lock. It
+    took the file for one of a dead process and deleted it; the request then
+    ended with HTTP 500, because its file was gone."""
+    from app import concurrency
+    real, looked = concurrency.fcntl.flock, []
+
+    def flock(fd, how):
+        if not looked:
+            looked.append(True)
+            concurrency.snapshot()
+        return real(fd, how)
+    monkeypatch.setattr(concurrency.fcntl, "flock", flock)
+    fake = _BlockingPipeline()
+    fake.release.set()
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+    resp = api_client.post("/v1/convert", files=_upload_png())
+    assert looked and resp.status_code == 200, resp.text
+
+
+def test_a_lost_lease_file_does_not_stop_a_conversion(tmp_path, monkeypatch):
+    from app import concurrency
+    monkeypatch.setenv("SHREW_CONCURRENCY_DIR", str(tmp_path / "leases"))
+    lease = concurrency.new_lease()
+    os.unlink(lease._path)
+    lease.mark_running()
+    lease.release()
+    assert concurrency.snapshot() == {"running": 0, "queued": 0}

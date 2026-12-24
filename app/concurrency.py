@@ -75,16 +75,29 @@ class Lease:
         name = uuid.uuid4().hex
         self._path = os.path.join(d, f"queued-{name}{_SUFFIX}")
         self._name = name
+        # The file gets its name for snapshot() only when it is locked: a file
+        # without a lock is taken for one of a dead process and deleted.
+        new_path = os.path.join(d, f"new-{name}{_SUFFIX}")
         self._fd = os.open(
-            self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _OPEN_FLAGS, 0o600)
-        fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            new_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _OPEN_FLAGS, 0o600)
+        try:
+            fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.rename(new_path, self._path)
+        except OSError:
+            os.close(self._fd)
+            os.unlink(new_path)
+            raise
         self._released = False
 
     def mark_running(self) -> None:
         if self._released:
             return
         new_path = os.path.join(_dir(), f"running-{self._name}{_SUFFIX}")
-        os.rename(self._path, new_path)  # atomic; the flock rides the inode
+        try:
+            os.rename(self._path, new_path)  # atomic; the flock rides the inode
+        except OSError as e:                 # advisory: never let it stop a conversion
+            logger.warning(f"lease rename failed: {e}")
+            return
         self._path = new_path
 
     def release(self) -> None:
