@@ -12,18 +12,27 @@ the spelling of the file, under strict conditions:
 - the line of the file is not in the answer already: then this one is from a
   picture. Captions and descriptions of pictures are never changed.
 
+In a table row one or two long numbers can also differ in another character
+("IS18-0717-l0" read as "I818-0717-I0"), when the row and the line of the file fit
+each other only, and no similar number stands in the file. See ``_near_rows``.
+
 Not for PDFs: their text can be wrong, for example from an old OCR.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
+
+from .fidelity import edit_distance
 
 _CLASSES = ("O0QCo", "1lIi", "5Ss", "8B", "2Zz", "6G")
 _SHAPE = str.maketrans({c: group[0] for group in _CLASSES for c in group})
 _TOKEN = re.compile(r"[^\W_]+(?:[-./,_][^\W_]+)*")
 _MARKUP = re.compile(r"</?[A-Za-z][^<>]*>|&#?\w+;")
+_ROW = re.compile(r"<tr\b.*?</tr>", re.S | re.I)
 _MIN_OTHERS = 2
+_NEAR_LENGTH, _NEAR_CHANGES, _NEAR_TOKENS = 8, 2, 2   # a shorter number can be another one
 
 
 def _shape(token: str) -> str:
@@ -52,6 +61,58 @@ def _fields(data: dict):
     for table in data.get("tables") or []:
         yield table, "caption"
         yield table, "html"
+
+
+def _near(read: str, true: str) -> bool:
+    return (min(len(read), len(true)) >= _NEAR_LENGTH and _has_digit(read) and _has_digit(true)
+            and abs(len(read) - len(true)) <= _NEAR_CHANGES
+            and edit_distance(_shape(read), _shape(true)) <= _NEAR_CHANGES)
+
+
+def _fits(read: list[str], true: list[str]) -> bool:
+    """A table row and a line of the file: the same but for one or two long numbers."""
+    if len(read) != len(true) or sum(a == b for a, b in zip(read, true)) < _MIN_OTHERS:
+        return False
+    other = [(a, b) for a, b in zip(read, true) if _key(a) != _key(b)]
+    return 0 < len(other) <= _NEAR_TOKENS and all(_near(a, b) for a, b in other)
+
+
+def _near_rows(fields: list, source: list[list[str]], edits: dict, known: set[str]) -> dict[tuple[int, int], str]:
+    """The changes in rows with a number that differs in another character than a look-alike."""
+    rows, read_lines = [], Counter()
+    for f, (box, key, found, _) in enumerate(fields):
+        read = [edits.get((f, i), t) for i, (t, _, _) in enumerate(found)]
+        spans = [m.span() for m in _ROW.finditer(box[key])] if key == "html" else [(0, len(box[key]))]
+        for start, end in spans:
+            place = [i for i, (_, a, b) in enumerate(found) if start <= a and b <= end]
+            parts = [read[i] for i in place]
+            if key == "html":
+                rows.append((f, place, parts))
+            text = f" {' '.join(parts)} "
+            for line in {tuple(x) for x in source}:
+                if len(line) > _MIN_OTHERS:
+                    read_lines[line] += text.count(f" {' '.join(line)} ")
+    free = [list(x) for x, n in Counter(map(tuple, source)).items() if len(x) > _MIN_OTHERS and read_lines[x] < n
+            for _ in range(n - read_lines[x])]
+    pairs = [(r, x) for r, (_, _, parts) in enumerate(rows) for x, line in enumerate(free) if _fits(parts, line)]
+    of_row, of_line = Counter(r for r, _ in pairs), Counter(x for _, x in pairs)
+    changes = {}
+    for r, x in pairs:
+        if of_row[r] > 1 or of_line[x] > 1:
+            continue
+        f, place, parts = rows[r]
+        box, key, found, _ = fields[f]
+        for i, old, new in zip(place, parts, free[x]):
+            _, start, end = found[i]
+            beside = box[key][max(start - 1, 0):start] + box[key][end:end + 1]
+            if old == new or not _has_digit(new) or old in known or any(c in "-/_" for c in beside):
+                continue
+            shape, true = _shape(old), _shape(new)
+            limit = edit_distance(shape, true)
+            if not any(t != new and abs(len(t) - len(old)) <= limit and edit_distance(_shape(t), shape) <= limit
+                       for t in known):
+                changes[f, i] = new
+    return changes
 
 
 def restore(lines: list[dict], data: dict, file_tokens: set[str]) -> list[dict]:
@@ -93,6 +154,7 @@ def restore(lines: list[dict], data: dict, file_tokens: set[str]) -> list[dict]:
                 if (old != new and _has_digit(new) and _shape(old) == _shape(new)
                         and spellings[_shape(new)] == {new} and old not in known):
                     edits[f, i + k] = new
+    edits.update(_near_rows(fields, source, edits, known))
 
     changes, same = [], {}
     for (f, i), new in sorted(edits.items(), reverse=True):

@@ -74,6 +74,46 @@ def test_no_change(source, content, elsewhere):
     assert fixed(lines(*source), data, elsewhere) == [] and data["semantic_chunks"][0]["content"] == content
 
 
+def test_a_row_with_a_second_number_that_differs_in_another_character():
+    """The second number kept the first one from its spelling: the row was not the same."""
+    data = page(rows=[["Arial", "C447-9909-BI", "3I05-0818-Q0", "664.20"], ["Courier", "7713-2204-AA", "9 bar", "12.5"]])
+    assert fixed(lines("Arial O447-9909-Bl 3S05-0818-QO 664.20", "Courier 7713-2204-AA 9 bar 12.5"), data) == [
+        ("C447-9909-BI", "O447-9909-Bl"), ("3I05-0818-Q0", "3S05-0818-QO")]
+    assert "<td>O447-9909-Bl</td><td>3S05-0818-QO</td><td>664.20</td>" in data["tables"][0]["html"]
+
+
+@pytest.mark.parametrize("source, rows, elsewhere", [
+    # A value is never changed, and a short number can be another one.
+    (["7 seal 105.8 mm"], [["7", "seal", "105.5", "mm"]], []),
+    (["7 pump P-101A 5 bar"], [["7", "pump", "P-101B", "5 bar"]], []),
+    # Three characters differ.
+    (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KY52-9907-A", "5 bar"]], []),
+    # A similar number stands in the file, or the number of the model does.
+    (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KY41-9907-A", "5 bar"]], ["KZ41-9907-A"]),
+    (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KY41-9907-A", "5 bar"]], ["KY41-9907-A"]),
+    # The line can be one of two rows, or the row one of two lines.
+    (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KY41-9907-A", "5 bar"], ["7", "seal", "KW41-9907-A", "5 bar"]], []),
+    (["7 seal KX41-9907-A 5 bar", "7 seal KV41-9907-A 5 bar"], [["7", "seal", "KY41-9907-A", "5 bar"]], []),
+    # The line stands in the answer already: this row is from a picture.
+    (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KX41-9907-A", "5 bar"], ["7", "seal", "KY41-9907-A", "5 bar"]], []),
+    # A sign is left beside the number: the new number would stand next to it.
+    (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "KX41-9907-", "5 bar"]], []),
+    (["7 seal KX41-9907-A 5 bar"], [["7", "seal", "/KY41-9907-A", "5 bar"]], []),
+    # Too little of the row is the same.
+    (["seal KX41-9907-A 5.5"], [["ring", "KY41-9907-A", "5.5"]], []),
+    (["seal KX41-9907-A"], [["seal", "KY41-9907-A"]], []),
+])
+def test_no_change_in_a_row(source, rows, elsewhere):
+    data = page(rows=rows)
+    before = data["tables"][0]["html"]
+    assert fixed(lines(*source), data, elsewhere) == [] and data["tables"][0]["html"] == before
+
+
+def test_a_sentence_is_never_changed_for_another_character():
+    data = page("Order 7 seals KY41-9907-A for 5 bar")
+    assert fixed(lines("Order 7 seals KX41-9907-A for 5 bar"), data) == []
+
+
 def test_a_line_that_the_reader_does_not_see_or_that_is_scrambled_changes_nothing():
     for more in ({"kind": "hidden"}, {"kind": "white"}, {"scrambled": True}):
         assert fixed([{**lines("Close pump OB-10 at 5 bar")[0], **more}], page("Close pump OB-1O at 5 bar")) == []

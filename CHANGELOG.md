@@ -3,6 +3,7 @@
 ## v0.6.3 (not released)
 
 - **A telemetry disk that stands still no longer stops the server.** `/v1/convert` wrote its run telemetry on the event loop, and `/health` read it there. When the disk of `SHREW_TELEMETRY_DIR` did not answer, no request got an answer. Now only the conversion that writes waits; `/health` waits at most 1 second and then leaves out `active`.
+- **Word and PowerPoint, part numbers in tables:** a long number (8 characters or more) also gets the spelling of the file when up to two characters differ in another way than a look-alike ("I818-0717-I0" for "IS18-0717-l0"). This is done only when the row fits one line of the file and no other, two other entries of the row are exactly the same, and no similar number stands in the file. Before, such a number was only named, and it also kept the other numbers of its row from their spelling.
 - **Fixed load test** (`tests/test_load.py`): a real server with 40 documents, 20 open streams, 10 clients that leave, and a model that becomes slow and silent.
 
 ## v0.6.2 — not released
