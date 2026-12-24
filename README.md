@@ -759,12 +759,15 @@ Notes on the shape:
   bucket routing counts). A page that fails every tier is counted in
   `failed_pages`, named in `failed_page_numbers` and omitted from content —
   never silently filled.
-- **Text files** (txt, md, html, rtf, eml, msg): the exact text is in the file, so no block
-  is omitted. When the model fails on a block, the block's
+- **Text files** (txt, md, html, rtf, eml, msg): the text of the answer is cut from the
+  file, line by line, in its order: program code, one-line JSON and a tag such as
+  `<tool_call>` stay as they are. Only HTML files and HTML mails are changed to Markdown first. The model
+  gives the titles, keywords, `section_type`, metadata and summary. A table stays in the text
+  as it stands in the file, and is in `tables[]` too. No figures are listed. When the model fails on a block, the block's
   own text is the page. The page is in `fallback_page_numbers` and in
   `gates.fallback_pages`, and `processing_log.pages[]` has
   `"source": "file_text"` with the failure in `model_status`.
-- **Missing text** (PDFs with text of their own, office files, text files):
+- **Missing text** (PDFs with text of their own, office files):
   each page is compared with the file's own text before pages are joined.
   - `missing_text` names each line that the model left out (at most 500;
     `missing_text_lines` is the full count). `"added": true`: the line is in
@@ -775,8 +778,8 @@ Notes on the shape:
     apart is added), or because it is white text or
     stands once in the header or footer place, or because only a few letters are
     missing ("dk" can be `$d_k$` in the answer), or because the line has a
-    formula. In a text file, HTML code and the
-    addresses of links do not count as text.
+    formula. Addresses of links do not count as text. For a text file this list
+    is empty.
   - `picture_text` names the labels inside a figure that the answer does not
     have, for example the tags on a drawing or the numbers on the axis of a plot
     (at most 500; `picture_text_lines` is the full count). They are not lost

@@ -28,6 +28,7 @@ PRESENT, MISSING, DOUBTFUL = "present", "missing", "doubtful"
 
 _LINK_TARGET = re.compile(r"\]\(\s*[^)\s]*(?:\s+\"[^\"]*\")?\)")
 _TAG = re.compile(r"</?[A-Za-z][^<>]{0,1000}>")
+_BREAK = re.compile(r"<br\s*/?>", re.I)              # in a cell of a Markdown table
 _CODE_MARK = re.compile(r"\s*(?:```+|~~~+)[^`]*$")
 _WORD = re.compile(r"[^\W_]+")
 _MIN_SAME_ORDER = 0.8       # share of the word triples of a line that make it "present"
@@ -67,10 +68,16 @@ def words(text: str) -> list[str]:
     return _WORD.findall(unicodedata.normalize("NFKC", html.unescape(text)).casefold())
 
 
+def _open_brackets(text: str) -> str:
+    """The text of a page has no markup: what stands in angle brackets counts as words."""
+    return _BREAK.sub(" ", text).replace("<", " ").replace(">", " ")
+
+
 def text_lines(block: str) -> list[dict]:
     """The lines of a text file for check_page. HTML code and link addresses can
     go over more than one line, so they are taken out before the text is split;
-    "text" stays the line as it stands in the file."""
+    "text" stays the line as it stands in the file. The answer has all lines of a
+    text file (exact_text), so this only shows how well the model read it."""
     def out(match):
         return " " + "\n" * match[0].count("\n")
     plain = _TAG.sub(out, _LINK_TARGET.sub(lambda m: "]" + out(m), block))
@@ -255,7 +262,10 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     if not source_words or not (backed or is_sound(source)):
         return PageCheck()
     only_picture = bool(data.get("figures")) and not page_text({**data, "figures": []}).strip()
-    index = PageIndex(answer)
+    # A second time with the words in brackets, for a text such as <tool_call>. The
+    # markup of a table is no text: "Table 4" must not be found in it.
+    opened = _open_brackets(_TABLE.sub(lambda m: _TAG.sub(" ", m[0]), answer))
+    index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer)
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
     found, labels, seen, size, gone = [], [], set(), 0, 0
     for line in lines:
@@ -265,7 +275,8 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         if kind not in ("body", "white", "once") or text in seen:
             continue
         seen.add(text)
-        state = index.state(line.get("compare", text))
+        compare = _open_brackets(line.get("compare", text))
+        state = index.state(compare)
         if _is_label(line, boxes):
             if state != PRESENT and only_picture and kind != "white":
                 found.append({"text": text, "sure": True})
@@ -276,7 +287,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
             size += len(text)
             gone += len(text) if state != PRESENT else 0
         if state != PRESENT:
-            sure = not line.get("scrambled") and (only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, line.get("compare", text))))
+            sure = not line.get("scrambled") and (only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, compare)))
             found.append({"text": text, "sure": sure and (kind == "body" or only_picture and kind == "once")})
     return PageCheck(True, found, gone / size if size and (backed or not picture) else 0.0, labels)
 

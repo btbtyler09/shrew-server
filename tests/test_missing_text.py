@@ -262,13 +262,13 @@ class TextClient(Client):
         return {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
 
 
-def test_a_lost_line_of_a_text_file_is_added_too(tmp_path):
-    path = _text_file(tmp_path, [*BODY[:3], "## Spare parts", DATE, *BODY[3:]])
-    answer = _convert(path, tmp_path, TextClient(_reply(BODY)))
-    assert answer["processing_log"]["missing_text"] == [
-        {"page": 1, "text": "## Spare parts", "added": True}, {"page": 1, "text": DATE, "added": True}]
-    assert answer["semantic_chunks"][-1]["content"] == f"Spare parts\n\n{DATE}"     # no new heading at the end of the page
-    assert answer["markdown"].count(DATE) == 1
+@pytest.mark.parametrize("mode", ["add", "report", "0"])
+def test_a_lost_line_of_a_text_file_stands_in_its_place(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("SHREW_MISSING_TEXT", mode)
+    lines = [*BODY[:3], "## Spare parts", DATE, *BODY[3:]]
+    answer = _convert(_text_file(tmp_path, lines), tmp_path, TextClient(_reply(BODY)))
+    assert "\n".join(lines) in answer["markdown"]
+    assert not answer["processing_log"].get("missing_text")
 
 
 def test_a_text_block_that_stays_incomplete_gets_the_text_of_the_file(tmp_path):

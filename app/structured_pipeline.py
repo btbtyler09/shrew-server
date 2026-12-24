@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, lookalike, ooxml, word_text
+from . import cell_pages, coverage, exact_text, lookalike, ooxml, word_text
 from .assembly import assemble_document, build_table_composite
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -102,10 +102,8 @@ CELL_CLASSES = {"csv", "spreadsheet"}
 # the model to re-emit them costs a round-trip per page and can only flatten
 # structure it already has.
 #
-# NOT included: html/md/txt/rtf. "Messy HTML/markdown/code/plain text" is
-# exactly what the text modality was built for (§2), so raw mode runs those
-# through the model and renders the result as flat text — a scraped page's nav
-# chrome and boilerplate is what the model is there to resolve.
+# NOT included: html/md/txt/rtf. Raw mode runs those through the model, which
+# finds the parts and their titles; the text itself comes from the file.
 RAW_DETERMINISTIC_EXTENSIONS = {
     ".xlsx", ".xlsm", ".xls", ".ods",   # spreadsheets
     ".csv",                              # tabular
@@ -699,7 +697,8 @@ def synthesize_markdown(doc: dict) -> str:
             if content:
                 parts.append(content)
         shown = f" {' '.join(coverage.words(' '.join(parts)))} "
-        for t in tables_by_page.get(p, []):
+        # The text of a text file has its tables already.
+        for t in [] if p in doc.get("exact_pages", ()) else tables_by_page.get(p, []):
             caption = (t.get("caption") or "").strip()
             if caption and f" {' '.join(coverage.words(caption))} " not in shown:
                 parts.append(caption)
@@ -1345,6 +1344,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         page_results, file_path, output_dir, input_class, ask_again, config.vlm_concurrency)
     if not added_chunks:
         _stop_without_content(page_results, hires_images)
+    exact = input_class in TEXT_CLASSES and input_class not in CELL_CLASSES
+    if exact:
+        for pr in page_results:
+            if pr["ok"] and pr["source"] == "model":
+                pr["data"] = exact_text.from_file(pr["data"], pr["block"])
 
     # Model-refined table stitching needs the hires renders — image modality
     # only (text-modality tables have null bboxes and never stitch anyway).
@@ -1357,10 +1361,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
 
     doc = assemble_document(
         doc_id, file_path, input_class, page_results,
-        hires_images=hires_images, stitch=True,
+        hires_images=hires_images, stitch=not exact,    # joined pages would lose a line break
         crops_dir=os.path.join(output_dir, "crops"),
         table_refiner=table_refiner,
     )
+    doc["exact_pages"] = {pr["page"] for pr in page_results} if exact else set()
 
     # v0.5 post-process : wrap bare LaTeX in math delimiters, chunk text
     # only, deterministic. v0.5 contract only (v0.4 stays byte-identical); on by default,
@@ -1369,7 +1374,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     latex_wrap_report = None
     from .latex_wrap import env_settings as _latex_env
     _latex_on, mixed = _latex_env()
-    model_text = input_class not in CELL_CLASSES        # cells stay as they are
+    model_text = input_class not in TEXT_CLASSES        # the text of a file stays as it is
     if is_v05(decode.contract) and _latex_on and model_text:
         changed = 0
         exact_pages = {pr["page"] for pr in page_results if pr["source"] == "file_text"}
@@ -1635,6 +1640,8 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     - A failed page of a PDF with good text gets that text, but not when a picture
       covers the page: a stamp on a scan must not stand for the page.
     - A block of a text file that stays incomplete gets the text of the file.
+    - The other blocks of a text file need no line: their text is cut from the file
+      afterwards (exact_text).
     - A line that is surely missing goes on the returned list of chunks, for the
       end of its page. Other lines are only reported.
 
@@ -1708,9 +1715,9 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
             pr.update(status="file_text", source="file_text", model_status="incomplete",
                       data=cell_pages.text_page(pr["block"]))
             continue
+        if is_text:
+            continue                        # its text comes from the file (exact_text): nothing is missing
         sure = [line["text"] for line in check.lines if line["sure"]] if add else []
-        if is_text:                         # "## Parts" would be a new heading at the end of the page
-            sure = [re.sub(r"^#{1,6}\s+", "", text) for text in sure]
         if sure:
             chunks.append({"chunk_id": f"p{n}_added", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
                            "content": "\n\n".join(sure), "keywords": [], "section_type": "other"})

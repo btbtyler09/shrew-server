@@ -15,7 +15,7 @@ from .msg_extract import MAX_MAIL_DEPTH
 
 logger = logging.getLogger("shrew.text_extract")
 
-_HTML_MARKERS = re.compile(r"<(html|body|div|p|br|table|a\s|span|h[1-6])", re.IGNORECASE)
+_HTML_DOCUMENT = re.compile(r"\s*(?:<\?xml[^<>]*>\s*)?<(?:!doctype\s+html|html|head|body)\b", re.IGNORECASE)
 
 
 _MAX_COLSPAN = 100
@@ -39,15 +39,10 @@ def _to_markdown(html: str) -> str:
     return markdownify(str(soup), heading_style="ATX").strip()
 
 
-def _html_or_text_to_markdown(content: str) -> str:
-    """Convert a body string to markdown. If it looks like HTML, parse + convert.
-    Otherwise return as-is (already plain text).
-    """
-    if not content:
-        return ""
-    if _HTML_MARKERS.search(content):
-        return _to_markdown(content)
-    return content.strip()
+def _maybe_html(text: str) -> str:
+    """A body whose kind the mail does not say: HTML only when it is a whole document.
+    A tag somewhere in a text says nothing, because a manual or a log can have one."""
+    return _to_markdown(text) if _HTML_DOCUMENT.match(text) else text.strip()
 
 
 # Whole-file text inputs are read into memory in one piece (and HTML builds a
@@ -211,7 +206,7 @@ def _part_text(part) -> str:
 
 def _as_markdown(texts: list[tuple[str, bool]]) -> str:
     return "\n\n".join(filter(None, (
-        _html_or_text_to_markdown(text) if is_html else text.strip() for text, is_html in texts)))
+        _to_markdown(text) if is_html else text.strip() for text, is_html in texts)))
 
 
 def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: list[str],
@@ -294,10 +289,10 @@ def _outlook_text(fields: dict) -> str:
     # The first form of the body that holds a text: HTML, plain, RTF, HTML as a string.
     rtf = fields["rtf"]
     versions = [text for text in (
-        _html_or_text_to_markdown(fields["html"] or ""),
-        _html_or_text_to_markdown(fields["body"] or ""),
-        _html_or_text_to_markdown(rtf) if fields["rtf_is_html"] else rtf,
-        _html_or_text_to_markdown(fields["html_string"] or "")) if text.strip()]
+        _to_markdown(fields["html"] or ""),
+        _maybe_html(fields["body"] or ""),
+        _to_markdown(rtf) if fields["rtf_is_html"] else rtf,
+        _to_markdown(fields["html_string"] or "")) if text.strip()]
     body = _with_other_text(versions[0], versions[1:]) if versions else ""
     if not body and fields["body_unread"]:
         body = BODY_NOT_CONVERTED
