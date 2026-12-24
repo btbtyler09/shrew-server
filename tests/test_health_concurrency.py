@@ -457,3 +457,34 @@ def test_a_stream_that_its_client_left_gives_up_its_place(api_client, monkeypatc
         return {k: conv[k] for k in ("running", "queued")}
     (waiting,), _ = _ask_together([leave])
     assert waiting == 0
+
+
+def test_a_telemetry_disk_that_stands_still_does_not_stop_the_server(api_client, monkeypatch):
+    """The compose file puts the telemetry on a disk. A conversion wrote there on
+    the event loop, and /health read there: a disk that stood still for a minute
+    stopped every request."""
+    from app import telemetry
+    monkeypatch.setattr(server_module, "run_structured_pipeline",
+                        lambda *a, **k: PipelineResult("# ok", {}, {"total_pages": 1}))
+    disk, asked = threading.Event(), threading.Event()
+
+    def stands_still(*args, **kwargs):
+        asked.set()
+        disk.wait(8)
+        return []
+    monkeypatch.setattr(telemetry.os, "fsync", stands_still)
+    monkeypatch.setattr(telemetry, "read_live", stands_still)
+
+    async def ask(client):
+        document = asyncio.ensure_future(client.post("/v1/convert", files=_upload_png()))
+        while not asked.is_set():
+            await asyncio.sleep(0.05)
+        start = time.time()
+        health = await client.get("/health")
+        waited = time.time() - start
+        disk.set()
+        return health, waited, await document
+    ((health, waited, document),), _ = _ask_together([ask])
+    assert health.status_code == 200 and waited < 5
+    assert health.json()["concurrency"]["conversions"]["running"] == 1
+    assert document.status_code == 200

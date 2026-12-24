@@ -438,7 +438,24 @@ def _fallback_health() -> dict:
             "max_long_edge": fb.FALLBACK_MAX_LONG_EDGE}
 
 
-def _concurrency_health() -> dict:
+_live_pool = _ThreadPoolExecutor(max_workers=1, thread_name_prefix="shrew-live")
+_live_asked: list = []
+
+
+async def _live_runs() -> list[dict]:
+    """The runs in progress, from the telemetry folder. It can be on a disk, and a
+    disk can stand still: /health then answers without them."""
+    loop = asyncio.get_running_loop()
+    if not _live_asked or _live_asked[0] is not loop or _live_asked[1].done():
+        _live_asked[:] = [loop, loop.run_in_executor(_live_pool, _tel.read_live)]
+    try:
+        return await asyncio.wait_for(asyncio.shield(_live_asked[1]), HEALTH_WAIT_S)
+    except Exception as e:  # noqa: BLE001 — /health must never fail on this
+        logger.warning(f"live telemetry read failed: {type(e).__name__}")
+        return []
+
+
+def _concurrency_health(live: list[dict]) -> dict:
     """Non-secret capacity + live activity for /health. The pipeline gate is
     PER WORKER (uvicorn workers are separate processes), so its effective
     limit multiplies by the worker count. The VLM gate is CROSS-PROCESS
@@ -460,19 +477,12 @@ def _concurrency_health() -> dict:
         logger.warning(f"lease snapshot failed: {e}")
         conversions = {"running": 0, "queued": 0}
         in_flight = 0
-    try:
-        # Live in-flight run telemetry (GitLab #24): phase + progress + RSS for
-        # each running conversion, so a long book can be watched in real time.
-        # Content-free; advisory (a live worker's own liveness is not proven).
-        active = [
-            {"phase": r.get("phase"), "pages_done": r.get("pages_done"),
-             "total_pages": r.get("total_pages"), "rss_mb": r.get("rss_mb"),
-             "elapsed_s": r.get("elapsed_s")}
-            for r in _tel.read_live()
-        ]
-        conversions = {**conversions, "active": active}
-    except Exception as e:  # noqa: BLE001 — /health must never fail on this
-        logger.warning(f"live telemetry read failed: {e}")
+    # Live in-flight run telemetry (GitLab #24): phase + progress + RSS for
+    # each running conversion, so a long book can be watched in real time.
+    # Content-free; advisory (a live worker's own liveness is not proven).
+    conversions = {**conversions, "active": [
+        {k: r.get(k) for k in ("phase", "pages_done", "total_pages", "rss_mb", "elapsed_s")}
+        for r in live]}
     return {
         "workers": workers,
         "pipeline": {"per_worker_limit": pl, "effective_limit": workers * pl},
@@ -483,7 +493,7 @@ def _concurrency_health() -> dict:
 
 @app.get("/health")
 async def health():
-    concurrency = _concurrency_health()
+    concurrency = _concurrency_health(await _live_runs())
     scratch = _scratch.status()
     unavailable = []
     vlm = VLMClient(base_url=_config.vlm_url, model=_config.vlm_model, api_key=_config.api_key)
@@ -871,18 +881,11 @@ async def convert(
     # waiting for capacity must release the slot, not hold it.
     watcher = asyncio.ensure_future(_watch_cancel())
     acquired = False
-    trace = _tel.NullTrace()
-    trace_status = "done"
     try:
         acquired = await _acquire_pipeline_gate()
         if not acquired:
             raise CancelledException()
         lease.mark_running()
-        # Crash-surviving diagnostics for this run (GitLab #24). Content-free:
-        # keyed by a cheap content hash (never the filename), records only
-        # server state + failure evidence. A NullTrace stands in if disabled.
-        trace = _tel.new_trace(_run_id(tmp_path),
-                               sample_interval_s=_tel_sample_s())
         loop = asyncio.get_running_loop()
         config = PipelineConfig(
             vlm_url=vlm_url,
@@ -901,7 +904,7 @@ async def convert(
             section_max_tokens=int(os.environ.get("SECTION_MAX_TOKENS", "6000")),
         )
 
-        def _run():
+        def _convert(trace):
             if pipeline_mode in _STRUCTURED_MODES and classify_file(tmp_path) in _STRUCTURED_ELIGIBLE_CLASSES:
                 return run_structured_pipeline(
                     tmp_path, output_dir, config,
@@ -919,16 +922,38 @@ async def convert(
                 progress=progress,
             )
 
+        def _run():
+            # Crash-surviving diagnostics for this run (GitLab #24). Content-free:
+            # keyed by a cheap content hash (never the filename), records only
+            # server state + failure evidence. A NullTrace stands in if disabled.
+            # Written in this thread only: each line waits for the disk.
+            trace = _tel.new_trace(_run_id(tmp_path), sample_interval_s=_tel_sample_s())
+            status = "failed"
+            try:
+                result = _convert(trace)
+                trace.phase("serialize_start")
+                response = _build_response(result, skip_extraction, model=vlm_model)
+                trace.phase("serialize_done")
+                status = "done"
+                return response
+            except CancelledException:
+                status = "cancelled"
+                raise
+            except (ModelBackendDownError, ModelEmptyAnswersError):
+                raise
+            except Exception as e:
+                trace.died(trace.current_phase, e)  # phase + category, never content
+                raise
+            finally:
+                trace.close(status)
+
         # A thread of its own: the gate limits how many there are, and nobody
         # else can take the place of a document that has its turn.
         own = _ThreadPoolExecutor(max_workers=1, thread_name_prefix="shrew-convert")
         try:
-            result = await loop.run_in_executor(own, _run)
+            response = await loop.run_in_executor(own, _run)
         finally:
             own.shutdown(wait=False)
-        trace.phase("serialize_start")
-        response = _build_response(result, skip_extraction, model=vlm_model)
-        trace.phase("serialize_done")
         if format == "markdown":
             # structured markdown only — same assembly the JSON carries in
             # its "markdown" key, as a text/markdown body
@@ -940,13 +965,11 @@ async def convert(
         # Client went away and the pipeline unwound at a page boundary. The
         # response is moot (nobody is listening); log quietly, don't 500.
         logger.info("Pipeline cancelled before completion (disconnect or deadline)")
-        trace_status = "cancelled"
         return JSONResponse(status_code=499, content={"error": "conversion cancelled"})
     except ModelBackendDownError as e:
         # The model backend died mid-run. Fail LOUD with a 503 instead of a
         # misleading 200 on a mostly-empty document (GitLab #25).
         logger.error(f"Model backend down: {e}")
-        trace_status = "failed"
         return JSONResponse(
             status_code=503,
             content={"error": str(e), "reason": "model_backend_unavailable"},
@@ -955,14 +978,11 @@ async def convert(
         # Not a 5xx: the model server is up, so a caller must not hold its queue, and
         # a gateway in between may give every 5xx the same meaning.
         logger.error(f"Empty answers: {e}")
-        trace_status = "failed"
         return JSONResponse(
             status_code=422,
             content={"error": str(e), "reason": e.reason},
         )
     except Exception as e:
-        trace_status = "failed"
-        trace.died(trace.current_phase, e)  # phase + category, never content
         if _scratch.is_full_error(e):
             logger.error("Scratch full mid-conversion; request failed with 507 (no disk fallback)")
             return JSONResponse(status_code=507, content=_scratch.full_body())
@@ -972,7 +992,6 @@ async def convert(
             content={"error": str(e)},
         )
     finally:
-        trace.close(trace_status)
         watcher.cancel()
         if acquired:
             _pipeline_gate.release()

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.3 (not released)
+
+- **A telemetry disk that stands still no longer stops the server.** `/v1/convert` wrote its run telemetry on the event loop, and `/health` read it there. When the disk of `SHREW_TELEMETRY_DIR` did not answer, no request got an answer. Now only the conversion that writes waits; `/health` waits at most 1 second and then leaves out `active`.
+- **Fixed load test** (`tests/test_load.py`): a real server with 40 documents, 20 open streams, 10 clients that leave, and a model that becomes slow and silent.
+
 ## v0.6.2 — not released
 
 Fix: text that the server holds is no longer lost.
