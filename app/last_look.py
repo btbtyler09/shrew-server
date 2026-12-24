@@ -30,6 +30,13 @@ def _rows(table: dict) -> list[str]:
     return [_row_text(row) for row in _ROW.findall(source)] or [_row_text(source)]
 
 
+def _without_own_titles(data: dict) -> dict:
+    """The model gives a title to a part that has none: such a title is no text of the document."""
+    chunks = [chunk if chunk.get("title_source") == "document" else {**chunk, "title": None}
+              for chunk in data.get("semantic_chunks") or []]
+    return {**data, "semantic_chunks": chunks}
+
+
 def _pieces(data: dict):
     """The text of a page or of the document in pieces: paragraphs, table rows, captions."""
     for chunk in data.get("semantic_chunks") or []:
@@ -61,8 +68,8 @@ def _repeated(data: dict, page: int, joined: dict[int, dict]) -> Counter:
 def lost(page_results: list[dict], doc: dict, dropped=()) -> list[dict]:
     """[{"page", "text"}] for each piece of a page that the document does not have.
     ``dropped``: captions of figures that a step took out and named in its own report."""
-    finished = {"semantic_chunks": doc["chunks"], "tables": doc["tables"], "figures": doc["figures"]}
-    pages = [(pr["page"], pr["data"]) for pr in page_results if pr.get("ok") and pr.get("data")]
+    finished = _without_own_titles({"semantic_chunks": doc["chunks"], "tables": doc["tables"], "figures": doc["figures"]})
+    pages = [(pr["page"], _without_own_titles(pr["data"])) for pr in page_results if pr.get("ok") and pr.get("data")]
     have = Counter(words(page_text(finished)))
     have.update(word for caption in dropped for word in words(caption or ""))
     need: Counter = Counter()

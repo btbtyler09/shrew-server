@@ -13,10 +13,11 @@ def _row(name, value):
     return f"<tr><td>{name}</td><td>{value}</td></tr>"
 
 
-def _page(n, chunks=(), tables=(), figures=()):
+def _page(n, chunks=(), tables=(), figures=(), source="document"):
     return {"page": n, "ok": True, "source": "model", "status": "ok", "data": {
         "metadata": {}, "summary": "", "figures": list(figures), "tables": list(tables),
-        "semantic_chunks": [{"title": t, "content": c, "keywords": [], "section_type": "other"} for t, c in chunks]}}
+        "semantic_chunks": [{"title": t, "title_source": source, "content": c, "keywords": [], "section_type": "other"}
+                            for t, c in chunks]}}
 
 
 def _table(rows, y0, y1, caption=None, head=HEAD):
@@ -124,3 +125,12 @@ def test_a_lost_head_beside_a_joined_table_is_named():
     assert [t["pages"] for t in doc["tables"]] == [[1, 2], [3]]
     doc["tables"][1]["html"] = doc["tables"][1]["html"].replace(HEAD, "")
     assert last_look.lost(pages, doc) == [{"page": 3, "text": "Item | Flow"}]
+
+
+@pytest.mark.parametrize("source, named", [("document", ["Fan data"]), ("model", []), ("not_checked", [])])
+def test_only_a_title_of_the_document_counts(source, named):
+    """A paragraph over the page break keeps the title of its first part."""
+    pages = [_page(1, [("Pumps", "The pump has a flow of")]), _page(2, [("Fan data", "40 gpm in the test.")], source=source)]
+    doc = _document(pages)
+    assert len(doc["chunks"]) == 1
+    assert [piece["text"] for piece in last_look.lost(pages, doc)] == named
