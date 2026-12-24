@@ -21,6 +21,7 @@ def store(tmp_path, monkeypatch):
     folder = tmp_path / "ram"
     folder.mkdir()
     monkeypatch.setattr(page_store, "_root", lambda: str(folder))
+    monkeypatch.setattr(page_store.shutil, "disk_usage", lambda path: (4 * 2 ** 30, 0, 4 * 2 ** 30))   # not the disk of the test machine
     monkeypatch.delenv("SHREW_KEEP_PAGES_HOURS", raising=False)
     monkeypatch.delenv("SHREW_KEEP_PAGES_MB", raising=False)
     return folder / "pages"
