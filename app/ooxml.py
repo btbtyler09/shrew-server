@@ -63,7 +63,19 @@ _NOT_A_NOTE = ("sldImg", "sldNum", "hdr", "ftr", "dt")
 
 
 def slide_notes(path: str) -> list[dict]:
-    """{"notes", "hidden", "comments"} for each slide of a .pptx, in the order of the slides."""
+    """{"notes", "hidden", "comments"} for each slide of a .pptx, in the order of the slides.
+    Each part is read once, also when many links lead to it."""
+    read: dict[str, list[str]] = {}
+
+    def comments_of(part: str) -> list[str]:
+        texts = ("\n".join(t.text or "" for t in named(comment, "text")) or shape_text(comment)
+                 for comment in named(read_part(z, part), "cm"))
+        return [text.strip() for text in texts if text.strip()]
+
+    def notes_of(part: str) -> list[str]:
+        texts = [shape_text(shape) for shape in named(read_part(z, part), "sp")
+                 if not any(ph.get("type") in _NOT_A_NOTE for ph in named(shape, "ph"))]
+        return ["\n".join(t for t in texts if t)]
     with zipfile.ZipFile(path) as z:
         names, start = set(z.namelist()), "ppt/presentation.xml"
         parts, out = links(z, start), []
@@ -73,17 +85,12 @@ def slide_notes(path: str) -> list[dict]:
                 out.append({"notes": "", "hidden": False, "comments": []})
                 continue
             found, comments = [], []
-            for kind, notes in links(z, part).values():
-                if kind.endswith("/comments") and notes in names:
-                    for comment in named(read_part(z, notes), "cm"):
-                        text = "\n".join(t.text or "" for t in named(comment, "text")) or shape_text(comment)
-                        if text.strip():
-                            comments.append(text.strip())
-                if not kind.endswith("/notesSlide") or notes not in names:
-                    continue
-                for shape in named(read_part(z, notes), "sp"):
-                    if not any(ph.get("type") in _NOT_A_NOTE for ph in named(shape, "ph")):
-                        found.append(shape_text(shape))
+            for kind, target in dict.fromkeys(links(z, part).values()):
+                for end, reader, texts in (("/comments", comments_of, comments), ("/notesSlide", notes_of, found)):
+                    if kind.endswith(end) and target in names:
+                        if target not in read:
+                            read[target] = reader(target)
+                        texts += read[target]
             hidden = read_part(z, part).get("show") in ("0", "false")
             out.append({"notes": "\n".join(t for t in found if t), "hidden": hidden, "comments": comments})
     return out

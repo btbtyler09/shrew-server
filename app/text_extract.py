@@ -18,6 +18,24 @@ logger = logging.getLogger("shrew.text_extract")
 _HTML_MARKERS = re.compile(r"<(html|body|div|p|br|table|a\s|span|h[1-6])", re.IGNORECASE)
 
 
+_MAX_COLSPAN = 100
+
+
+def _to_markdown(html: str) -> str:
+    """HTML without its scripts and styles, as Markdown."""
+    from bs4 import BeautifulSoup
+    from markdownify import markdownify
+
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    for cell in soup.find_all(["td", "th"], colspan=True):
+        # The converter writes one empty cell for each column, up to 1000 for each number.
+        if cell["colspan"].isdigit() and int(cell["colspan"][:9]) > _MAX_COLSPAN:
+            cell["colspan"] = str(_MAX_COLSPAN)
+    return markdownify(str(soup), heading_style="ATX").strip()
+
+
 def _html_or_text_to_markdown(content: str) -> str:
     """Convert a body string to markdown. If it looks like HTML, parse + convert.
     Otherwise return as-is (already plain text).
@@ -25,13 +43,7 @@ def _html_or_text_to_markdown(content: str) -> str:
     if not content:
         return ""
     if _HTML_MARKERS.search(content):
-        from bs4 import BeautifulSoup
-        from markdownify import markdownify
-
-        soup = BeautifulSoup(content, "html.parser")
-        for tag in soup(["script", "style", "noscript"]):
-            tag.decompose()
-        return markdownify(str(soup), heading_style="ATX").strip()
+        return _to_markdown(content)
     return content.strip()
 
 
@@ -83,14 +95,7 @@ def extract_rtf(path: str, output_dir: str) -> str:
 def extract_html(path: str) -> str:
     """Parse HTML, strip scripts/styles, convert to markdown."""
     check_text_size(path)
-    from bs4 import BeautifulSoup
-    from markdownify import markdownify
-
-    raw = Path(path).read_text(encoding="utf-8", errors="replace")
-    soup = BeautifulSoup(raw, "html.parser")
-    for tag in soup(["script", "style", "noscript"]):
-        tag.decompose()
-    return markdownify(str(soup), heading_style="ATX").strip()
+    return _to_markdown(Path(path).read_text(encoding="utf-8", errors="replace"))
 
 
 def read_csv(path: str):
@@ -103,7 +108,7 @@ def read_csv(path: str):
     kept_rows, kept_cols, cut = cut_grid(list(range(len(rows))), list(range(width)))
     for c in cut:
         logger.warning("a CSV has %d %s; the first %d are kept", c["total"], c["what"], c["kept"])
-    return Sheet(None, cut=cut, rows=[(rows[r] + [""] * width)[:len(kept_cols)] for r in kept_rows])
+    return Sheet(None, cut=cut, rows=[rows[r][:len(kept_cols)] + [""] * (len(kept_cols) - len(rows[r])) for r in kept_rows])
 
 
 def extract_csv(path: str) -> str:
@@ -206,9 +211,12 @@ def _as_markdown(texts: list[tuple[str, bool]]) -> str:
         _html_or_text_to_markdown(text) if is_html else text.strip() for text, is_html in texts)))
 
 
-def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: list[str]) -> list[tuple[str, bool]]:
+def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: list[str],
+               choices: int = 0) -> list[tuple[str, bool]]:
     """The texts of a part as (text, is it HTML). Adds the attachments to `names`
-    and `mails`, and the version of a text that is not taken to `others`."""
+    and `mails`, and the version of a text that is not taken to `others`.
+    `choices` counts the alternatives around this part: each compares all the text
+    inside it, so after some of them all versions are kept without a choice."""
     kind, name = part.get_content_type(), part.get_filename()
     if kind == "message/rfc822":
         inner = part.get_payload(0) if part.is_multipart() else None
@@ -219,8 +227,9 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: lis
             mails.append(_attached_mail(_convert_mail(inner, depth + 1)))
         return []
     if part.is_multipart():
-        branches = [_walk_mail(p, depth, names, mails, others) for p in part.iter_parts()] if part.get_content_maintype() == "multipart" else []
-        if kind != "multipart/alternative":
+        choice = kind == "multipart/alternative" and choices < MAX_MAIL_DEPTH
+        branches = [_walk_mail(p, depth, names, mails, others, choices + choice) for p in part.iter_parts()] if part.get_content_maintype() == "multipart" else []
+        if not choice:
             return [text for branch in branches for text in branch]
         branches = [b for b in branches if any(text.strip() for text, _ in b)]
         plain = next((b for b in branches if not any(is_html for _, is_html in b)), None)

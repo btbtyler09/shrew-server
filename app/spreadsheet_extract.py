@@ -9,11 +9,14 @@ Reads workbooks deterministically via openpyxl, emitting per-sheet markdown:
 are converted to .xlsx via LibreOffice first.
 """
 
+import bisect
+import functools
 import html
+import itertools
 import logging
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -32,6 +35,10 @@ SPREADSHEET_MAX_COLS = int(os.environ.get("SPREADSHEET_MAX_COLS", "256"))
 # a zip-bomb sheet XML otherwise inflates inside load_workbook itself.
 SPREADSHEET_MAX_UNCOMPRESSED_MB = float(
     os.environ.get("SPREADSHEET_MAX_UNCOMPRESSED_MB", "512"))
+# Merged areas of a sheet and charts of a workbook repeat the text of cells. A few
+# KB can ask for that without end, so each has room for this many characters.
+_REPEAT_MAX_CHARS = 50_000_000
+_XML_TARGET = re.compile(rb"\sTarget\s*=\s*[\"']([^\"'<>]*\.xml)[\"']")
 
 
 _STRICT = b"http://purl.oclc.org/ooxml/"
@@ -61,6 +68,43 @@ def _usual_names(path: str):
     return copy
 
 
+@functools.cache
+def _sparse_worksheet():
+    """openpyxl's Worksheet, but a merged area or a link over a range makes no new
+    cells. openpyxl makes one for each place in it: 17 billion for a whole sheet."""
+    from openpyxl.cell.cell import MergedCell
+    from openpyxl.worksheet.worksheet import Worksheet
+
+    class Sparse(Worksheet):
+        _places = None                  # {row: its columns with a cell}
+        _steps = 10_000_000             # areas that lie over each other end here
+
+        def _clean_merge_range(self, area):
+            """Only the first cell of a merged area is shown, so the others lose their value."""
+            if self._places is None:
+                self._places = defaultdict(list)
+                for r, c in sorted(self._cells):
+                    self._places[r].append(c)
+                self._rows = list(self._places)
+            for r in _between(self._rows, area.min_row, area.max_row):
+                inside = _between(self._places[r], area.min_col, area.max_col)
+                self._steps -= 1 + len(inside)
+                if self._steps < 0:
+                    return
+                for c in inside:
+                    if (r, c) != (area.min_row, area.min_col):
+                        self._cells[r, c] = MergedCell(self, r, c)
+
+        def __getitem__(self, key):
+            return () if isinstance(key, str) and ":" in key else super().__getitem__(key)
+    return Sparse
+
+
+def _between(numbers: list[int], first: int, last: int) -> list[int]:
+    """The numbers of a sorted list from first to last."""
+    return numbers[bisect.bisect_left(numbers, first):bisect.bisect_right(numbers, last)]
+
+
 def load_book(path: str, data_only: bool = False):
     """openpyxl's load_workbook without the pivot caches.
 
@@ -74,10 +118,24 @@ def load_book(path: str, data_only: bool = False):
     class Parser(WorkbookParser):
         pivot_caches = defaultdict(lambda: None)
 
+        def find_sheets(self):
+            seen = set()                # a part that is there as two sheets is read once
+            for sheet, rel in super().find_sheets():
+                if rel.target not in seen:
+                    seen.add(rel.target)
+                    yield sheet, rel
+
     class Reader(ExcelReader):
         def read_workbook(self):
             super().read_workbook()
             self.parser.__class__ = Parser
+            new_sheet = self.wb.create_sheet
+
+            def create_sheet(*args):
+                sheet = new_sheet(*args)
+                sheet.__class__ = _sparse_worksheet()
+                return sheet
+            self.wb.create_sheet = create_sheet
 
     reader = Reader(_usual_names(path), data_only=data_only)
     reader.read()
@@ -90,14 +148,28 @@ def check_workbook_zip_size(path: str) -> None:
     Cheap (central-directory read only, no extraction). Non-zip inputs pass —
     the loader produces its own error for those.
     """
+    import posixpath
     import zipfile
     try:
         with zipfile.ZipFile(path) as z:
+            sizes = {i.filename: i.file_size for i in z.infolist()}
             total = sum(i.file_size for i in z.infolist())
+            if total <= SPREADSHEET_MAX_UNCOMPRESSED_MB * 1024 * 1024:
+                # A part is read again for each link that leads to it.
+                linked: Counter[str] = Counter()
+                for name in sizes:
+                    if name.endswith(".rels"):
+                        folder = posixpath.dirname(posixpath.dirname(name))
+                        for target in _XML_TARGET.findall(z.read(name)):
+                            linked[posixpath.normpath(posixpath.join("/" + folder, target.decode("utf-8", "replace")))[1:]] += 1
+                total += sum((n - 1) * sizes.get(part, 0) for part, n in linked.items())
     except (zipfile.BadZipFile, OSError):
         return
-    cap = SPREADSHEET_MAX_UNCOMPRESSED_MB * 1024 * 1024
-    if total > cap:
+    _check_unpacked(total)
+
+
+def _check_unpacked(total: int) -> None:
+    if total > SPREADSHEET_MAX_UNCOMPRESSED_MB * 1024 * 1024:
         raise ValueError(
             f"The workbook is {total / 1e6:.0f} MB when unpacked, and the limit is "
             f"{SPREADSHEET_MAX_UNCOMPRESSED_MB:.0f} MB (zip-bomb protection). The workbook was not converted. "
@@ -359,7 +431,7 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
     Nothing is calculated here.
     """
     formulas = formulas or {}
-    no_value = 0
+    no_value = size = 0
     sheet = Sheet(ws.title, hidden=getattr(ws, "sheet_state", "visible") != "visible")
     cells: dict[int, dict[int, str]] = defaultdict(dict)
     for (r, c), cell in getattr(ws, "_cells", {}).items():
@@ -371,6 +443,9 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
             cells[r][c] = text
         if getattr(cell, "comment", None) is not None and (cell.comment.text or "").strip():
             sheet.notes.append(f"{cell.coordinate}: {cell.comment.text.strip()}")
+            size += len(sheet.notes[-1])
+        size += len(text)
+        _check_unpacked(size)           # the file can hold a text once and use it in many cells
 
     rows, cols, sheet.cut = cut_grid(sorted(cells), sorted({c for row in cells.values() for c in row}))
     for cut in sheet.cut:
@@ -386,15 +461,23 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None) -> Sheet:
 
     # A merged cell gives its value to each kept row and column that it covers.
     merged = getattr(getattr(ws, "merged_cells", None), "ranges", None) or []
+    room, skipped = _REPEAT_MAX_CHARS, 0
     for area in merged:
         value = cells.get(area.min_row, {}).get(area.min_col)
         if value is None:
             continue
-        inside = [c for c in cols if area.min_col <= c <= area.max_col]
-        for r in rows:
-            if area.min_row <= r <= area.max_row:
-                for c in inside:
-                    cells[r].setdefault(c, value)
+        inside = _between(cols, area.min_col, area.max_col)
+        covered = _between(rows, area.min_row, area.max_row)
+        cost = len(inside) * len(covered) * (len(value) + 8)
+        if cost > room:
+            skipped += 1                # its text stays in its first cell
+            continue
+        room -= cost
+        for r in covered:
+            for c in inside:
+                cells[r].setdefault(c, value)
+    if skipped:
+        logger.warning("the text of %d merged areas is only in their first cell: they are too large", skipped)
 
     sheet.rows = [[cells[r].get(c, "") for c in cols] for r in rows]
     return sheet
@@ -411,6 +494,8 @@ def markdown_table(rows: list[list[str]]) -> str:
 
 _XML_CELL, _XML_CELL_END = re.compile(rb"<(?:\w+:)?c\s([^<>]*)(?<!/)>"), re.compile(rb"</(?:\w+:)?c>")
 _XML_FORMULA = re.compile(rb"<(?:\w+:)?f[\s/>]")
+_XML_SHARED = re.compile(rb"<(?:\w+:)?f\s([^<>]*)>([^<]*)")
+_XML_SHARED_NUMBER = re.compile(rb"""\bsi\s*=\s*["'](\d+)""")
 _XML_VALUE = re.compile(rb"<(?:\w+:)?v(?:\s[^<>]*)?>[^<]")
 
 
@@ -439,8 +524,27 @@ def _has_formula_without_value(path: str) -> bool:
     return False
 
 
+def _shared_formula_size(path: str) -> int:
+    """The number of characters when each cell with a shared formula has its own
+    copy. The file holds the text once, and the loader writes it for each cell."""
+    import zipfile
+    total = 0
+    with zipfile.ZipFile(path) as z:
+        for name in z.namelist():
+            if name.startswith("xl/worksheets/") and name.endswith(".xml"):
+                length, uses = {}, Counter()
+                for m in _XML_SHARED.finditer(z.read(name)):
+                    number = _XML_SHARED_NUMBER.search(m[1])
+                    if number:
+                        uses[number[1]] += 1
+                        length.setdefault(number[1], len(m[2]))
+                total += sum(n * length[number] for number, n in uses.items())
+    return total
+
+
 def _formula_texts(path: str) -> dict[str, dict[tuple[int, int], str]]:
     """{sheet: {(row, column): formula text}} for all formulas of a workbook."""
+    _check_unpacked(_shared_formula_size(path))
     out: dict[str, dict[tuple[int, int], str]] = {}
     wb = load_book(path)
     try:
@@ -488,12 +592,10 @@ def _resolve_values(wb, ref: str) -> list[Any] | None:
     sheet_name, r1, c1, r2, c2 = parsed
     if sheet_name not in wb.sheetnames:
         return None
-    ws = wb[sheet_name]
-    values = []
-    for r in range(r1, r2 + 1):
-        for c in range(c1, c2 + 1):
-            values.append(ws.cell(row=r, column=c).value)
-    return values
+    cells = getattr(wb[sheet_name], "_cells", {})
+    places = ((r, c) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1))
+    # A reference can name a whole column or sheet; the limit is that of a data sheet.
+    return [getattr(cells.get(place), "value", None) for place in itertools.islice(places, SPREADSHEET_MAX_ROWS)]
 
 
 def _series_name(wb, series, default: str) -> str:
@@ -594,14 +696,18 @@ def _unit_header(name: str, unit: str | None) -> str:
     return f"{name} ({unit})"
 
 
-def _render_chart(wb, chart) -> str:
+def _render_chart(wb, chart, room: list[int] | None = None) -> str:
     """Tabularize a chart: the chart IS a view of a table, so emit the table.
 
     Presentation intent (type, title, source range) survives in the heading
     line — 'the author showed this as a line chart' is semantic content.
     Axis titles become column-header units; legend entries become column
     titles for multi-series charts sharing categories.
+
+    ``room`` holds the number of characters that the charts of a workbook can still
+    repeat from its cells. A chart that needs more names its source only.
     """
+    room = [_REPEAT_MAX_CHARS] if room is None else room
     title = _walk_title(getattr(chart, "title", None)) or "(untitled)"
     ctype = _chart_type(chart)
 
@@ -626,6 +732,13 @@ def _render_chart(wb, chart) -> str:
         name = _series_name(wb, s, f"Series {i}")
         values, categories, is_external = _series_data(wb, s)
         records.append((name, values, categories, is_external))
+        cost = len(name) + sum(len(v) + 8 if isinstance(v, str) else 16
+                               for part in (values, categories) for v in part or ())
+        if cost > room[0]:
+            logger.warning("the data of a chart is not repeated: it is too large")
+            lines += ["", "The data of this chart is too large to repeat. It is in the cells of the source."]
+            return "\n".join(lines)
+        room[0] -= cost
 
     cat_keys = [tuple(_stringify(x) for x in (cs or [])) for _, _, cs, _ in records]
     all_have_data = all(v is not None for _, v, _, _ in records)
@@ -781,11 +894,12 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
     formulas = _formula_texts(work_path) if _has_formula_without_value(work_path) else {}
 
     sheets: list[Sheet] = []
+    room = [_REPEAT_MAX_CHARS]
     try:
         # wb.worksheets leaves out chart sheets; the names cover both kinds.
         for ws in (wb[name] for name in wb.sheetnames):
             sheet = read_cells(ws, formulas.get(ws.title))
-            sheet.charts = [_render_chart(wb, chart) for chart in (getattr(ws, "_charts", None) or [])]
+            sheet.charts = [_render_chart(wb, chart, room) for chart in (getattr(ws, "_charts", None) or [])]
             sheets.append(sheet)
     finally:
         wb.close()
@@ -832,6 +946,7 @@ def _text_boxes(path: str) -> dict[str, list[str]]:
 
     from . import ooxml
     found: dict[str, list[str]] = {}
+    done = set()                        # a drawing belongs to one sheet
     with zipfile.ZipFile(path) as z:
         names, start = set(z.namelist()), "xl/workbook.xml"
         if not any(n.startswith("xl/drawings/") and n.endswith(".xml") for n in names):
@@ -840,8 +955,9 @@ def _text_boxes(path: str) -> dict[str, list[str]]:
         for sheet in ooxml.named(ooxml.read_part(z, start), "sheet"):
             _, part = sheets.get(ooxml.relation_id(sheet), ("", ""))
             for kind, drawing in ooxml.links(z, part).values():
-                if not kind.endswith("/drawing") or drawing not in names:
+                if not kind.endswith("/drawing") or drawing not in names or drawing in done:
                     continue
+                done.add(drawing)
                 for body in ooxml.named(ooxml.read_part(z, drawing), "txBody"):
                     text = ooxml.shape_text(body)
                     if text:

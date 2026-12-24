@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import struct
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -199,6 +200,21 @@ def _read_filetime(ole, scope: list[str], tag_id: int) -> Optional[datetime]:
     return None
 
 
+def _inside(ole) -> dict[tuple, dict[str, bool]]:
+    """{path of a storage: {name in it: is it a stream}}. The list of a file is made
+    once: a mail can have thousands of recipients, each with a storage of its own."""
+    found = getattr(ole, "_shrew_inside", None)
+    if found is None:
+        found = defaultdict(dict)
+        for streams in (True, False):
+            for entry in ole.listdir(streams=streams, storages=not streams):
+                for n, name in enumerate(entry):
+                    is_stream = streams and n == len(entry) - 1
+                    found[tuple(entry[:n])].setdefault(name, is_stream)
+        ole._shrew_inside = found
+    return found
+
+
 def _read_property_streams(
     ole, scope: list[str]
 ) -> dict[int, dict[int, bytes]]:
@@ -206,13 +222,11 @@ def _read_property_streams(
     {prop_id: {prop_type: raw_bytes}}.
     """
     out: dict[int, dict[int, bytes]] = {}
-    for entry in ole.listdir(streams=True, storages=False):
-        # entry is a list of path components: [..., stream_name]
-        if entry[:-1] != scope:
-            continue
-        parsed = _parse_stream_name(entry[-1])
+    for name, is_stream in _inside(ole).get(tuple(scope), {}).items():
+        parsed = _parse_stream_name(name) if is_stream else None
         if not parsed:
             continue
+        entry = scope + [name]
         prop_id, prop_type = parsed
         try:
             with ole.openstream(entry) as stream:
@@ -265,17 +279,7 @@ def _scope_iter(ole, prefix: str, parent: list[str] | None = None) -> list[list[
     `prefix` (e.g. '__recip_version1.0_' or '__attach_version1.0_'), sorted.
     """
     parent = parent or []
-    scopes: list[list[str]] = []
-    seen: set[str] = set()
-    for entry in ole.listdir(streams=True, storages=True):
-        if len(entry) <= len(parent) or entry[:len(parent)] != parent:
-            continue
-        head = entry[len(parent)]
-        if head.startswith(prefix) and head not in seen:
-            seen.add(head)
-            scopes.append(parent + [head])
-    scopes.sort(key=lambda s: s[-1])
-    return scopes
+    return [parent + [name] for name in sorted(_inside(ole).get(tuple(parent), {})) if name.startswith(prefix)]
 
 
 def _decode_html_body(raw: bytes, codepage: str) -> str:

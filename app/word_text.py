@@ -11,6 +11,7 @@ XML library loses them.
 
 from __future__ import annotations
 
+import io
 import re
 import xml.parsers.expat
 import zipfile
@@ -220,23 +221,29 @@ def _comment(who: str, about: str, text: str) -> str:
 
 
 def _commented_words(root) -> dict[str, str]:
-    """{number of a comment: the words that it is about}."""
-    pieces, since, words = [], {}, {}        # all text in order; where each open comment began
+    """{number of a comment: the first words that it is about}. All text is kept
+    once, and each comment takes only the start of its part: more is never shown."""
+    text, since, words = io.StringIO(), {}, {}        # since: where each open comment began
 
     def close(number) -> None:
         if number in since:
-            start = since.pop(number)       # more than the start is never shown
-            words[number] = words.get(number, "") + "".join(pieces[start:start + 4 * _ABOUT_MAX])
+            text.seek(since.pop(number))
+            if len(words.get(number, "")) < _ABOUT_MAX + 3:
+                words[number] = words.get(number, "") + text.read(_ABOUT_MAX + 3)
+            text.seek(0, io.SEEK_END)
+    blank = False                                     # is a blank the last character of the text?
     for element in root.iter():
         name = element.tag.rsplit("}", 1)[-1]
         if name in ("commentRangeStart", "commentRangeEnd"):
             number = next((v for k, v in element.attrib.items() if k.endswith("}id")), None)
             if name.endswith("Start"):
-                since.setdefault(number, len(pieces))
+                since.setdefault(number, text.tell())
             else:
                 close(number)
         elif since and (name == "p" or name == "t" and element.text):
-            pieces.append(element.text if name == "t" else " ")
+            piece = re.sub(r"\s+", " ", element.text) if name == "t" else " "
+            text.write(piece[1:] if blank and piece[0] == " " else piece)
+            blank = piece[-1] == " "
     for number in list(since):
         close(number)
-    return {number: " ".join(text.split()) for number, text in words.items()}
+    return {number: " ".join(part.split()) for number, part in words.items()}

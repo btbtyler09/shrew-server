@@ -20,6 +20,7 @@ from .spreadsheet_extract import Sheet, cut_text, hidden_text, markdown_table
 PAGE_MAX_CHARS = 11000
 MAX_HEADING_ROWS = 3
 _COLUMN_NAMES_MAX_CHARS = 1000
+_CAPTION_MAX_CHARS = 300        # on each page of a table; the full name stands once in the text
 
 # The extract that the model reads for the summary and the metadata.
 DIGEST_MAX_CHARS = 6000
@@ -75,6 +76,8 @@ def _row_blocks(rows: list[list[str]], heading: int) -> list[tuple[int, list[lis
 def _table_pages(rows, caption, group) -> list[dict]:
     """One page for each block of rows, each with one table. The heading is
     repeated on every page, unless it would take half of the page."""
+    if caption and len(caption) > _CAPTION_MAX_CHARS:
+        caption = caption[:_CAPTION_MAX_CHARS] + "…"
     heading = heading_rows(rows)
     top = rows[:heading]
     repeat = sum(map(_size, top)) <= PAGE_MAX_CHARS // 2
