@@ -301,6 +301,19 @@ def test_labels_of_a_plot_are_listed_and_not_added(tmp_path):
     assert "Week 4711" not in answer["markdown"]
 
 
+def test_all_labels_of_four_large_drawings_are_listed(monkeypatch):
+    from app import structured_pipeline as sp
+    labels = [{"page": page, "text": f"P-{page}{n:03}"} for page in range(1, 5) for n in range(300)]
+    data = json.loads(_reply(["The pumps are shown in the drawing."]))
+    monkeypatch.setattr(sp, "_source_lines", lambda *a: {p: {"scan": False, "picture": False, "lines": []} for p in range(1, 5)})
+    monkeypatch.setattr(sp, "_compare", lambda page, data: sp.coverage.PageCheck(True, labels=[x["text"] for x in labels[:300]]))
+    pages = [{"page": p, "ok": True, "source": "model", "status": "ok", "data": data} for p in range(1, 5)]
+    report, _ = sp._check_missing_text(pages, "a.pdf", "", "pdf")
+    assert len(report["picture_text"]) == report["picture_text_lines"] == 1200
+    long = [{"page": 1, "text": "x" * 1000}] * 5000
+    assert len(sp._first_labels(long)) == 2000 and len(sp._first_labels(labels * 50)) == 20_000
+
+
 @pytest.mark.parametrize("turn", [0, 90, 180, 270])
 def test_the_place_of_a_line_is_where_its_ink_is_on_the_shown_page(tmp_path, turn):
     import numpy as np

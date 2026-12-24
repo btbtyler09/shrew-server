@@ -1529,6 +1529,9 @@ def _text_layer_pdf(file_path, output_dir, input_class) -> str | None:
 
 # Lines in the report; a document with more has a larger problem than lost lines.
 _MISSING_TEXT_MAX = 500
+# Labels inside figures are no fault: one large drawing has some hundred tags, and a
+# search finds the drawing by them. The answer grows by about the size of the PDF's text.
+_PICTURE_TEXT_MAX, _PICTURE_TEXT_MAX_CHARS = 20_000, 2_000_000
 # With the fixed seed policy a second call would give the same answer again.
 _SECOND_ASK_SEED = 622
 
@@ -1630,6 +1633,16 @@ def _use_own_text(pr: dict, text: str) -> None:
               data=cell_pages.text_page(text), page_image=True)
 
 
+def _first_labels(labels: list[dict]) -> list[dict]:
+    room, kept = _PICTURE_TEXT_MAX_CHARS, []
+    for label in labels[:_PICTURE_TEXT_MAX]:
+        room -= len(label["text"])
+        if room < 0:
+            break
+        kept.append(label)
+    return kept
+
+
 def _check_missing_text(page_results, file_path, output_dir, input_class,
                         ask_again=None, concurrency=1) -> tuple[dict | None, list[dict]]:
     """Compare each page with the file's own text, before pages are joined.
@@ -1728,7 +1741,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     return {
         "missing_text": missing[:_MISSING_TEXT_MAX],
         "missing_text_lines": len(missing),
-        "picture_text": labels[:_MISSING_TEXT_MAX],
+        "picture_text": _first_labels(labels),
         "picture_text_lines": len(labels),
         "incomplete_pages": [n for n, c in checks.items() if c.incomplete],
         "not_compared_pages": [n for n, c in checks.items() if not c.usable],
