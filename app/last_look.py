@@ -80,18 +80,18 @@ def lost(page_results: list[dict], doc: dict, dropped=()) -> list[dict]:
             key = tuple(words(piece))
             if not key:
                 continue
-            if whole[key] > 0:
+            if allowed[key] > 0:                    # first of all: it must not take the place of another head
+                allowed[key] -= 1
+            elif whole[key] > 0:
                 whole[key] -= 1
                 have.subtract(key)
             else:
-                open_pieces.append((page, piece, key, allowed))
+                open_pieces.append((page, piece, key))
     found = []
-    for page, piece, key, allowed in open_pieces:   # joined over a page break, or lost
+    for page, piece, key in open_pieces:   # joined over a page break, or lost
         count = Counter(key)
         if all(have[word] >= n for word, n in count.items()):
             have.subtract(count)
-        elif allowed[key] > 0:
-            allowed[key] -= 1
         else:
             found.append({"page": page, "text": piece.strip()})
     return found

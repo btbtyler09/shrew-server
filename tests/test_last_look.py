@@ -87,3 +87,15 @@ def test_words_joined_over_a_page_break_and_latex_marks_are_no_loss():
     assert len(doc["chunks"]) == 1
     doc["chunks"][0]["content"] = doc["chunks"][0]["content"].replace("\\frac{a}{b}", "$\\frac{a}{b}$")
     assert last_look.lost(pages, doc) == []
+
+
+def test_a_repeated_head_in_several_joined_tables_is_no_loss():
+    pages = []
+    for n in range(1, 9, 2):
+        pages += [_page(n, tables=[_table([_row(f"P-{n}", n)], 300, 980, f"Table {n}. Pumps")]),
+                  _page(n + 1, tables=[_table([_row(f"P-{n + 1}", n + 1)], 30, 400)])]
+    doc = _document(pages)
+    assert [t["pages"] for t in doc["tables"]] == [[1, 2], [3, 4], [5, 6], [7, 8]]
+    assert last_look.lost(pages, doc) == []
+    doc["tables"][2]["html"] = doc["tables"][2]["html"].replace(_row("P-6", 6), "")
+    assert last_look.lost(pages, doc) == [{"page": 6, "text": "P-6 | 6"}]

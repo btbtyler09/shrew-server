@@ -25,7 +25,7 @@ def _name(element) -> str:
 
 
 def _is_hidden(run) -> bool:
-    return any(v.rsplit("}", 1)[-1] != "val" or run_value not in ("0", "false")
+    return any(v.rsplit("}", 1)[-1] != "val" or run_value not in ("0", "false", "off")
                for properties in run if _name(properties) == "rPr"
                for mark in properties if _name(mark) == "vanish"
                for v, run_value in (mark.attrib.items() or [("", "")]))

@@ -142,3 +142,11 @@ def test_the_start_names_the_languages_without_a_font(tmp_path, monkeypatch, cap
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     rasterizer.warn_without_fonts()
     assert "Japanese" in caplog.text and "Korean" not in caplog.text and "no font for Office files" not in caplog.text
+
+
+@pytest.mark.parametrize("value, hidden", [("0", False), ("false", False), ("off", False), ("1", True), ("true", True), ("on", True)])
+def test_the_switch_of_hidden_word_text_has_six_values(value, hidden):
+    import xml.etree.ElementTree as ET
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    run = ET.fromstring(f'<w:r xmlns:w="{w}"><w:rPr><w:vanish w:val="{value}"/></w:rPr><w:t>A</w:t></w:r>')
+    assert undrawn._is_hidden(run) is hidden
