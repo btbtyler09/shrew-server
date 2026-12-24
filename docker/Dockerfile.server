@@ -26,7 +26,8 @@ RUN python -c "from transformers import RTDetrV2ForObjectDetection, RTDetrImageP
 
 ENV HF_HUB_OFFLINE=1
 # The server has more than 100 threads. Without this, glibc keeps freed memory apart for
-# many of them: under heavy load the process grew to more than 2 GB, and to 0.8 GB with it.
+# many of them: under heavy load the process grew to more than 2 GB in 45 minutes, and to
+# 1.1 GB in 2 hours with it.
 ENV MALLOC_ARENA_MAX=2
 
 # Which source this image was built from:
