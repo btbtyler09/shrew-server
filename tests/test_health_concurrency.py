@@ -344,3 +344,74 @@ def test_a_lost_lease_file_does_not_stop_a_conversion(tmp_path, monkeypatch):
     lease.mark_running()
     lease.release()
     assert concurrency.snapshot() == {"running": 0, "queued": 0}
+
+
+# ── a model server that takes the question and does not answer ──────────────
+
+
+def _ask_together(coroutines):
+    """All requests on one event loop, as in the real server."""
+    import httpx
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=30) as client:
+            return await asyncio.gather(*(c(client) for c in coroutines))
+    start = time.time()
+    return asyncio.run(run()), time.time() - start
+
+
+@pytest.fixture
+def silent_model(api_client, monkeypatch):
+    asked = []
+
+    def is_ready(self):
+        asked.append(self.base_url)
+        time.sleep(3)
+        return True
+    monkeypatch.setattr(FakeVLMClient, "is_ready", is_ready)
+    return asked
+
+
+def test_health_answers_soon_when_the_model_server_is_silent(silent_model):
+    answers, seconds = _ask_together([lambda c: c.get("/health")] * 5)
+    assert [a.status_code for a in answers] == [200] * 5 and seconds < 2.5
+    assert len(silent_model) == 1       # one question for all who ask
+
+
+@pytest.mark.parametrize("known, status", [({"ever_ok": False}, 503), ({"ever_ok": True, "transport_errors": {"tripped": True}}, 503)])
+def test_a_silent_model_server_that_was_never_good_is_named(silent_model, monkeypatch, known, status):
+    monkeypatch.setattr(FakeVLMClient, "readiness_snapshot", lambda self: known)
+    answers, seconds = _ask_together([lambda c: c.get("/health")])
+    assert answers[0].status_code == status and "vlm" in answers[0].json()["unavailable"] and seconds < 2.5
+
+
+def test_a_document_does_not_hold_up_other_requests_while_the_model_server_is_silent(silent_model, monkeypatch):
+    fake = _BlockingPipeline()
+    fake.release.set()
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def version(client):
+        await asyncio.sleep(0.5)            # the document is there first
+        start = time.time()
+        await client.get("/openapi.json")
+        return time.time() - start
+    (document, waited), _ = _ask_together([lambda c: c.post("/v1/convert", files=_upload_png()), version])
+    assert document.status_code == 200 and waited < 1.5
+
+
+def test_forty_documents_at_once_all_get_an_answer(api_client, monkeypatch):
+    """Each waiting document held a thread of the common pool. With more of them
+    than threads, the document whose turn it was found none: no document went
+    on, and /health had to wait too."""
+    fake = _BlockingPipeline()
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def health(client):
+        await asyncio.sleep(2)
+        start = time.time()
+        answer = await client.get("/health")
+        fake.release.set()
+        return answer.json()["concurrency"]["conversions"]["queued"], time.time() - start
+    results, _ = _ask_together([lambda c: c.post("/v1/convert", files=_upload_png())] * 40 + [health])
+    assert results[-1][0] >= 30 and results[-1][1] < 1.5
+    assert {r.status_code for r in results[:-1]} == {200}

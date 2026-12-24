@@ -15,6 +15,7 @@ import shutil
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
 
 import requests
 from contextlib import asynccontextmanager
@@ -140,6 +141,27 @@ _figure_converter = None
 _shrew_lora_map: Optional[dict] = None
 _shrew_lora_format: str = "none"
 _vlm_pool = None
+# Questions to the model server ("are you there?") have threads of their own:
+# running documents and open streams hold the threads of the common pool.
+_ready_pool = _ThreadPoolExecutor(max_workers=4, thread_name_prefix="shrew-ready")
+_ready_asked: dict = {}
+HEALTH_WAIT_S = 1.0     # /health does not wait longer for a silent model server
+
+
+async def _is_ready(vlm, wait_s: float | None = None) -> bool:
+    """VLMClient.is_ready() without holding up the event loop, one question for
+    all who ask at the same time. After `wait_s` the last known state counts,
+    in the same way as after a question without an answer."""
+    loop = asyncio.get_running_loop()
+    key = (vlm.base_url, vlm.model)
+    asked = _ready_asked.get(key)
+    if asked is None or asked[0] is not loop or asked[1].done():
+        asked = _ready_asked[key] = (loop, loop.run_in_executor(_ready_pool, vlm.is_ready))
+    try:
+        return await asyncio.wait_for(asyncio.shield(asked[1]), wait_s)
+    except asyncio.TimeoutError:
+        known = vlm.readiness_snapshot()
+        return bool(known.get("ever_ok")) and not known.get("transport_errors", {}).get("tripped")
 # ONE per-worker pipeline gate shared by /v1/convert AND /v1/convert/stream.
 # (Until v0.3.7 the two routes had separate semaphores of the same size, so
 # the real per-worker cap was 2x PIPELINE_CONCURRENCY.)
@@ -328,10 +350,10 @@ async def lifespan(app: FastAPI):
             try:
                 probe = VLMClient(base_url=_config.vlm_url, model=_config.vlm_model,
                                   api_key=_config.api_key)
-                await loop.run_in_executor(None, probe.probe)
+                await loop.run_in_executor(_ready_pool, probe.probe)
                 if _config.shrew_vllm_url:
                     sp = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
-                    await loop.run_in_executor(None, sp.probe)
+                    await loop.run_in_executor(_ready_pool, sp.probe)
             except Exception as e:
                 logger.warning(f"Readiness refresher error: {e}")
             await asyncio.sleep(interval)
@@ -465,11 +487,11 @@ async def health():
     scratch = _scratch.status()
     unavailable = []
     vlm = VLMClient(base_url=_config.vlm_url, model=_config.vlm_model, api_key=_config.api_key)
-    if not vlm.is_ready():
+    if not await _is_ready(vlm, HEALTH_WAIT_S):
         unavailable.append("vlm")
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
-        if not shrew_vlm.is_ready():
+        if not await _is_ready(shrew_vlm, HEALTH_WAIT_S):
             unavailable.append("shrew_vlm")
     transport = vlm.readiness_snapshot().get("transport_errors", {})
     if unavailable:
@@ -775,11 +797,11 @@ async def convert(
 
     # Pre-flight VLM health check
     vlm = VLMClient(base_url=vlm_url, model=vlm_model, api_key=api_key)
-    if not vlm.is_ready():
+    if not await _is_ready(vlm):
         return JSONResponse(status_code=503, content={"error": "VLM server unavailable"})
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
-        if not shrew_vlm.is_ready():
+        if not await _is_ready(shrew_vlm):
             return JSONResponse(status_code=503, content={"error": "Shrew VLM server unavailable"})
 
     tmp_path = _save_upload(file)
@@ -832,18 +854,14 @@ async def convert(
 
     async def _acquire_pipeline_gate() -> bool:
         """Wait for this worker's pipeline gate WITHOUT blocking the event
-        loop (the wait runs in an executor thread, polling so a cancelled
-        request stops queueing). Returns False if cancelled while queued."""
-        loop = asyncio.get_running_loop()
-
-        def _poll():
-            while True:
-                if _pipeline_gate.acquire(timeout=0.25):
-                    return True
-                if progress.is_cancelled():
-                    return False
-
-        return await loop.run_in_executor(None, _poll)
+        loop. Returns False if cancelled while queued. The wait must not hold a
+        thread: with more waiting documents than threads in the common pool, the
+        document whose turn it is found no thread, and the server stood still."""
+        while not _pipeline_gate.acquire(blocking=False):
+            if progress.is_cancelled():
+                return False
+            await asyncio.sleep(0.1)
+        return True
 
     # Activity lease: queued now (admitted, waiting for the gate); running
     # after the gate is acquired; released in the finally regardless of
@@ -1005,11 +1023,11 @@ async def convert_stream(
 
     # Pre-flight VLM health check
     vlm = VLMClient(base_url=vlm_url, model=vlm_model, api_key=api_key)
-    if not vlm.is_ready():
+    if not await _is_ready(vlm):
         raise HTTPException(status_code=503, detail="VLM server unavailable")
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
-        if not shrew_vlm.is_ready():
+        if not await _is_ready(shrew_vlm):
             raise HTTPException(status_code=503, detail="Shrew VLM server unavailable")
 
     tmp_path = _save_upload(file)
