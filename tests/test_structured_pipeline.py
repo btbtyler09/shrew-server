@@ -873,6 +873,45 @@ def test_a_joined_table_without_the_rows_of_one_page_is_rejected(tmp_path):
     assert stats == {"attempted": 1, "model_lost_text": 1}
 
 
+def _table(*rows):
+    cells = lambda row: "".join(f"<th>{c[1:]}</th>" if c[:1] == "#" else f"<td>{c}</td>" for c in row)  # noqa: E731
+    return {"html": "<table>" + "".join(f"<tr>{cells(row)}</tr>" for row in rows) + "</table>"}
+
+
+def _rows(html):
+    from bs4 import BeautifulSoup
+    return [[c.get_text() for c in tr.find_all(["th", "td"])] for tr in BeautifulSoup(html, "html.parser").find_all("tr")]
+
+
+def test_a_joined_table_must_have_each_value_as_often_as_the_two_pieces():
+    from app.assembly import keeps_all_words
+    first = _table(["#Point", "#Result"], *[["bolt", "ok"]] * 6)
+    second = _table(["#Point", "#Result"], *[["bolt", "ok"]] * 4)
+    joined = lambda n: _table(["#Point", "#Result"], *[["bolt", "ok"]] * n)["html"]  # noqa: E731
+    assert keeps_all_words(joined(10), first, second)
+    assert not keeps_all_words(joined(9), first, second)
+
+
+@pytest.mark.parametrize("head", [[["#Fitting", "#K"]], [["#Fitting", "#K"], ["#", "#each"]]])
+def test_the_server_joins_rows_without_a_second_head_and_keeps_a_row_that_is_cut(head):
+    from app.assembly import _rowappend_html
+    first = _table(*head, ["Gate valve", "0.20"], ["Check valve with a long", "2.00"])
+    second = _table(*head, ["name on two pages", ""], ["Tee", "0.40"])
+    assert _rows(_rowappend_html(first, second)) == [
+        *[[c[1:] for c in row] for row in head], ["Gate valve", "0.20"], ["Check valve with a long", "2.00"],
+        ["name on two pages", ""], ["Tee", "0.40"]]
+
+
+def test_equal_data_rows_at_a_page_break_stay():
+    from app.assembly import _rowappend_html
+    row = ["bolt", "ok"]                                        # no head at all
+    assert len(_rows(_rowappend_html(_table(row, row), _table(row, ["nut", "ok"])))) == 4
+    plain = _table(["Point", "Result"], row), _table(["Point", "Result"], ["nut", "ok"])     # the head has no <th>
+    assert _rows(_rowappend_html(*plain)) == [["Point", "Result"], row, ["nut", "ok"]]
+    first = _table(["#Point", "#Result"], ["bolt", "ok"])
+    assert len(_rows(_rowappend_html(first, _table(["#Point", "#Result"], ["bolt", "ok"], ["bolt", "ok"])))) == 4
+
+
 def test_oversize_composite_skips_model_call(tmp_path):
     # Full-page fragments on both sides: composite ~4400px tall > 2400 cap.
     frag = "<table><tr><td>x</td><td>y</td></tr></table>"

@@ -442,7 +442,9 @@ def test_results_at_the_top_of_many_pages_are_no_running_header():
     assert _kinds(results, y=40, kind="margin") == ["margin", "once", "once", "margin", "once"]
 
 
-@pytest.mark.parametrize("header", ["Pump report 2031, Rev 3", "Sheet P-{n}", "Report 4711 / {n}", "Part 2 - {n} of 40"])
+@pytest.mark.parametrize("header", ["Pump report 2031, Rev 3", "Sheet P-{n}", "Report 4711 / {n}", "Part 2 - {n} of 40",
+                                    "Page {n} of 12", "Pump report 24.12.2031 Page {n} of 12", "Rev B, 2031-05-14",
+                                    "{n} Pump report 2031-05-14"])
 def test_a_header_whose_number_grows_with_the_pages_is_a_running_header(header):
     assert _kinds({n: header.format(n=n + 6) for n in range(1, 6)}) == ["margin"] * 5
     assert _kinds({n: header.format(n=n + 6) for n in range(1, 6)}, y=40, kind="margin") == ["margin"] * 5

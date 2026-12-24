@@ -200,8 +200,9 @@ def _inject_header_row(prev: dict, nxt: dict) -> None:
 
 
 def _rowappend_html(prev: dict, nxt: dict) -> str:
-    """Deterministic merge: nxt's rows appended to prev's table, dropping a
-    repeated header row. The fallback when no model refinement is available."""
+    """Deterministic merge: nxt's rows appended to prev's table, without a repeated
+    head (one row or more). The fallback when no model refinement is available.
+    A first row without <th> is a head only when the table has it nowhere else."""
     psoup = BeautifulSoup(prev.get("html", ""), "html.parser")
     nsoup = BeautifulSoup(nxt.get("html", ""), "html.parser")
     ptable = psoup.find("table")
@@ -210,8 +211,12 @@ def _rowappend_html(prev: dict, nxt: dict) -> str:
         return prev.get("html", "")
 
     prows = psoup.find_all("tr")
-    if prows and _norm_row_text(nrows[0]) == _norm_row_text(prows[0]):
-        nrows = nrows[1:]  # repeated header row
+    texts = [_norm_row_text(row) for row in [*prows, *nrows]]
+    head = 0
+    while (head < min(len(prows), len(nrows)) and _norm_row_text(prows[head]) == _norm_row_text(nrows[head])
+           and (prows[head].find("th") and not prows[head].find("td") or head == 0 and texts.count(texts[0]) == 2)):
+        head += 1
+    nrows = nrows[head:]
 
     # Append into the same section the last row lives in (tbody if present).
     anchor = ptable.find("tbody") or ptable
