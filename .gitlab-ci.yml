@@ -17,8 +17,9 @@ pytest:
     # server extra pulls fastapi/uvicorn/sse-starlette for the endpoint tests
     # (test_server_structured uses fastapi.testclient). No heavy deps (no torch).
     - pip install -e ".[dev,server]"
-    - pytest tests/ -v
-  cache:
-    key: pip-venv
-    paths:
-      - .venv/
+    - pytest tests/ -v --basetemp="$CI_PROJECT_DIR/.pytest-tmp"
+  # Runs also when a test fails. Nothing of the job stays on the runner: no
+  # environment, no test files. No cache: it kept a whole environment for each
+  # runner, without a limit.
+  after_script:
+    - rm -rf "$CI_PROJECT_DIR/.venv" "$CI_PROJECT_DIR/.pytest-tmp" "$CI_PROJECT_DIR/.pytest_cache" "$CI_PROJECT_DIR"/*.egg-info
