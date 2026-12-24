@@ -34,6 +34,7 @@ _WORD = re.compile(r"[^\W_]+")
 _MIN_SAME_ORDER = 0.8       # share of the word triples of a line that make it "present"
 _MAX_CLOSE = 0.75           # share of the words that a lost sentence has close together
 _TABLE = re.compile(r"<table.*?</table>", re.I | re.S)
+_LONG_NUMBER = 4            # digits: shorter numbers stand on a page by chance
 _MIN_JOINED = 8             # letters: shorter lines are only compared word by word
 
 
@@ -195,6 +196,22 @@ _LONG_WORD = 40
 _PAGE_NUMBER = re.compile(r"\bpage\s*\d+|\b\d+\s*(?:of|/)\s*\d+\b|^\W*\d+\W*$", re.I)
 
 
+def _has_lost_number(index: PageIndex, line: str) -> bool:
+    """A formula can be written in many ways, but its result cannot: "Q = 0.16617" is on the page or not."""
+    return "=" in line and any(len(w) >= _LONG_NUMBER and w.isdecimal() and w not in index.joined for w in words(line))
+
+
+def _add_formulas_beside(found: list[dict]) -> None:
+    """A formula that is not on the page, directly beside a line that is surely lost, is lost too."""
+    for before, line, after in zip([None, *found], found, [*found[1:], None]):
+        if line.pop("formula", False) and "=" in line["text"] and any(n and n["sure"] and abs(n["at"] - line["at"]) == 1 for n in (before, after)):
+            line["beside"] = True
+    for line in found:
+        del line["at"]
+        if line.pop("beside", False):
+            line["sure"] = True
+
+
 def _is_lost_sentence(index: PageIndex, line: str) -> bool:
     """A sentence whose words are all in the page, but nowhere close together:
     they belong to other sentences. A date or a name in another form leaves most
@@ -305,7 +322,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer)
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
     found, labels, seen, size, gone = [], [], set(), 0, 0
-    for line in lines:
+    for at, line in enumerate(lines):
         text, kind = line["text"], line["kind"]
         if only_picture and kind in ("margin", "once") and not _PAGE_NUMBER.search(text):
             kind = "once"
@@ -325,16 +342,19 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
             if state != PRESENT and label:
                 labels.append(text)
             elif state != PRESENT:
-                found.append({"text": text, "sure": True})
+                found.append({"text": text, "sure": True, "at": at})
             continue
         if kind == "body" and (not only_picture or len(_SMALL_WORD.findall(text)) >= 4):
             size += len(text)
             gone += len(text) if state != PRESENT else 0
         if other_unit:                      # the model "corrected" the author: only the reader can decide
-            found.append({"text": text, "sure": False})
+            found.append({"text": text, "sure": False, "at": at})
         elif state != PRESENT:
-            sure = not line.get("scrambled") and (only_picture or not _FORMULA.search(text) and (state == MISSING or _is_lost_sentence(index, compare)))
-            found.append({"text": text, "sure": sure and (kind == "body" or only_picture and kind == "once")})
+            formula = not only_picture and bool(_FORMULA.search(text))
+            lost = _has_lost_number(index, compare) if formula else state == MISSING or _is_lost_sentence(index, compare)
+            sound = not line.get("scrambled") and (kind == "body" or only_picture and kind == "once")
+            found.append({"text": text, "sure": sound and (only_picture or lost), "at": at, "formula": formula and sound})
+    _add_formulas_beside(found)
     sentences = sum(line["kind"] == "body" and len(_SMALL_WORD.findall(line["text"])) >= 4 for line in lines)
     counts = backed or not picture or sentences >= _NO_STAMP
     return PageCheck(True, found, gone / size if size and counts else 0.0, labels)

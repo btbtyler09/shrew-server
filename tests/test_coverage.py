@@ -488,3 +488,31 @@ def test_a_formula_with_greek_letters_by_name_is_present(line, answer):
 def test_another_letter_or_number_in_a_formula_is_not_present(line, answer):
     index = PageIndex(answer)
     assert index.state(line) != PRESENT or not index.has_units(line)
+
+
+CALCULATION = ["Mean velocity in segment L02 from the line list flow.", "V := Q / (pi · D ^ 2 / 4)",
+               "Q = 0.16617 m^3/s (line list, Section 5); D = 0.3033 m (pipe schedule, DN300)", "V = 2.3 m/s",
+               "Reynolds number of the flow in this segment.", "Re := rho · V · D / mu", "Re = 781459 dimensionless"]
+REYNOLDS = r"Reynolds number of the flow in this segment. $Re := \rho \cdot V \cdot D / \mu$ and $Re = 781459$ dimensionless"
+
+
+def _sure(lines, answer):
+    page = {"semantic_chunks": [{"title": None, "content": answer}], "tables": [], "figures": []}
+    return {f["text"]: f["sure"] for f in check_page([{"text": t, "kind": "body"} for t in lines], page).lines}
+
+
+def test_a_lost_result_and_the_formula_beside_it_are_added():
+    assert _sure(CALCULATION, f"Pipe schedule: D = 0.3033 m, DN300. V = 2.3 m/s. {REYNOLDS}") == dict.fromkeys(CALCULATION[:3], True)
+
+
+def test_a_formula_that_is_only_written_in_another_way_is_not_added():
+    answer = (rf"Mean velocity in segment L02 from the line list flow. $\bar v = 4Q\,\pi^{{-1}} D^{{-2}}$, with $Q = 0.16617$ m^3/s "
+              rf"(line list, Section 5); $D = 0.3033$ m (pipe schedule, DN300). V = 2.3 m/s. {REYNOLDS}")
+    assert not any(_sure(CALCULATION, answer).values())
+
+
+@pytest.mark.parametrize("line, answer", [
+    ("A = 4,000 mm2 net", "The area is $A = 4{,}000$ mm² net of holes."), ("x = 12 345 N", "$x = 12\\,345$ N"),
+    ("k = 0.5 and n = 12", "k is one half, n is a dozen")])
+def test_a_number_in_another_style_or_a_short_one_does_not_make_a_formula_sure(line, answer):
+    assert not any(_sure([line], answer + " This page has more words of the file.").values())
