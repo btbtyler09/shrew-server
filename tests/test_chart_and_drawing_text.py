@@ -200,6 +200,20 @@ def test_names_with_levels_are_counted_before_they_are_joined(combined, tmp_path
     assert used < 100
 
 
+@pytest.mark.parametrize("level", ["<c:lvl/>", f"<c:lvl>{point(0, 'y')}</c:lvl>"], ids=["empty", "one name"])
+def test_very_many_levels_need_no_time(combined, tmp_path, level):
+    import time
+    path = with_categories(combined, LEVELS.format(f"<c:lvl>{point(0, 'Jan')}{point(1, 'Feb')}</c:lvl>" + level * 400_000))
+    cache = spreadsheet_extract.load_book(path)["Sheet"]._charts[0]._charts[0].series[0].cat.multiLvlStrRef.multiLvlStrCache
+    start = time.process_time()
+    try:
+        names = spreadsheet_extract._names_of_levels(cache, 50_000_000)
+    except spreadsheet_extract._TooLarge:
+        names = None
+    assert names == (["Jan", "Feb"] if level == "<c:lvl/>" else None)
+    assert time.process_time() - start < 5
+
+
 def test_the_title_of_an_axis_is_counted_for_each_series(combined, tmp_path):
     def change(chart):
         chart = chart.replace(b">Count<", b">" + b"x" * 100_000 + b"<", 1)

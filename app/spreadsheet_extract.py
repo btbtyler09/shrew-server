@@ -637,16 +637,18 @@ def _names_of_levels(cache, room: int) -> list[str] | None:
     size = min(max([getattr(cache, "ptCount", None) or 0, *(max(level) + 1 for level in levels if level)]), SPREADSHEET_MAX_ROWS)
     for n, level in enumerate(levels):
         places = [*sorted(level), size]
-        room -= 16 * size + sum(len(level[at]) * (end - at if n else 1) for at, end in zip(places, places[1:]))
+        room -= 16 * (size + 60 if level else 0) + sum(len(level[at]) * (end - at if n else 1) for at, end in zip(places, places[1:]))
         if room < 0:
             raise _TooLarge
     columns = []
     for n, level in enumerate(levels):
+        if not level:
+            continue
         column = [level.get(i) for i in range(size)]
         for i in range(1, size if n else 0):    # the first level has a name for each place
             column[i] = column[i - 1] if column[i] is None else column[i]
-        columns.insert(0, column)
-    return [" / ".join(filter(None, names)) for names in zip(*columns)] or None
+        columns.append(column)
+    return [" / ".join(filter(None, names)) for names in zip(*reversed(columns))] or None
 
 
 def _source_values(wb, source, room: int) -> tuple[list[Any] | None, str | None]:
