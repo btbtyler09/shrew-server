@@ -1106,15 +1106,23 @@ def build_text_messages(text: str, contract: str = V04) -> list[dict]:
 # normal and self-clears, so we alert on CONSECUTIVE empties, not a rate.
 # State is process-wide because a storm spans requests.
 EMPTY_200_ALERT_THRESHOLD = 5
+# The alarm ends after this time without a new empty answer. While it lasts,
+# /health says 503, so a careful caller sends nothing, and only a page with text
+# would end it. If the model server is still sick, five answers bring it back.
+EMPTY_200_ALERT_S = float(os.environ.get("SHREW_EMPTY_ALERT_S", "300"))
 _empty_streak = 0
+_empty_last = 0.0
 _empty_lock = threading.Lock()
 
 
 def _note_completion(was_empty: bool) -> int:
     """Track the consecutive-empty streak. Returns the streak length."""
-    global _empty_streak
+    global _empty_streak, _empty_last
     with _empty_lock:
+        if time.time() - _empty_last > EMPTY_200_ALERT_S:
+            _empty_streak = 0
         _empty_streak = _empty_streak + 1 if was_empty else 0
+        _empty_last = time.time()
         streak = _empty_streak
     if was_empty and streak >= EMPTY_200_ALERT_THRESHOLD:
         logger.error(
@@ -1129,7 +1137,7 @@ def _note_completion(was_empty: bool) -> int:
 def empty_200_streak() -> int:
     """Current consecutive-empty-completion streak (for /health)."""
     with _empty_lock:
-        return _empty_streak
+        return 0 if time.time() - _empty_last > EMPTY_200_ALERT_S else _empty_streak
 
 
 def reset_empty_200_streak() -> None:

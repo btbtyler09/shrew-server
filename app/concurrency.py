@@ -45,6 +45,8 @@ logger = logging.getLogger("shrew.concurrency")
 _SUFFIX = ".lease"
 _NEW_S = 60.0       # seconds: an older new-* file has no living process
 _OPEN_FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
+_here_lock = threading.Lock()
+_mine: dict[str, str] = {}      # the documents of this process: name of the lease -> "queued" or "running"
 _folder_fault = None     # why the folder for the VLM slots cannot be used; each reason is logged once
 
 
@@ -91,10 +93,14 @@ class Lease:
             os.unlink(new_path)
             raise
         self._released = False
+        with _here_lock:
+            _mine[self._name] = "queued"
 
     def mark_running(self) -> None:
         if self._released:
             return
+        with _here_lock:
+            _mine[self._name] = "running"
         new_path = os.path.join(_dir(), f"running-{self._name}{_SUFFIX}")
         try:
             os.rename(self._path, new_path)  # atomic; the flock rides the inode
@@ -107,6 +113,8 @@ class Lease:
         if self._released:
             return
         self._released = True
+        with _here_lock:
+            _mine.pop(self._name, None)
         try:
             os.unlink(self._path)
         except FileNotFoundError:
@@ -160,10 +168,18 @@ def snapshot(prune: bool = True) -> dict:
     """
     counts = {"running": 0, "queued": 0}
     d = _dir()
+    with _here_lock:
+        mine = dict(_mine)      # before the folder is read: a document that ends now is not counted twice
     try:
         entries = os.listdir(d)
     except FileNotFoundError:
-        return counts
+        entries = []
+    # A document of this process whose file was deleted by somebody else.
+    on_disk = {name.split("-", 1)[-1][:-len(_SUFFIX)] for name in entries}
+    with _here_lock:
+        for name, state in mine.items():
+            if name not in on_disk and name in _mine:
+                counts[state] += 1
     for name in entries:
         if name.startswith("queued-") and name.endswith(_SUFFIX):
             state = "queued"
@@ -259,7 +275,6 @@ class _LocalSlot(VlmSlot):
             _count_here(-1, local=True)
 
 
-_here_lock = threading.Lock()
 _here = {"all": 0, "local": 0}      # slots that this process holds; "local": those without a file
 
 

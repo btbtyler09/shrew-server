@@ -9,6 +9,7 @@ Text-family inputs (txt/md/rtf/html/csv/eml/msg, plus spreadsheets) bypass
 this module entirely — see text_extract.py and spreadsheet_extract.py.
 """
 
+import errno
 import logging
 import multiprocessing
 import os
@@ -230,6 +231,10 @@ def warn_without_fonts() -> None:
                        "pages of presentations can have letters on each other, and wrong numbers in the text")
 
 
+# With less room than this a failed conversion says nothing about the document.
+_LO_NEEDS_BYTES = 32 * 2 ** 20
+
+
 def run_libreoffice(convert_to: str, src_path: str, outdir: str,
                     timeout: float = 120.0, binary: str = "libreoffice") -> None:
     """Run ONE isolated LibreOffice headless conversion. Shared by the
@@ -274,6 +279,8 @@ def run_libreoffice(convert_to: str, src_path: str, outdir: str,
                 f"LibreOffice conversion timed out after {timeout:.0f}s "
                 f"for {basename}")
         if proc.returncode != 0:
+            if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES:
+                raise OSError(errno.ENOSPC, "no room for the LibreOffice conversion")
             raise RuntimeError(
                 f"LibreOffice conversion failed for {basename}: {err}")
     finally:

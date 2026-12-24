@@ -70,6 +70,19 @@ def test_a_lease_folder_that_cannot_be_used_does_not_stop_the_calls(tmp_path, mo
     second.release()
 
 
+def test_documents_are_counted_when_the_lease_folder_was_deleted(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHREW_CONCURRENCY_DIR", str(tmp_path / "leases"))
+    with concurrency.new_lease() as first, concurrency.new_lease():
+        first.mark_running()
+        shutil.rmtree(tmp_path / "leases")
+        assert concurrency.snapshot() == {"running": 1, "queued": 1}
+        with concurrency.new_lease() as third:      # makes the folder again
+            assert concurrency.snapshot() == {"running": 1, "queued": 2}
+            third.mark_running()
+            assert concurrency.snapshot() == {"running": 2, "queued": 1}
+    assert concurrency.snapshot() == {"running": 0, "queued": 0}
+
+
 # ── the places for documents ─────────────────────────────────────────────────
 
 @pytest.mark.parametrize("path", ["/v1/convert", "/v1/convert/stream"])
@@ -169,3 +182,43 @@ def test_an_answer_that_never_ends_has_a_limit(tmp_path, monkeypatch):
     finally:
         stop.set()
         server.shutdown()
+
+
+def test_the_alarm_for_empty_answers_ends_without_a_document(api_client, monkeypatch):  # noqa: F811
+    """/health says 503 after five empty answers. A caller that waits for a
+    healthy server sends nothing, and only a page with text ended the alarm: the
+    server stayed out of work, also after a new start of the model server."""
+    from app import structured_page
+    structured_page.reset_empty_200_streak()
+    try:
+        for _ in range(structured_page.EMPTY_200_ALERT_THRESHOLD):
+            structured_page._note_completion(True)
+        assert api_client.get("/health").status_code == 503
+        now = time.time()
+        monkeypatch.setattr(structured_page.time, "time", lambda: now + structured_page.EMPTY_200_ALERT_S + 1)
+        after = api_client.get("/health")
+        assert after.status_code == 200 and after.json()["status"] == "ok"
+        for _ in range(structured_page.EMPTY_200_ALERT_THRESHOLD):      # still sick: the alarm comes back
+            structured_page._note_completion(True)
+        assert api_client.get("/health").status_code == 503
+    finally:
+        structured_page.reset_empty_200_streak()
+
+
+def test_a_full_scratch_is_not_named_a_fault_of_the_document(tmp_path, monkeypatch):
+    """LibreOffice says "source file could not be loaded" when it has no room.
+    The caller must hear 507 (try again), not 500 (bad document)."""
+    from collections import namedtuple
+    from app import rasterizer, scratch
+    broken = tmp_path / "office"
+    broken.write_text("#!/bin/sh\necho 'Error: source file could not be loaded' >&2\nexit 1\n")
+    broken.chmod(0o755)
+    call = lambda: rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), binary=str(broken))  # noqa: E731
+    with pytest.raises(RuntimeError) as bad:
+        call()
+    assert not scratch.is_full_error(bad.value)
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(rasterizer.shutil, "disk_usage", lambda path: usage(2 ** 30, 2 ** 30, 0))
+    with pytest.raises(Exception) as full:
+        call()
+    assert scratch.is_full_error(full.value)

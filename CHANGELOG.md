@@ -6,6 +6,10 @@
 - **A lease folder that is deleted or cannot be used does not stop a conversion.** The folder is in `/tmp`, and a clean-up of `/tmp` can delete it. A call that waited for its turn then waited for ever, and only a new start helped. When the folder cannot be used, `VLM_CONCURRENCY` counts for each process, and the log says so.
 - **An answer of the model that never ends has a time limit**, also when it sends one byte now and then.
 - An unexpected error beside a streamed conversion, or a thread that cannot start, gives the place back.
+- **The alarm for empty answers ends by itself.** After five empty answers of the model in a row, `/health` says `degraded` (503), and only a page with text ended that. A caller that waits for a healthy server sends nothing, so the server stayed out of work, also after a new start of the model server. Now the alarm ends 5 minutes after the last empty answer (`SHREW_EMPTY_ALERT_S`); if the model server is still sick, five answers bring it back.
+- **`/health` counts all documents** also when the lease folder was deleted.
+- **An office file that fails because the scratch space is full** gets HTTP 507 (try again), not 500.
+- `tests/soak.py`: hours of trouble for a real server, to find a standstill that only a new start ends.
 
 ## v0.6.2 — 2026-12-29
 
