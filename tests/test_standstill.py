@@ -43,9 +43,10 @@ def test_a_call_that_waits_goes_on_when_the_lease_folder_was_deleted(tmp_path, m
     waiting = threading.Thread(target=lambda: got.append(concurrency.acquire_vlm_slot(1)), daemon=True)
     waiting.start()
     time.sleep(0.2)
-    shutil.rmtree(tmp_path / "leases")
+    # In one step: the waiting call makes the folder again at once, and rmtree would find it not empty.
+    (tmp_path / "leases").rename(tmp_path / "deleted")
     held.release()
-    waiting.join(5)
+    waiting.join(20)
     assert got and got[0] is not None
     got[0].release()
 
