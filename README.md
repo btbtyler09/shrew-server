@@ -573,6 +573,9 @@ made from them, stay in memory only:
   pages of a document are deleted when the answer is delivered. Above the limit
   (`SHREW_KEEP_PAGES_MB`, and at most 5 % of the scratch dir) the oldest are deleted
   first. `SHREW_KEEP_PAGES_HOURS=0` switches the store off.
+  There are two kinds of entries: a finished page (`.json`; for a text file, a block of its text) goes away with the
+  delivery, after 6 hours, above the size limit, or when the scratch dir has less than 15 % free; a half-written one
+  (`.part`) goes away at once on an error, or else after 10 to 20 minutes. A restart of the container deletes all.
 - **Cleanup.** Each request's files are deleted when it finishes, fails or is stopped.
   A container restart empties the tmpfs. Files left by a stopped worker inside a running
   container are swept at startup once older than `SHREW_TMP_MAX_AGE_H` (default 24 h).

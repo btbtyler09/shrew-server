@@ -646,3 +646,14 @@ def test_a_table_head_that_the_model_leaves_out_on_both_pages_is_named_and_added
     answer = _convert(pdf, tmp_path, client)
     assert answer["processing_log"]["missing_text"] == [{"page": n, "text": head, "added": True} for n in (1, 2)]
     assert answer["markdown"].count(head) == 2 and "lost_in_document" not in answer["processing_log"]
+
+
+def test_a_title_at_the_end_of_a_page_that_the_model_leaves_out_is_named(tmp_path):
+    """It stands before a paragraph that is joined over the page break."""
+    title, first, second = "Cooling water pumps", "The operator writes the flow of the pump and", "the pressure into the log of the shift."
+    pdf = _pdf(tmp_path / "a.pdf", [[*BODY[:12], first, title], [second, *BODY[12:]]])
+    client = Client(_reply([*BODY[:12], first]), _reply([second, *BODY[12:]]))
+    answer = _convert(pdf, tmp_path, client)
+    assert answer["semantic_chunks"][0]["pages"] == [1, 2]              # joined
+    assert answer["processing_log"]["missing_text"] == [{"page": 1, "text": title, "added": True}]
+    assert answer["markdown"].count(title) == 1

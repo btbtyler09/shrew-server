@@ -13,6 +13,11 @@ and asks the model only for the rest.
 - A page goes away when its document is delivered, after SHREW_KEEP_PAGES_HOURS
   (6; 0 turns the store off), or as the oldest above SHREW_KEEP_PAGES_MB (200, and
   at most 5 % of the scratch folder).
+- Two kinds of files: "<key>.json", a finished page, and "<key>.<process>.part", a half-written
+  one. ``forget``, ``sweep`` and a new start of the container delete the first; ``keep``
+  itself, or ``sweep`` after 10 minutes, the second.
+- Only structured_pipeline._kept_or_asked may call ``keep``, and only with the list of names
+  that goes to ``forget`` after the delivery.
 - The store never costs a conversion: on each error the page is asked for again.
 """
 

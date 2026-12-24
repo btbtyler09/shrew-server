@@ -260,3 +260,32 @@ def test_each_kind_of_file_leaves_nothing_after_the_delivery(tmp_path, store, ki
     model = Any()
     page_store.forget(convert(path, tmp_path, model).kept_pages)
     assert model.pages and not list(store.glob("*"))
+
+
+def test_only_one_place_stores_pages():
+    """A new kind of call must go through _kept_or_asked, which gives each name to the clean-up."""
+    from pathlib import Path
+    from app import structured_pipeline as sp
+    uses = [(p.name, line.strip()) for p in Path(page_store.__file__).parent.glob("*.py")
+            for line in p.read_text().splitlines() if "page_store.keep(" in line]
+    assert uses == [("structured_pipeline.py", "if page_store.keep(name, answer):")]
+    asked = []
+    answer = {"ok": True, "data": {}, "status": "ok", "error": None, "attempts": 1, "raw_len": 2}
+    keep, page_store.keep = page_store.keep, lambda name, page: asked.append(name) or name is not None
+    try:
+        names = []
+        sp._kept_or_asked(1, "a", lambda: answer, None, None, names)
+        sp._kept_or_asked(1, "b", lambda: answer, None, None, None)     # nobody would delete it
+    finally:
+        page_store.keep = keep
+    assert asked == ["a", None] and names == [("a", False)]
+
+
+def test_half_written_files_go_away(store):
+    store.mkdir()
+    old, new = store / "x.1-1.part", store / "y.1-1.part"
+    for path, age in ((old, 700), (new, 30)):
+        path.write_text("{")
+        os.utime(path, (time.time() - age, time.time() - age))
+    page_store.sweep()
+    assert not old.exists() and new.exists()
