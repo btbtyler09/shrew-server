@@ -51,7 +51,7 @@ def capture(workdir):
     for name, (kind, completions) in SCENARIOS.items():
         bodies, queue = [], list(completions)
 
-        def fake_post(url, headers=None, json=None, timeout=None, stream=False, _b=bodies, _q=queue):
+        def fake_post(url, call=None, headers=None, json=None, timeout=None, stream=False, _b=bodies, _q=queue):
             import copy
             import json as _json
             _b.append(_json.dumps(_elide(copy.deepcopy(json)), sort_keys=True))
@@ -62,7 +62,7 @@ def capture(workdir):
 
         client = VLMClient("http://mock:8000", "shrew-ocr-preview")
         dec = sp.DecodePolicy.from_env(ct.V05)
-        with mock.patch("app.vlm_client.requests.post", side_effect=fake_post):
+        with mock.patch("app.vlm_client._post", side_effect=fake_post):
             if kind == "page":
                 sp.extract_page(img, client, page_no=1, decode=dec)
             elif kind == "text":

@@ -34,6 +34,7 @@ import logging
 import os
 import stat
 import tempfile  # noqa: F401  (tests patch tempfile.gettempdir)
+import threading
 import time
 import uuid
 
@@ -44,6 +45,7 @@ logger = logging.getLogger("shrew.concurrency")
 _SUFFIX = ".lease"
 _NEW_S = 60.0       # seconds: an older new-* file has no living process
 _OPEN_FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
+_folder_fault = None     # why the folder for the VLM slots cannot be used; each reason is logged once
 
 
 def _dir() -> str:
@@ -236,6 +238,7 @@ class VlmSlot:
             os.close(self._fd)  # drops the flock; the slot file persists
         except OSError:
             pass
+        _count_here(-1)
 
     def __enter__(self):
         return self
@@ -244,56 +247,109 @@ class VlmSlot:
         self.release()
 
 
+class _LocalSlot(VlmSlot):
+    """A slot without a file, for a folder that cannot be used."""
+
+    def __init__(self):
+        self._released = False
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            _count_here(-1, local=True)
+
+
+_here_lock = threading.Lock()
+_here = {"all": 0, "local": 0}      # slots that this process holds; "local": those without a file
+
+
+def _count_here(change: int, local: bool = False) -> None:
+    with _here_lock:
+        _here["all"] += change
+        if local:
+            _here["local"] += change
+
+
+def _local_slot(limit: int):
+    with _here_lock:
+        if _here["all"] >= limit:
+            return None
+        _here["all"] += 1
+        _here["local"] += 1
+    return _LocalSlot()
+
+
 def _try_slot(d: str, i: int):
+    """The slot, or None when somebody holds it. Raises OSError when the file cannot be used."""
     path = os.path.join(d, f"slot-{i:03d}.lock")
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_WRONLY | _OPEN_FLAGS, 0o600)
-    except OSError:
-        return None
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | _OPEN_FLAGS, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as e:
         os.close(fd)
-        return None
+        if e.errno in (errno.EAGAIN, errno.EACCES):
+            return None
+        raise
+    _count_here(+1)
     return VlmSlot(fd)
 
 
 def acquire_vlm_slot(limit: int, block: bool = True,
-                     poll_s: float = 0.025) -> VlmSlot | None:
+                     poll_s: float = 0.025, stopped=lambda: False) -> VlmSlot | None:
     """Take one of `limit` machine-wide VLM slots.
 
     limit <= 0 disables the gate (returns None — caller proceeds ungated).
     block=True waits until a slot frees (a VLM call parked here is exactly a
     call that would otherwise be queueing inside the saturated model server);
-    block=False returns None when all slots are held.
+    block=False returns None when all slots are held, and so does a wait whose
+    ``stopped()`` becomes true.
+
+    The folder is looked up again in each round: a clean-up of /tmp can delete
+    it. When it cannot be used at all (disk full, no rights), the limit holds
+    for this process only. A call never waits for a folder.
     """
+    global _folder_fault
     if limit <= 0:
         return None
-    d = _slots_dir()
-    waiting_logged = False
-    while True:
-        for i in range(limit):
-            slot = _try_slot(d, i)
-            if slot is not None:
-                return slot
+    waiting_logged, gone = False, 0
+    while not stopped():
+        try:
+            d = _slots_dir()
+            for i in range(limit):
+                slot = _try_slot(d, i)
+                if slot is not None:
+                    _folder_fault = None
+                    return slot
+        except (OSError, RuntimeError) as e:
+            gone += 1
+            if type(e) is not FileNotFoundError or gone > 3:    # just deleted: the next round makes it again
+                fault = getattr(e, "strerror", None) or str(e)
+                if fault != _folder_fault:
+                    logger.warning(f"the folder for the VLM slots cannot be used ({fault}); "
+                                   f"VLM_CONCURRENCY counts for this process only")
+                    _folder_fault = fault
+                slot = _local_slot(limit)
+                if slot is not None:
+                    return slot
         if not block:
             return None
         if not waiting_logged:
             logger.debug("VLM gate full (cross-process), waiting for a slot...")
             waiting_logged = True
         time.sleep(poll_s)
+    return None
 
 
 def vlm_in_flight() -> int:
     """How many VLM slots are currently held, machine-wide. Counts every
     slot file ever created (a stale higher-limit file is only counted while
     some process actually holds its lock)."""
+    held = _here["local"]
     try:
         d = _slots_dir()
         names = os.listdir(d)
-    except OSError:
-        return 0
-    held = 0
+    except (OSError, RuntimeError):
+        return held
     for name in names:
         if not (name.startswith("slot-") and name.endswith(".lock")):
             continue

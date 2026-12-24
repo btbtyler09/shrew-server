@@ -539,10 +539,10 @@ def _sse(text, total, finish, final_only=False):
 
 
 def _real_client(monkeypatch, streams):
-    import requests
+    from app import vlm_client
     from app.vlm_client import VLMClient
     it = iter(streams)
-    monkeypatch.setattr(requests, "post", lambda *a, **k: _SSE(next(it)))
+    monkeypatch.setattr(vlm_client, "_post", lambda *a, **k: _SSE(next(it)))
     return VLMClient("http://unused.invalid/v1", "m")
 
 

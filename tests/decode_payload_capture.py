@@ -63,13 +63,13 @@ def capture(workdir):
     for name, completions in SCENARIOS.items():
         bodies, queue = [], list(completions)
 
-        def fake_post(url, headers=None, json=None, timeout=None, stream=False, _b=bodies, _q=queue):
+        def fake_post(url, call=None, headers=None, json=None, timeout=None, stream=False, _b=bodies, _q=queue):
             import json as _json
             _b.append(_json.dumps(json, sort_keys=True))
             return _Resp(_q.pop(0))
 
         client = VLMClient("http://mock:8000", "shrew-ocr-preview")
-        with mock.patch("app.vlm_client.requests.post", side_effect=fake_post):
+        with mock.patch("app.vlm_client._post", side_effect=fake_post):
             if name.startswith("text"):
                 sp.extract_text_page("A short text page.", client, page_no=1)
             else:

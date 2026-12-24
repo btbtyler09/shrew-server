@@ -344,6 +344,9 @@ def _note_transport(client, ok: bool) -> None:
     base_url = getattr(client, "base_url", None); model = getattr(client, "model", None)
     if not base_url or model is None:
         return
+    progress = getattr(client, "progress", None)
+    if not ok and progress is not None and progress.is_cancelled():
+        return      # the client left; the model server did nothing wrong
     try:
         from .vlm_client import note_transport_error, note_transport_ok
         (note_transport_ok if ok else note_transport_error)(base_url, model)
@@ -1210,6 +1213,9 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     )
     from . import fallback as _fb
     fallback_client = _fb.make_fallback_client()
+    client.progress = progress          # a cancelled document ends its call to the model
+    if fallback_client is not None:
+        fallback_client.progress = progress
 
     if progress is not None and progress.is_cancelled():
         raise CancelledException()
@@ -1277,6 +1283,12 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
             for fut in as_completed(futures):
                 pno = futures[fut]
                 pr = fut.result()
+                # Abort on client disconnect: cancel pending pages and stop. First,
+                # because a cancelled call to the model looks like a lost connection.
+                if progress is not None and progress.is_cancelled():
+                    for pending in futures:
+                        pending.cancel()
+                    raise CancelledException()
                 page_results_map[pno] = pr
                 pages_done += 1
                 # Latency here is queue+exec wall time — a rising trend across
@@ -1303,11 +1315,6 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                             f"— aborting rather than failing every remaining page")
                 else:
                     consecutive_transport = 0
-                # Abort on client disconnect: cancel pending pages and stop.
-                if progress is not None and progress.is_cancelled():
-                    for pending in futures:
-                        pending.cancel()
-                    raise CancelledException()
         trace.phase("transcribe_done")
 
         # Collect in ascending page order regardless of completion order.

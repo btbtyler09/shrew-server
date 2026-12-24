@@ -277,7 +277,7 @@ def test_vlm_gate_serializes_across_clients(monkeypatch, tmp_path):
     active = []
     overlap = []
 
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, call=None, headers=None, json=None, timeout=None):
         active.append(1)
         if len(active) > 1:
             overlap.append(len(active))
@@ -294,7 +294,7 @@ def test_vlm_gate_serializes_across_clients(monkeypatch, tmp_path):
                         "usage": {}}
         return R()
 
-    monkeypatch.setattr(vc.requests, "post", _fake_post)
+    monkeypatch.setattr(vc, "_post", _fake_post)
     client = vc.VLMClient("http://unused", "m")
     with ThreadPoolExecutor(max_workers=3) as pool:
         futs = [pool.submit(client.chat_completion, [{"role": "user", "content": "x"}])

@@ -16,6 +16,7 @@ from typing import Callable, Optional
 import requests
 
 from . import concurrency as _cc
+from .open_call import ClientLeft, OpenCall, post as _post
 
 logger = logging.getLogger("shrew.vlm")
 
@@ -187,6 +188,20 @@ class VLMClient:
         self.model = model
         self.api_key = api_key
         self.default_timeout = default_timeout
+        # The ProgressReporter of the document that this client works for. Its
+        # cancel() ends a call that runs or waits for a slot.
+        self.progress = None
+
+    def _stopped(self) -> bool:
+        return self.progress is not None and self.progress.is_cancelled()
+
+    def _slot(self):
+        slot = _cc.acquire_vlm_slot(_vlm_limit(), stopped=self._stopped)
+        if self._stopped():
+            if slot is not None:
+                slot.release()
+            raise ClientLeft("the document was cancelled")
+        return slot
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -227,14 +242,17 @@ class VLMClient:
         t = timeout or self.default_timeout
         start = time.time()
 
-        slot = _cc.acquire_vlm_slot(_vlm_limit())
+        slot = self._slot()
         try:
-            resp = requests.post(
-                f"{self.base_url}/v1/chat/completions",
-                headers=self._headers(),
-                json=payload,
-                timeout=t,
-            )
+            # `t` limits the silence. The whole answer gets twice that time.
+            with OpenCall(2 * t, self.progress) as call:
+                resp = _post(
+                    f"{self.base_url}/v1/chat/completions",
+                    call=call,
+                    headers=self._headers(),
+                    json=payload,
+                    timeout=t,
+                )
             resp.raise_for_status()
             result = resp.json()
             elapsed = time.time() - start
@@ -247,6 +265,8 @@ class VLMClient:
             )
             return result
 
+        except ClientLeft:
+            raise
         except requests.Timeout:
             logger.error(f"VLM call timed out after {t}s")
             raise
@@ -318,10 +338,14 @@ class VLMClient:
         finish_reason = None
         aborted = None
 
-        slot = _cc.acquire_vlm_slot(_vlm_limit())
+        slot = self._slot()
+        # The limit of the stream is checked at each line; this one also ends an
+        # answer that never completes a line.
+        longest = t + wall_clock_s + 30 if wall_clock_s is not None else None
         try:
-            with requests.post(
+            with OpenCall(longest, self.progress) as call, _post(
                 f"{self.base_url}/v1/chat/completions",
+                call=call,
                 headers=self._headers(),
                 json=payload,
                 timeout=t,
@@ -370,6 +394,8 @@ class VLMClient:
                         finish_reason = aborted
                         break
 
+        except ClientLeft:
+            raise
         except requests.Timeout:
             logger.error(f"VLM stream timed out after {t}s")
             raise

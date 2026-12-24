@@ -392,25 +392,36 @@ from starlette.exceptions import HTTPException as _StarletteHTTPException  # noq
 app.add_exception_handler(_StarletteHTTPException, _body_parse_full_handler)
 
 
-@app.middleware("http")
-async def _reject_oversize_uploads(request, call_next):
+class _RejectOversizeUploads:
     """Reject oversized convert bodies from the Content-Length header, BEFORE
     the framework spools the multipart body to disk (it spools first, so the
     in-handler cap alone still pays the full disk/RAM cost). Chunked bodies
-    without a length fall through to _save_upload's byte-count backstop."""
-    if request.url.path.startswith("/v1/convert"):
-        try:
-            declared = int(request.headers.get("content-length", "0"))
-        except ValueError:
-            declared = 0
-        # 1 MiB margin for multipart framing around the file part.
-        if declared > MAX_FILE_SIZE + 1024 * 1024:
-            return JSONResponse(
-                status_code=413,
-                content={"error": (f"request body {declared // (1024*1024)} MB "
-                                   f"exceeds MAX_UPLOAD_MB={MAX_UPLOAD_MB:.0f}")},
-            )
-    return await call_next(request)
+    without a length fall through to _save_upload's byte-count backstop.
+
+    Not ``@app.middleware("http")``: its wrapper hides from ``is_disconnected()``
+    that the client left, and /v1/convert went on for nobody."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/v1/convert"):
+            try:
+                declared = int(dict(scope["headers"]).get(b"content-length", b"0"))
+            except ValueError:
+                declared = 0
+            # 1 MiB margin for multipart framing around the file part.
+            if declared > MAX_FILE_SIZE + 1024 * 1024:
+                answer = JSONResponse(
+                    status_code=413,
+                    content={"error": (f"request body {declared // (1024*1024)} MB "
+                                       f"exceeds MAX_UPLOAD_MB={MAX_UPLOAD_MB:.0f}")},
+                )
+                return await answer(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_RejectOversizeUploads)
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
@@ -869,12 +880,8 @@ async def convert(
     # leaked both (audit issue #11).
     # The pipeline is made cancellable via this ProgressReporter (audit issue
     # #16). Two triggers can cancel it:
-    #  1. best-effort client-disconnect detection — RELIABLE ONLY behind a
-    #     proxy that resets the upstream socket; bare uvicorn does NOT deliver
-    #     http.disconnect to a non-streaming handler while it computes the
-    #     response. For GUARANTEED mid-request cancellation, use
-    #     /v1/convert/stream, whose streamed response lets uvicorn see the
-    #     disconnect.
+    #  1. the client leaves: seen within a second when its connection ends. A
+    #     proxy that keeps its connection open hides it.
     #  2. an optional hard wall-clock deadline (SHREW_CONVERT_DEADLINE_S, 0 =
     #     off) — the reliable bound on an abandoned or runaway single request.
     #     Left off by default so legitimate large books are never truncated.
@@ -1098,10 +1105,12 @@ async def convert_stream(
                 _remove(tmp_path, output_dir, lease)
                 progress.sentinel()
                 return
-        lease.mark_running()
-        trace = _tel.new_trace(_run_id(tmp_path), sample_interval_s=_tel_sample_s())
-        trace_status = "done"
+        # From here on this thread holds a place for documents. Nothing may stand
+        # between the place and the `try` whose `finally` gives it back.
+        trace, trace_status = _tel.NullTrace(), "done"
         try:
+            lease.mark_running()
+            trace = _tel.new_trace(_run_id(tmp_path), sample_interval_s=_tel_sample_s())
             config = PipelineConfig(
                 vlm_url=vlm_url,
                 vlm_model=vlm_model,
@@ -1154,18 +1163,20 @@ async def convert_stream(
             progress.emit_error(f"{e.reason}: {e}")
         except Exception as e:
             trace_status = "failed"
-            trace.died(trace.current_phase, e)  # phase + category, never content
             if _scratch.is_full_error(e):
                 logger.error("Scratch full mid-conversion; stream failed (no disk fallback)")
                 progress.emit_error(f"scratch_full: {_scratch.FULL_DETAIL}")
             else:
                 logger.error(f"Pipeline error: {e}", exc_info=True)
                 progress.emit_error(str(e))
+            trace.died(trace.current_phase, e)  # phase + category, never content
         finally:
-            trace.close(trace_status)
             _pipeline_gate.release()
-            _remove(tmp_path, output_dir, lease)
-            progress.sentinel()
+            try:
+                _remove(tmp_path, output_dir, lease)
+            finally:
+                progress.sentinel()
+                trace.close(trace_status)
 
     async def next_event():
         """The next event, or None at the end. An open stream holds no thread."""
@@ -1189,7 +1200,7 @@ async def convert_stream(
                     break
                 evt_name = event.pop("event", "progress")
                 yield {"event": evt_name, "data": json.dumps(event)}
-        except asyncio.CancelledError:
+        except BaseException:       # the client left, or no thread could be started
             progress.cancel()
             # NO thread.join here: this except body runs ON the event loop,
             # and the pipeline thread rarely exits within seconds — every
