@@ -1,0 +1,97 @@
+"""A last look before the answer: is all text of the pages in the finished document?
+
+The file's own text is compared with each page before the pages are joined. The steps
+after that (tables and paragraphs over a page break, headings, LaTeX marks) must not
+lose a word. Here the words of the page results are counted against the document, so
+this look also works for a scan, which has no text of its own.
+"""
+from __future__ import annotations
+
+import html
+import re
+from collections import Counter
+
+from .coverage import page_text, words
+
+_ROW = re.compile(r"<tr\b.*?</tr\s*>", re.I | re.S)
+_CELL_END = re.compile(r"</t[dh]\s*>", re.I)
+_TAG = re.compile(r"</?[A-Za-z][^<>]{0,1000}>")
+# A caption that stands there again has only these words more.
+_AGAIN = frozenset({"continued", "cont", "d", "concluded", "table", "sheet", "page", "of"})
+
+
+def _row_text(row: str) -> str:
+    cells = (" ".join(html.unescape(_TAG.sub(" ", cell)).split()) for cell in _CELL_END.split(row))
+    return " | ".join(cell for cell in cells if cell)
+
+
+def _rows(table: dict) -> list[str]:
+    source = table.get("html") or ""
+    return [_row_text(row) for row in _ROW.findall(source)] or [_row_text(source)]
+
+
+def _pieces(data: dict):
+    """The text of a page or of the document in pieces: paragraphs, table rows, captions."""
+    for chunk in data.get("semantic_chunks") or []:
+        yield from (chunk.get("title") or "").splitlines()
+        yield from (chunk.get("content") or "").splitlines()
+    for table in data.get("tables") or []:
+        yield table.get("caption") or ""
+        yield from _rows(table)
+    for figure in data.get("figures") or []:
+        yield figure.get("caption") or ""
+
+
+def _repeated(data: dict, page: int, joined: dict[int, dict]) -> Counter:
+    """The head and the caption that a joined table has only once, on purpose."""
+    whole, tables = joined.get(page), data.get("tables") or []
+    allowed: Counter = Counter()
+    if whole is None or not tables:
+        return allowed
+    for mine, first in zip(_rows(tables[0]), _rows(whole)):
+        if words(mine) != words(first):
+            break
+        allowed[tuple(words(mine))] += 1
+    caption = words(tables[0].get("caption") or "")
+    if set(caption) <= _AGAIN | set(words(whole.get("caption") or "")):
+        allowed[tuple(caption)] += 1
+    return allowed
+
+
+def lost(page_results: list[dict], doc: dict, dropped=()) -> list[dict]:
+    """[{"page", "text"}] for each piece of a page that the document does not have.
+    ``dropped``: captions of figures that a step took out and named in its own report."""
+    finished = {"semantic_chunks": doc["chunks"], "tables": doc["tables"], "figures": doc["figures"]}
+    pages = [(pr["page"], pr["data"]) for pr in page_results if pr.get("ok") and pr.get("data")]
+    have = Counter(words(page_text(finished)))
+    have.update(word for caption in dropped for word in words(caption or ""))
+    need: Counter = Counter()
+    for _, data in pages:
+        need.update(words(page_text(data)))
+    if not need - have:
+        return []
+
+    joined = {n: table for table in doc["tables"] for n in table.get("pages", [])[1:]}
+    whole = Counter(tuple(words(piece)) for piece in _pieces(finished))
+    open_pieces = []
+    for page, data in pages:
+        allowed = _repeated(data, page, joined)
+        for piece in _pieces(data):
+            key = tuple(words(piece))
+            if not key:
+                continue
+            if whole[key] > 0:
+                whole[key] -= 1
+                have.subtract(key)
+            else:
+                open_pieces.append((page, piece, key, allowed))
+    found = []
+    for page, piece, key, allowed in open_pieces:   # joined over a page break, or lost
+        count = Counter(key)
+        if all(have[word] >= n for word, n in count.items()):
+            have.subtract(count)
+        elif allowed[key] > 0:
+            allowed[key] -= 1
+        else:
+            found.append({"page": page, "text": piece.strip()})
+    return found

@@ -10,6 +10,7 @@
 - **Pages with a large picture are compared better.** When a large picture lies over a part of the text, the text beside it is compared with the answer now; before, the whole page was left out. The page stays in `not_compared_pages`. A page of sentences on a background picture, with an answer that has quite different words, is asked a second time.
 - **A lost line is named also when a label in a drawing has the same text.** Before, it was only in `picture_text`, as a label, and it was not added to the page.
 - **`missing_text` names fewer lines without need.** A formula counts as present when the file has the name of a Greek letter ("rho", "phiMn") and the answer has it as LaTeX (`\rho`, `\phi_{\text{Mn}}`). In three calculation reports, the list went from 272 lines to 93.
+- **A last look before the answer.** After the pages are joined, all their words are counted once more in the finished document, also for scans. Text that a step lost is added at the end of its page and named in `lost_in_document`. Before, the caption of the second piece of a joined table was lost without a word.
 - **The progress events of `/v1/convert/stream`** have two new fields while pages are read: `pages_done` and `total_pages`.
 
 ## v0.6.3 — not released

@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, lookalike, ooxml, page_store, titles, undrawn, word_text
+from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -1414,6 +1414,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     if is_v05(decode.contract) and decode.heading_fix and model_text:
         trace.phase("heading_fix")
         heading_fix_report = v05_tools.heading_fix(doc, client, decode=decode)
+    lost_in_document, last_chunks = _last_look(page_results, doc, figure_check_report)
+    added_chunks = [*added_chunks, *last_chunks]
 
     if spreadsheet_media:
         # Embedded workbook pictures ride the figures list so the response
@@ -1511,6 +1513,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
 
     if missing_text_report is not None:
         processing_log.update(missing_text_report)
+    if lost_in_document:
+        processing_log["lost_in_document"] = lost_in_document[:_MISSING_TEXT_MAX]
     if input_class == "spreadsheet":
         processing_log["workbook"] = {"sheets": workbook_report}
     if is_v05(decode.contract):
@@ -1806,6 +1810,29 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         "incomplete_pages": [n for n, c in checks.items() if c.incomplete],
         "not_compared_pages": [n for n, c in checks.items() if not c.usable or (source.get(n) or {}).get("covered")],
     }, chunks
+
+
+def _last_look(page_results, doc, figure_check_report) -> tuple[list[dict], list[dict]]:
+    """(text of the pages that the finished document does not have, chunks with it)."""
+    mode = os.environ.get("SHREW_MISSING_TEXT", "add").strip().lower()
+    if mode in ("0", "off", "false"):
+        return [], []
+    try:
+        dropped = [f.get("caption") for f in (figure_check_report or {}).get("dropped") or []]
+        lost = last_look.lost(page_results, doc, dropped)
+    except Exception as e:  # noqa: BLE001 - a check must never cost the document
+        logger.warning("last look: the document cannot be compared with its pages: %s", type(e).__name__)
+        return [], []
+    if not lost:
+        return [], []
+    by_page: dict[int, list[str]] = {}
+    for piece in lost:
+        by_page.setdefault(piece["page"], []).append(piece["text"])
+    logger.warning("last look: %d piece(s) of text on %d page(s) were not in the finished document", len(lost), len(by_page))
+    add = mode != "report"
+    chunks = [{"chunk_id": f"p{n}_last", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
+               "content": "\n\n".join(texts), "keywords": [], "section_type": "other"} for n, texts in by_page.items()] if add else []
+    return [{**piece, "added": add} for piece in lost], chunks
 
 
 def _undrawn_letters(page_results, file_path, output_dir) -> list[dict]:

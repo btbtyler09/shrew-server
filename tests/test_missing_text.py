@@ -580,3 +580,54 @@ def test_a_slide_with_a_background_that_lost_half_is_asked_again(tmp_path):
     client = Client(_reply(BODY[:8]), _reply(BODY))
     answer = _convert(_pdf(tmp_path / "a.pdf", [BODY], picture="before"), tmp_path, client)
     assert len(client.seeds) == 2 and BODY[20] in answer["markdown"]
+
+
+# ── the last look: a step after the comparison loses text ────────────────────
+
+SECOND = "The second page has another text of one line."
+
+
+@pytest.fixture
+def losing_step(monkeypatch):
+    from app import structured_pipeline as sp
+    whole = sp.assemble_document
+
+    def losing(*args, **kwargs):
+        doc = whole(*args, **kwargs)
+        chunk = doc["chunks"][0]
+        chunk["content"] = "\n".join(line for line in chunk["content"].splitlines() if not line.startswith("Step 7:"))
+        return doc
+    monkeypatch.setattr(sp, "assemble_document", losing)
+
+
+def _two_pages(tmp_path):
+    pdf = _pdf(tmp_path / "a.pdf", [BODY, [SECOND]])
+    return _convert(pdf, tmp_path, Client(_reply(BODY), _reply([SECOND])))
+
+
+def test_text_that_a_later_step_loses_is_added_at_its_page_and_named(tmp_path, losing_step):
+    answer = _two_pages(tmp_path)
+    assert answer["processing_log"]["lost_in_document"] == [{"page": 1, "text": BODY[6], "added": True}]
+    assert answer["processing_log"]["missing_text"] == []
+    text = answer["markdown"]
+    assert text.count(BODY[6]) == 1 and text.index(BODY[6]) < text.index(SECOND)
+
+
+@pytest.mark.parametrize("mode", ["report", "0"])
+def test_the_last_look_can_only_report_or_be_off(tmp_path, losing_step, monkeypatch, mode):
+    monkeypatch.setenv("SHREW_MISSING_TEXT", mode)
+    answer = _two_pages(tmp_path)
+    named = [{"page": 1, "text": BODY[6], "added": False}] if mode == "report" else None
+    assert answer["processing_log"].get("lost_in_document") == named
+    assert BODY[6] not in answer["markdown"]
+
+
+def test_an_error_in_the_last_look_does_not_cost_the_document(tmp_path, losing_step, monkeypatch):
+    from app import last_look
+    monkeypatch.setattr(last_look, "lost", lambda *a, **k: 1 / 0)
+    answer = _two_pages(tmp_path)
+    assert BODY[7] in answer["markdown"] and "lost_in_document" not in answer["processing_log"]
+
+
+def test_a_document_without_a_loss_has_no_new_field(tmp_path):
+    assert "lost_in_document" not in _two_pages(tmp_path)["processing_log"]
