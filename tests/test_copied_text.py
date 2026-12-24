@@ -10,7 +10,7 @@ import openpyxl
 import pytest
 from openpyxl.chart import BarChart, Reference
 
-from app import msg_extract, ooxml, spreadsheet_extract, text_extract, word_text
+from app import msg_extract, number_format, ooxml, spreadsheet_extract, text_extract, word_text
 from tests._fake_ole import FakeOle
 
 MB = 2 ** 20
@@ -220,3 +220,28 @@ def test_alternatives_inside_alternatives_lose_no_text(tmp_path):
     text = text_extract.extract_eml(str(path))
     assert time.process_time() - began < 5
     assert "word 7" in text and all(f"plain {n}" in text for n in range(40))
+
+
+def test_a_cell_with_very_many_parts():
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+    value = CellRichText([TextBlock(InlineFont(strike=n % 2 == 0), "word 10") for n in range(100_000)])
+    began = time.process_time()
+    text = spreadsheet_extract._parts_text(value, None)
+    assert time.process_time() - began < 3
+    assert text.startswith("~~word 10~~word 10~~word") and len(text) == 100_000 * 7 + 50_000 * 4
+
+
+@pytest.mark.parametrize("code", ["# " * 500_000, "0" * 1_000_000, '"a' * 500_000, "0/" * 500_000, "[<" * 500_000])
+def test_a_very_long_number_format(code):
+    began = time.process_time()
+    assert "5" in number_format.number(5, "5", code) and number_format.words("a", code) == "a"
+    assert time.process_time() - began < 1
+
+
+def test_a_cell_tag_without_an_end():
+    began = time.process_time()
+    assert not spreadsheet_extract._rich_cells(b"<c " + b" vm=" * 500_000)
+    assert not spreadsheet_extract._rich_cells(b"<c vm='1' " * 200_000)
+    assert spreadsheet_extract._rich_cells(b"<row><c r='B2' t='e' vm='3'><v>") == [("B2", 3)]
+    assert time.process_time() - began < 1

@@ -28,6 +28,7 @@ _COMPARE = {"<=": operator.le, ">=": operator.ge, "<>": operator.ne, "<": operat
 _SPACES = " \u00a0\u202f"
 _NO_WORD = _SPACES + "-–(),.:;_'"          # alone beside a number, these say nothing
 _CURRENCY = "$€£¥"
+_MAX_CODE = 1000                            # Excel allows about 250 characters
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,8 @@ def _sections(code: str) -> list[Section]:
     def new():
         return {"condition": None, "parts": [], "percent": False, "scaled": False}
     found, now = [], new()
+    if len(code) > _MAX_CODE:
+        return []
     for m in _TOKEN.finditer(code + ";"):
         text, parts = m[0], now["parts"]
         if m["end"]:

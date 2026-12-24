@@ -279,18 +279,22 @@ def _struck(text: str) -> str:
 def _parts_text(value, font) -> str:
     """The text of a cell with parts in different fonts. ``font``: the font of the cell."""
     parts = [(p, font) if isinstance(p, str) else (p.text or "", p.font) for p in value]
-    out, struck = "", ""
+    out, struck, before = [], [], ""        # before: the last piece with a text
     for n, (text, own) in enumerate(parts):
         text = symbols.text(getattr(own, "rFont", None) or getattr(font, "name", None), text)
         if own is not None and own.vertAlign == "superscript":
-            text = _raised(text, (out + struck).rstrip("~"))
+            text = _raised(text, before)
         elif own is not None and own.vertAlign == "subscript":
-            text = _lowered(text, out + struck, parts[n + 1][0] if n + 1 < len(parts) else "")
+            text = _lowered(text, before, parts[n + 1][0] if n + 1 < len(parts) else "")
+        before = text or before
         if own is not None and own.strike:
-            struck += text
+            struck.append(text)
             continue
-        out, struck = out + _struck(struck) + text, ""
-    return out + _struck(struck)
+        if struck:
+            out.append(_struck("".join(struck)))
+            struck = []
+        out.append(text)
+    return "".join(out) + _struck("".join(struck))
 
 
 def _cell_text(cell) -> str:
@@ -875,11 +879,20 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
                            "Open it in Excel, save it again, then convert the new file.")
     formulas = _formula_texts(work_path) if _has_formula_without_value(work_path) else {}
 
+    try:
+        pictures = _pictures_in_cells(work_path)
+    except Exception as e:  # noqa: BLE001 - the cells keep the value of the file
+        logger.warning("the pictures in cells cannot be read: %s", type(e).__name__)
+        pictures = {}
+
     sheets: list[Sheet] = []
     counts = Counts()
     try:
         # wb.worksheets leaves out chart sheets; the names cover both kinds.
         for ws in (wb[name] for name in wb.sheetnames):
+            for place, mark in pictures.get(ws.title, {}).items():
+                if ws[place].value == "#VALUE!":
+                    ws[place].value = mark
             sheet = read_cells(ws, formulas.get(ws.title), counts)
             sheet.charts = [text for chart in (getattr(ws, "_charts", None) or []) for text in _render_charts(wb, chart, counts)]
             sheets.append(sheet)
@@ -928,6 +941,55 @@ _NO_DESCRIPTION = re.compile(r"\s*|.*\.(png|jpe?g|gif|bmp|emf|wmf|tiff?|svg|webp
 def _is_description(text: str) -> bool:
     """Programs write the name of the file, or "Picture 5", where nobody wrote a description."""
     return not _NO_DESCRIPTION.fullmatch(text)
+
+
+def _rich_cells(xml: bytes) -> list[tuple[str, int]]:
+    """(cell, number of its rich value) for the cells of a sheet that have one."""
+    found = []
+    for tag in re.finditer(rb"<(?:\w+:)?c\s([^<>]*)>", xml):
+        if b"vm=" in tag[1]:
+            now = dict(re.findall(r"(\w+)=[\"']([^\"']*)", tag[1].decode("utf-8", "replace")))
+            if now.get("r") and now.get("vm", "").isdecimal():
+                found.append((now["r"], int(now["vm"])))
+    return found
+
+
+def _pictures_in_cells(path: str) -> dict[str, dict[str, str]]:
+    """{sheet name: {cell: mark}}. Excel stores the error #VALUE! in a cell with a
+    picture, for programs that do not know pictures in cells. The way to the kind of
+    the value: number of the cell, metadata, rich value, its structure."""
+    import zipfile
+
+    from . import ooxml
+    folder, found = "xl/richData/rdrichvalue", {}
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        if not {f"{folder}.xml", f"{folder}structure.xml", "xl/metadata.xml"} <= names:
+            return {}
+        kinds = [(s.get("t") or "", [k.get("n") for k in ooxml.named(s, "k")])
+                 for s in ooxml.named(ooxml.read_part(z, f"{folder}structure.xml"), "s")]
+        marks = []
+        for value in ooxml.named(ooxml.read_part(z, f"{folder}.xml"), "rv"):
+            kind, keys = kinds[int(value.get("s"))]
+            text = dict(zip(keys, (v.text or "" for v in ooxml.named(value, "v")))).get("Text", "")
+            marks.append(None if kind.lower() not in ("_localimage", "_webimage") else
+                         f"[picture: {text.strip()}]" if _is_description(text) else "[picture]")
+        metadata = ooxml.read_part(z, "xl/metadata.xml")
+        types = [t.get("name") for t in ooxml.named(metadata, "metadataType")]
+        future = {f.get("name"): [next((int(r.get("i")) for r in ooxml.named(bk, "rvb")), None) for bk in ooxml.named(f, "bk")]
+                  for f in ooxml.named(metadata, "futureMetadata")}
+        of_cell = []
+        for block in ooxml.named(next(ooxml.named(metadata, "valueMetadata")), "bk"):
+            rc = next(ooxml.named(block, "rc"))
+            number = future.get(types[int(rc.get("t")) - 1], [])[int(rc.get("v"))]
+            of_cell.append(marks[number] if number is not None else None)
+        parts = ooxml.links(z, "xl/workbook.xml")
+        for sheet in ooxml.named(ooxml.read_part(z, "xl/workbook.xml"), "sheet"):
+            _, part = parts.get(ooxml.relation_id(sheet), ("", ""))
+            for place, number in _rich_cells(z.read(part)) if part in names else ():
+                if of_cell[number - 1]:
+                    found.setdefault(sheet.get("name"), {})[place] = of_cell[number - 1]
+    return found
 
 
 def _text_boxes(path: str) -> dict[str, list[str]]:

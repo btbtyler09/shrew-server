@@ -108,3 +108,51 @@ def test_the_text_says_how_many_pictures_it_leaves_out(tmp_path):
     cuts = []
     assert len(spreadsheet_extract.extract_spreadsheet_media(path, str(tmp_path), max_images=2, cuts=cuts)) == 2
     assert cuts == [{"sheet": None, "what": "images", "kept": 2, "total": 4}]
+
+
+RICH = "http://schemas.microsoft.com/office/spreadsheetml/2017/richdata"
+
+
+def with_rich_values(tmp_path, structures, values):
+    """A workbook whose cells A1, A2, ... have the stored value #VALUE! and one rich value each."""
+    path = str(tmp_path / "a.xlsx")
+    openpyxl.Workbook().save(path)
+    cells = "".join(f'<row r="{n}"><c r="A{n}" t="e" vm="{n}"><v>#VALUE!</v></c></row>' for n in range(1, len(values) + 1))
+    cells += '<row r="9"><c r="A9" t="e"><v>#VALUE!</v></c></row>'
+    changed(path, "xl/worksheets/sheet1.xml",
+            lambda x: x[:x.index(b"<sheetData")] + f"<sheetData>{cells}</sheetData>".encode() + x[x.index(b"<pageMargins"):])
+    each = range(len(values))
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("xl/metadata.xml", f'<metadata xmlns:x="{RICH}"><metadataTypes><metadataType name="OTHER"/>'
+                   '<metadataType name="XLRICHVALUE"/></metadataTypes><futureMetadata name="XLRICHVALUE">'
+                   + "".join(f'<bk><extLst><ext><x:rvb i="{n}"/></ext></extLst></bk>' for n in each) + "</futureMetadata><valueMetadata>"
+                   + "".join(f'<bk><rc t="2" v="{n}"/></bk>' for n in each) + "</valueMetadata></metadata>")
+        z.writestr("xl/richData/rdrichvaluestructure.xml", f'<s0 xmlns="{RICH}">{structures}</s0>')
+        z.writestr("xl/richData/rdrichvalue.xml", f'<rvData xmlns="{RICH}">{"".join(values)}</rvData>')
+    return path
+
+
+def test_a_picture_inside_a_cell_is_no_error(tmp_path):
+    path = with_rich_values(
+        tmp_path, '<s t="_localImage"><k n="_rvRel:LocalImageIdentifier" t="i"/><k n="CalcOrigin" t="i"/><k n="Text" t="s"/></s>'
+                  '<s t="_error"><k n="errorType" t="i"/></s><s t="_webimage"><k n="WebImageIdentifier" t="i"/></s>',
+        ["<rv s='0'><v>0</v><v>5</v><v>Type plate P-5</v></rv>", "<rv s='1'><v>8</v></rv>", "<rv s='2'><v>0</v></rv>",
+         "<rv s='0'><v>0</v><v>5</v><v>photo1.png</v></rv>"])
+    assert read(path, tmp_path)[0].rows == [["[picture: Type plate P-5]"], ["#VALUE!"], ["[picture]"], ["[picture]"], ["#VALUE!"]]
+
+
+def test_a_strange_mark_of_a_picture_costs_no_cell(tmp_path):
+    path = with_rich_values(tmp_path, "<s/>", ["<rv s='7'/>"])
+    assert read(path, tmp_path)[0].rows == [["#VALUE!"], ["#VALUE!"]]
+
+
+def test_the_answer_says_at_its_start_how_many_pictures_it_leaves_out(tmp_path):
+    from tests.test_cell_pages import Client, _convert
+    book = openpyxl.Workbook()
+    table(book.active)
+    for n in range(22):
+        Picture.new("RGB", (40, 40), (n, 0, 0)).save(tmp_path / f"{n}.png")
+        book.active.add_image(Image(str(tmp_path / f"{n}.png")), f"F{n + 2}")
+    book.save(tmp_path / "a.xlsx")
+    text = _convert(tmp_path / "a.xlsx", tmp_path, Client('{"summary": "S"}'))["markdown"]
+    assert text.index("Only 20 of 22 pictures of this workbook are in this answer.") < text.index("<table>")

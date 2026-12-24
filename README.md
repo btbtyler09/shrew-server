@@ -816,11 +816,14 @@ Notes on the shape:
   of a part number. A word that the format shows for some values (`yes`, `none`)
   is written in place of the number. Superscripts are written as `10⁶` or `10^{n}`,
   struck-out text as `~~45~~`. Dates are ISO dates. A formula without a stored value is written as
-  `[no stored value: =A2*B2]`; nothing is calculated. Hidden sheets, rows and
+  `[no stored value: =A2*B2]`; nothing is calculated. A picture inside a cell is
+  written as `[picture]`. In an .xls file, TRUE and FALSE of a formula are 1 and 0:
+  LibreOffice does not keep the kind of the value. Hidden sheets, rows and
   columns are included and named (`processing_log.workbook.sheets[]`).
 - `processing_log.content_cut` lists what is not in the answer, and is empty
   when nothing is cut: `{"sheet", "what", "kept", "total"}`, where `what` is
-  `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000), `columns`
+  `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000; with 12 columns, 10,000 rows give
+  5 MB in 9 s, 50,000 rows 27 MB in 19 s, 100,000 rows 52 MB in 40 s), `columns`
   (`SPREADSHEET_MAX_COLS`, 256), `images` (20 in a workbook, and pictures that
   cannot be read), `formula_values`, `pivot_data` (pivot tables whose hidden
   copy of data is in no sheet), `text_boxes`,
