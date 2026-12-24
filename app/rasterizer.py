@@ -291,23 +291,29 @@ TEXT_DOCUMENTS = {".docx", ".doc", ".odt"}
 
 
 def word_file(path: str, output_dir: str) -> str:
-    """A file that `word_text` can read: the file itself, or a .docx made from an old .doc (once for each conversion)."""
+    """A file that `word_text` can read: the file itself, or a .docx or .odp made
+    from an old .doc or .ppt (once for each conversion)."""
     stem, ext = os.path.splitext(os.path.basename(path))
-    if ext.lower() != ".doc":
+    kind = {".doc": "docx", ".ppt": "odp"}.get(ext.lower())
+    if kind is None:
         return path
     folder = os.path.join(output_dir, "word")
-    new = os.path.join(folder, f"{stem}.docx")
+    new = os.path.join(folder, f"{stem}.{kind}")
     if not os.path.exists(new):
         os.makedirs(folder, exist_ok=True)
-        run_libreoffice("docx", path, folder)
+        run_libreoffice(kind, path, folder)
     return new
 
 
 def _copy_to_print(path: str, output_dir: str) -> str:
     """The file, or a copy: with the text as it is after the tracked changes, and
     with the signs that are stored as a letter in a symbol font."""
-    from . import word_text
+    from . import symbols, word_text
     try:
+        if path.lower().endswith(".ppt"):
+            with open(path, "rb") as f:
+                if not symbols.names_a_font(f.read()):
+                    return path
         source = word_file(path, output_dir)
         if not word_text.has_changes(source) and not word_text.has_signs(source):
             return path
@@ -339,7 +345,7 @@ def convert_office_to_pdf(office_path: str, output_dir: str) -> str:
 
     ext = os.path.splitext(basename)[1].lower()
     slides = ext in SLIDE_EXTENSIONS
-    if ext in TEXT_DOCUMENTS or ext == ".pptx":
+    if ext in TEXT_DOCUMENTS or slides:
         office_path = _copy_to_print(office_path, output_dir)
     # Without this option a hidden slide is left out, and nothing says so.
     run_libreoffice('pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}' if slides else "pdf",

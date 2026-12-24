@@ -16,7 +16,13 @@ _SYMBOL |= {"j": "φ", "J": "ϑ", "V": "ς", "v": "ϖ", "£": "≤", "³": "≥"
             "¶": "∂", "ò": "∫", "D": "Δ", "Æ": "∅", "Î": "∈", "\"": "∀", "~": "∼", "^": "⊥", "Ð": "∠", "²": "″", "¢": "′"}
 _WINGDINGS = {"ü": "✓", "û": "✗", "þ": "☑", "ý": "☒", "¨": "☐", "o": "☐", "x": "☒", "à": "→", "ß": "←", "á": "↑", "â": "↓",
               "è": "➔", "ð": "⇨", "ó": "⬄", "l": "●", "n": "■", "§": "▪", "Ø": "➢", "q": "❑", "v": "❖", "J": "☺", "L": "☹"}
-_SIGNS = {"symbol": _SYMBOL, "wingdings": _WINGDINGS}
+_WINGDINGS |= dict(zip(map(chr, range(0x80, 0x96)), "⓪①②③④⑤⑥⑦⑧⑨⑩⓿❶❷❸❹❺❻❼❽❾❿"))
+_WINGDINGS_2 = dict(zip("ijklmnopqrstuvwxyz{|}~", "⓪①②③④⑤⑥⑦⑧⑨⑩⓿❶❷❸❹❺❻❼❽❾❿"))
+_WINGDINGS_2 |= {"O": "✗", "P": "✓", "Q": "☒", "R": "☑", "S": "☒", "T": "☒", "£": "☐", "¢": "■"}
+_WINGDINGS_3 = dict(zip("fghiklmpqrstuvw", "←→↑↓↖↗↙▲▼△▽◀▶◁▷"))
+_WEBDINGS = {"a": "✓", "r": "✗", "c": "☐", "g": "■", "n": "●", "i": "ℹ", "3": "◀", "4": "▶", "5": "▲", "6": "▼"}
+_SIGNS = {"symbol": _SYMBOL, "wingdings": _WINGDINGS, "wingdings 2": _WINGDINGS_2, "wingdings 3": _WINGDINGS_3,
+          "webdings": _WEBDINGS}
 _SAME = set(" \t\n0123456789.,;:()[]{}<>=+-/%|!?&_")       # the same in Symbol
 
 
@@ -37,7 +43,7 @@ def text(font: str | None, stored: str) -> str:
     return "".join(out)
 
 
-_FONTS = rb"(Symbol|Wingdings)"
+_FONTS = rb"(Symbol|Wingdings(?: [23])?|Webdings)"
 _REST = rb"((?:(?!</?%s:(?:rPr|t|r|p)\b).){0,2000}</%s:rPr>\s*<%s:t\b[^<>]*>)([^<]*)(?=</%s:t>)"
 _WORD = re.compile(rb'(<w:rFonts\b[^<>]*")' + _FONTS + rb'("[^<>]*/>)' + _REST % ((b"w",) * 4), re.S)
 _SLIDE = re.compile(rb'(<a:(?:latin|sym)\b[^<>]*typeface=")' + _FONTS + rb'("[^<>]*/>)' + _REST % ((b"a",) * 4), re.S)
@@ -46,8 +52,37 @@ _SLIDE = re.compile(rb'(<a:(?:latin|sym)\b[^<>]*typeface=")' + _FONTS + rb'("[^<
 _INSERTED = re.compile(rb'<w:sym\b[^<>]*w:font="' + _FONTS + rb'"[^<>]*w:char="([0-9A-Fa-f]{4})"[^<>]*/>')
 
 
+# Open documents (.odt, .odp): the text names a style, and the style names the font.
+_ODF_FACE = re.compile(rb'<style:font-face\b(?=[^<>]*\bstyle:name="([^"]*)")(?=[^<>]*\bsvg:font-family="(?:&apos;|\')?' + _FONTS
+                       + rb'(?:&apos;|\')?")[^<>]*>')
+_ODF_STYLE = re.compile(rb'<style:style\b(?=[^<>]*\bstyle:name="([^"]*)")[^<>/]*>((?:(?!</style:style>).){0,4000})</style:style>', re.S)
+_ODF_FONT = re.compile(rb'\b(style:font-name|fo:font-family)="(?:&apos;|\')?([^"\']*?)(?:&apos;|\')?"')
+_ODF_TEXT = re.compile(rb'(<text:(span|p|h)\b[^<>]*\btext:style-name="([^"]*)"[^<>]*(?<!/)>)([^<]+)(?=</text:\2>)')
+
+
+def _open_document(xml: bytes) -> bytes:
+    faces = {m[1]: m[2].decode() for m in _ODF_FACE.finditer(xml)}
+    fonts = {}
+    for style in _ODF_STYLE.finditer(xml):
+        for kind, name in _ODF_FONT.findall(style[2]):
+            name = faces.get(name) if kind == b"style:font-name" else name.decode("utf-8", "replace")
+            if name and name.lower() in _SIGNS:
+                fonts[style[1]] = name
+
+    def sign(m):
+        stored = html.unescape(m[4].decode("utf-8"))
+        shown = text(fonts.get(m[3]), stored)
+        return m[0] if shown == stored else m[1] + html.escape(shown, quote=False).encode("utf-8")
+    return _ODF_TEXT.sub(sign, xml) if fonts else xml
+
+
+def names_a_font(data: bytes) -> bool:
+    """Does an old binary file (.ppt) name one of these fonts?"""
+    return any(name.encode("utf-16-le") in data for name in ("Symbol", "Wingdings", "Webdings"))
+
+
 def with_signs(xml: bytes) -> bytes:
-    """The XML of a Word file or a slide with these letters written as signs."""
+    """The XML of a Word file, a slide or an open document with these letters written as signs."""
     def sign(m):
         stored = html.unescape(m[5].decode("utf-8"))
         shown = text(m[2].decode(), stored)
@@ -60,6 +95,8 @@ def with_signs(xml: bytes) -> bytes:
         stored = chr(int(m[2], 16))
         shown = text(m[1].decode(), stored)
         return m[0] if shown == stored else b"<w:t>" + html.escape(shown, quote=False).encode("utf-8") + b"</w:t>"
-    if b"Symbol" not in xml and b"Wingdings" not in xml:
+    if not any(name in xml for name in (b"Symbol", b"Wingdings", b"Webdings")):
         return xml
+    if b"<text:" in xml:
+        return _open_document(xml)
     return _SLIDE.sub(sign, _WORD.sub(sign, _INSERTED.sub(inserted, xml)))

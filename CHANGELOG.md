@@ -10,8 +10,10 @@
 - **`/health` counts all documents** also when the lease folder was deleted.
 - **An office file that fails because the scratch space is full** gets HTTP 507 (try again), not 500.
 - **Slides and pages with a background picture:** their text is compared with the answer like that of any other page. Before, such a page was taken for a scan: lines that the model left out were lost, and only the page number was named (`not_compared_pages`). Text that lies behind a picture is still not trusted.
+- **Signs in symbol fonts** (✓, ✗, ☑, →, Ω, ≤) are now also read as signs in .odt, .odp and .ppt, and in the fonts Webdings, Wingdings 2 and Wingdings 3. Circled numbers of these fonts (①, ❷) are read as numbers. A .ppt with such a font is printed by way of .odp; a line can break at another word there.
 - **README, Alpine:** the whole way from the source to a checked container, with a complete Dockerfile, a user without rights, your own OpenCV build (which modules it needs), a CA of your own, and a command that shows whether your OpenCV prepares the same page images as the release.
 - `tests/soak.py`: hours of trouble for a real server, to find a standstill that only a new start ends.
+- **Known limit of the corrected part numbers:** the picture of an older table can show an older part number. When the model leaves out the row of the text, the new part number of the text can be written into the row of the picture. The entry in `restored` shows each such change.
 
 ## v0.6.2 — 2026-12-29
 

@@ -45,6 +45,9 @@ def test_the_text_of_a_number_format_is_kept(value, code, right):
 @pytest.mark.parametrize("font, stored, right", [
     ("Symbol", "W", "Ω"), ("Symbol", "\uf057", "Ω"), ("Symbol", "£", "≤"), ("Wingdings", "ü", "✓"),
     ("Wingdings", "à", "→"), ("wingdings", "û", "✗"), ("Arial", "W", "W"), ("Wingdings", "Yes", "Yes"),
+    ("Wingdings 2", "P", "✓"), ("Wingdings 2", "R", "☑"), ("Wingdings 2", "£", "☐"), ("Wingdings 2", "l", "③"),
+    ("Wingdings", "\uf083", "③"), ("Wingdings 3", "g", "→"), ("Webdings", "a", "✓"), ("Webdings", "r", "✗"),
+    ("Webdings", "Yes", "Yes"),
 ])
 def test_a_sign_in_a_cell(font, stored, right):
     assert _cell_text(cell(stored, font=font)) == right
@@ -57,6 +60,8 @@ A = '<a:r><a:rPr lang="en"><a:{2} typeface="{0}" pitchFamily="2"/></a:rPr><a:t>{
 @pytest.mark.parametrize("before, after", [
     (W.format("Wingdings", "à"), ">→</w:t>"),
     (W.format("Symbol", "W"), ">Ω</w:t>"),
+    (W.format("Webdings", "a"), ">✓</w:t>"),
+    (A.format("Wingdings 2", "P", "latin"), "<a:t>✓</a:t>"),
     (W.format("Symbol", "m &lt; b"), ">μ &lt; β</w:t>"),
     ('<w:r><w:sym w:font="Symbol" w:char="F061"/></w:r>', "<w:r><w:t>α</w:t></w:r>"),
     (A.format("Wingdings", "à", "latin"), "<a:t>→</a:t>"),
@@ -64,7 +69,7 @@ A = '<a:r><a:rPr lang="en"><a:{2} typeface="{0}" pitchFamily="2"/></a:rPr><a:t>{
 ])
 def test_a_sign_in_a_run_is_written_as_unicode(before, after):
     out = symbols.with_signs(before.encode()).decode()
-    assert after in out and "Wingdings" not in out and "Symbol" not in out
+    assert after in out and "dings" not in out and "Symbol" not in out
 
 
 @pytest.mark.parametrize("same", [
@@ -89,3 +94,46 @@ def test_libreoffice_gets_a_copy_with_the_signs(tmp_path, monkeypatch, name, par
     monkeypatch.setattr(rasterizer, "run_libreoffice", fake)
     rasterizer.convert_office_to_pdf(str(tmp_path / name), str(tmp_path))
     assert "→" in seen[0]
+
+
+ODF = ('<office:font-face-decls><style:font-face style:name="Wingdings1" svg:font-family="Wingdings"/>'
+       '<style:font-face style:name="Arial" svg:font-family="&apos;Liberation Sans&apos;"/></office:font-face-decls>'
+       '<style:style style:name="T1" style:family="text"><style:text-properties style:font-name="Wingdings1" fo:font-size="12pt"/></style:style>'
+       '<style:style style:name="T2" style:family="text"><style:text-properties fo:font-family="Symbol" style:font-charset="x-symbol"/></style:style>'
+       '<style:style style:name="T3" style:family="text"><style:text-properties style:font-name="Arial"/></style:style>'
+       '<text:p text:style-name="P1">Seal: <text:span text:style-name="{0}">{1}</text:span></text:p>')
+
+
+@pytest.mark.parametrize("style, stored, right", [
+    ("T1", "ü", "✓"), ("T1", "\uf0fc", "✓"), ("T2", "W", "Ω"), ("T2", "a &lt; b", "α &lt; β"),
+    ("T3", "ü", "ü"), ("T1", "Yes", "Yes"), ("T9", "ü", "ü"),
+])
+def test_a_sign_in_an_open_document(style, stored, right):
+    out = symbols.with_signs(ODF.format(style, stored).encode()).decode()
+    assert f">{right}</text:span>" in out and out.count("<style:style ") == 3
+
+
+def test_an_old_slide_file_is_read_with_its_signs(tmp_path, monkeypatch):
+    """A .ppt has no XML: LibreOffice writes it as .odp, and the signs are set there."""
+    from app import rasterizer
+    (tmp_path / "a.ppt").write_bytes(b"\xd0\xcf\x11\xe0" + "Wingdings".encode("utf-16-le"))
+    (tmp_path / "b.ppt").write_bytes(b"\xd0\xcf\x11\xe0" + "Arial".encode("utf-16-le"))
+    calls = []
+
+    def fake(convert_to, src, outdir, **kwargs):
+        calls.append(convert_to.split(":")[0])
+        stem = src.rsplit("/", 1)[1][0]
+        if convert_to == "odp":
+            with zipfile.ZipFile(f"{outdir}/{stem}.odp", "w") as z:
+                z.writestr("content.xml", ODF.format("T1", "ü"))
+            return
+        if src.endswith(".odp"):
+            assert "✓" in zipfile.ZipFile(src).read("content.xml").decode()
+            calls.append("signs")
+        (tmp_path / f"{stem}.pdf").write_bytes(b"%PDF")
+    monkeypatch.setattr(rasterizer, "run_libreoffice", fake)
+    rasterizer.convert_office_to_pdf(str(tmp_path / "a.ppt"), str(tmp_path))
+    assert calls == ["odp", "pdf", "signs"]
+    calls.clear()
+    rasterizer.convert_office_to_pdf(str(tmp_path / "b.ppt"), str(tmp_path))
+    assert calls == ["pdf"]                 # no symbol font: no second conversion
