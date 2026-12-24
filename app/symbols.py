@@ -44,34 +44,47 @@ def text(font: str | None, stored: str) -> str:
 
 
 _FONTS = rb"(Symbol|Wingdings(?: [23])?|Webdings)"
-_REST = rb"((?:(?!</?%s:(?:rPr|t|r|p)\b).){0,2000}</%s:rPr>\s*<%s:t\b[^<>]*>)([^<]*)(?=</%s:t>)"
-_WORD = re.compile(rb'(<w:rFonts\b[^<>]*")' + _FONTS + rb'("[^<>]*/>)' + _REST % ((b"w",) * 4), re.S)
-_SLIDE = re.compile(rb'(<a:(?:latin|sym)\b[^<>]*typeface=")' + _FONTS + rb'("[^<>]*/>)' + _REST % ((b"a",) * 4), re.S)
+_NAMED = re.compile(rb'"' + _FONTS + rb'"')
+# (tag that names the font, the font in it, the next tag that ends the search, end of the
+# properties with the text after them), for Word and for slides. One pattern for all of
+# this searches the same text again and again when a file has many starts and no end.
+_WORD, _SLIDE = ((re.compile(tag % name), re.compile(rb"</?%s:(?:rPr|t|r|p)\b" % name),
+                  re.compile(rb"</%s:rPr>\s*<%s:t\b[^<>]*>([^<]*)(?=</%s:t>)" % (name, name, name)))
+                 for tag, name in ((rb"<%s:rFonts\b[^<>]*/>", b"w"), (rb"<%s:(?:latin|sym)\b[^<>]*/>", b"a")))
+_SECOND_FONT = re.compile(rb"<a:sym\b[^<>]*/>")
+_FAR = 2000                 # bytes from the name of the font to the end of the properties
 
-
-_INSERTED = re.compile(rb'<w:sym\b[^<>]*w:font="' + _FONTS + rb'"[^<>]*w:char="([0-9A-Fa-f]{4})"[^<>]*/>')
+_INSERTED = re.compile(rb"<w:sym\b[^<>]*/>")
+_SIGN_FONT, _SIGN = re.compile(rb'w:font="' + _FONTS + rb'"'), re.compile(rb'w:char="([0-9A-Fa-f]{4})"')
 
 
 # Open documents (.odt, .odp): the text names a style, and the style names the font.
 _ODF_FACE = re.compile(rb'<style:font-face\b(?=[^<>]*\bstyle:name="([^"]*)")(?=[^<>]*\bsvg:font-family="(?:&apos;|\')?' + _FONTS
                        + rb'(?:&apos;|\')?")[^<>]*>')
-_ODF_STYLE = re.compile(rb'<style:style\b(?=[^<>]*\bstyle:name="([^"]*)")[^<>/]*>((?:(?!</style:style>).){0,4000})</style:style>', re.S)
+_ODF_STYLE = re.compile(rb'<style:style\b(?=[^<>]*\bstyle:name="([^"<>]*)")[^<>/]*>')
 _ODF_FONT = re.compile(rb'\b(style:font-name|fo:font-family)="(?:&apos;|\')?([^"\']*?)(?:&apos;|\')?"')
-_ODF_TEXT = re.compile(rb'(<text:(span|p|h)\b[^<>]*\btext:style-name="([^"]*)"[^<>]*(?<!/)>)([^<]+)(?=</text:\2>)')
+_ODF_TEXT = re.compile(rb'(<text:(span|p|h)\b[^<>]*(?<!/)>)([^<]+)(?=</text:\2>)')
+_ODF_STYLE_NAME = re.compile(rb'\btext:style-name="([^"]*)"')
 
 
 def _open_document(xml: bytes) -> bytes:
     faces = {m[1]: m[2].decode() for m in _ODF_FACE.finditer(xml)}
     fonts = {}
+    end = 0
     for style in _ODF_STYLE.finditer(xml):
-        for kind, name in _ODF_FONT.findall(style[2]):
+        if end < style.end():
+            end = xml.find(b"</style:style>", style.end())
+        if end < 0:
+            break
+        for kind, name in _ODF_FONT.findall(xml, style.end(), end) if end - style.end() <= 2 * _FAR else ():
             name = faces.get(name) if kind == b"style:font-name" else name.decode("utf-8", "replace")
             if name and name.lower() in _SIGNS:
                 fonts[style[1]] = name
 
     def sign(m):
-        stored = html.unescape(m[4].decode("utf-8"))
-        shown = text(fonts.get(m[3]), stored)
+        style = _ODF_STYLE_NAME.search(m[1])
+        stored = html.unescape(m[3].decode("utf-8"))
+        shown = text(fonts.get(style[1]) if style else None, stored)
         return m[0] if shown == stored else m[1] + html.escape(shown, quote=False).encode("utf-8")
     return _ODF_TEXT.sub(sign, xml) if fonts else xml
 
@@ -83,20 +96,38 @@ def names_a_font(data: bytes) -> bool:
 
 def with_signs(xml: bytes) -> bytes:
     """The XML of a Word file, a slide or an open document with these letters written as signs."""
-    def sign(m):
-        stored = html.unescape(m[5].decode("utf-8"))
-        shown = text(m[2].decode(), stored)
-        # Beside a normal font, PowerPoint names the symbol font for one sign only.
-        if shown == stored or m[1].startswith(b"<a:sym") and (len(stored.strip()) != 1 or stored.strip().isascii()):
-            return m[0]
-        rest = re.sub(rb'<a:sym\b[^<>]*"' + _FONTS + rb'"[^<>]*/>', b"", m[4])
-        return rest + html.escape(shown, quote=False).encode("utf-8")
+    def signs(data: bytes, tag: re.Pattern, stop: re.Pattern, tail: re.Pattern) -> bytes:
+        out, done, near, found = [], 0, None, None
+        for m in tag.finditer(data):
+            font = _NAMED.findall(m[0])
+            if not font or m.start() < done:
+                continue
+            if near is None or near.start() < m.end():
+                near = stop.search(data, m.end())
+                if near is None:
+                    break
+                found = tail.match(data, near.start())
+            if found is None or near.start() - m.end() > _FAR:
+                continue
+            stored = html.unescape(found[1].decode("utf-8"))
+            shown = text(font[-1].decode(), stored)
+            # Beside a normal font, PowerPoint names the symbol font for one sign only.
+            if shown == stored or m[0].startswith(b"<a:sym") and (len(stored.strip()) != 1 or stored.strip().isascii()):
+                continue
+            rest = _SECOND_FONT.sub(lambda s: b"" if _NAMED.search(s[0]) else s[0], data[m.end():found.start(1)])
+            out += [data[done:m.start()], rest, html.escape(shown, quote=False).encode("utf-8")]
+            done = found.end()
+        return b"".join([*out, data[done:]])
+
     def inserted(m):
-        stored = chr(int(m[2], 16))
-        shown = text(m[1].decode(), stored)
+        font, char = _SIGN_FONT.search(m[0]), _SIGN.search(m[0])
+        if not font or not char:
+            return m[0]
+        stored = chr(int(char[1], 16))
+        shown = text(font[1].decode(), stored)
         return m[0] if shown == stored else b"<w:t>" + html.escape(shown, quote=False).encode("utf-8") + b"</w:t>"
     if not any(name in xml for name in (b"Symbol", b"Wingdings", b"Webdings")):
         return xml
     if b"<text:" in xml:
         return _open_document(xml)
-    return _SLIDE.sub(sign, _WORD.sub(sign, _INSERTED.sub(inserted, xml)))
+    return signs(signs(_INSERTED.sub(inserted, xml), *_WORD), *_SLIDE)

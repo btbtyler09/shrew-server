@@ -50,27 +50,51 @@ def has_signs(path: str) -> bool:
 
 # A list line of a slide whose first line starts to the right of the others. Some versions
 # of LibreOffice (25.8 and 26.2, not 26.8) print it without a space after the bullet: "•Baseline".
-_SHAPE = re.compile(rb"<p:sp[ >].*?</p:sp>", re.S)
-_LINE = re.compile(rb"<a:pPr\b([^>]*?)(/>|>.*?</a:pPr>)", re.S)
-_INDENT, _MARGIN = re.compile(rb'\bindent="(\d+)"'), re.compile(rb'\bmarL="(\d+)"')
-_NO_LIST = re.compile(rb'<p:ph\b[^>]*\btype="(?:title|ctrTitle|subTitle|dt|ftr|sldNum)"')
+_SHAPE, _LINE = re.compile(rb"<p:sp[ >]"), re.compile(rb"<a:pPr\b([^<>]*)>")
+_INDENT, _MARGIN = re.compile(rb'\bindent="(\d{1,9})"'), re.compile(rb'\bmarL="(\d{1,9})"')
+_NO_LIST = re.compile(rb'<p:ph\b[^<>]*\btype="(?:title|ctrTitle|subTitle|dt|ftr|sldNum)"')
+
+
+def _elements(data: bytes, start: re.Pattern, end: bytes):
+    """(match of the start tag, place after the end tag) for each element. The search
+    goes through the data once: after a start without an end, no other has one. A
+    pattern "start.*?end" searches to the end again for each start (2 MB: one hour)."""
+    m = start.search(data)
+    while m:
+        stop = m.end()
+        if not m.group(0).endswith(b"/>"):
+            stop = data.find(end, stop) + len(end)
+            if stop < m.end():
+                return
+        yield m, stop
+        m = start.search(data, stop)
+
+
+def _replaced(data: bytes, start: re.Pattern, end: bytes, new) -> bytes:
+    """The data with ``new(match of the start tag, element)`` for each element."""
+    out, done = [], 0
+    for m, stop in _elements(data, start, end):
+        out += [data[done:m.start()], new(m, data[m.start():stop])]
+        done = stop
+    return b"".join([*out, data[done:]])
 
 
 def with_hanging_bullets(xml_bytes: bytes) -> bytes:
     """The list lines of a slide with the bullet at the margin and the text after it."""
-    def line(m: re.Match, in_list: bool) -> bytes:
-        indent, margin = _INDENT.search(m.group(1)), _MARGIN.search(m.group(1))
-        listed = in_list or b"<a:buChar" in m.group(2) or b"<a:buAutoNum" in m.group(2)
-        if not indent or not margin or not int(indent.group(1)) or not listed or b"<a:buNone" in m.group(2):
-            return m.group(0)
+    def line(m: re.Match, whole: bytes, in_list: bool) -> bytes:
+        tag, inside = m.group(0), whole[len(m.group(0)):]
+        indent, margin = _INDENT.search(tag), _MARGIN.search(tag)
+        listed = in_list or b"<a:buChar" in inside or b"<a:buAutoNum" in inside
+        if not indent or not margin or not int(indent.group(1)) or not listed or b"<a:buNone" in inside:
+            return whole
         by = int(indent.group(1))
-        tag = _INDENT.sub(b'indent="-%d"' % by, m.group(1), count=1)
-        return b"<a:pPr" + _MARGIN.sub(b'marL="%d"' % (int(margin.group(1)) + by), tag, count=1) + m.group(2)
+        tag = _INDENT.sub(b'indent="-%d"' % by, tag, count=1)
+        return _MARGIN.sub(b'marL="%d"' % (int(margin.group(1)) + by), tag, count=1) + inside
 
-    def shape(m: re.Match) -> bytes:
-        in_list = b"<p:ph" in m.group(0) and not _NO_LIST.search(m.group(0))
-        return _LINE.sub(lambda x: line(x, in_list), m.group(0))
-    return _SHAPE.sub(shape, xml_bytes) if _INDENT.search(xml_bytes) else xml_bytes
+    def shape(_m: re.Match, whole: bytes) -> bytes:
+        in_list = b"<p:ph" in whole and not _NO_LIST.search(whole)
+        return _replaced(whole, _LINE, b"</a:pPr>", lambda m, element: line(m, element, in_list))
+    return _replaced(xml_bytes, _SHAPE, b"</p:sp>", shape) if _INDENT.search(xml_bytes) else xml_bytes
 
 
 def has_first_line_bullets(path: str) -> bool:
@@ -96,7 +120,7 @@ def _accepted(xml_bytes: bytes) -> bytes:
     cuts: list[tuple[int, int]] = []
     parser = xml.parsers.expat.ParserCreate(namespace_separator=" ")
     # One frame for each open element. "waiting" is a paragraph whose end is deleted: what to cut if another paragraph follows.
-    stack = [{"name": "", "waiting": None}]
+    stack = [{"name": "", "waiting": None, "content": False, "section": False, "cut": False}]
 
     def tag_end(at: int) -> int:
         return _TAG.match(xml_bytes, at).end()
@@ -106,23 +130,21 @@ def _accepted(xml_bytes: bytes) -> bytes:
         at, parent = parser.CurrentByteIndex, stack[-1]
         word = "wordprocessingml" in space
         frame = {"name": name if word else "", "odt": name if ":text:" in space else "", "at": at,
-                 "waiting": None, "content": False, "deleted": False, "section": False, "join": None}
+                 "waiting": None, "content": False, "deleted": False, "section": word and name == "sectPr", "join": None,
+                 "cut": parent["cut"] or word and name in _CUT}
+        frame["content"] = word and name in _CONTENT and not parent["cut"]
         waiting, parent["waiting"] = parent["waiting"], None
         if waiting and word and name == "p":
             if waiting[0] == "drop":
                 cuts.append(waiting[1])
             else:                           # one paragraph out of two: "…</w:p><w:p><w:pPr>…</w:pPr>…"
                 frame["join"] = (waiting[1][0], tag_end(at))
-        if word and name in _CONTENT and not any(f["name"] in _CUT for f in stack):
-            for f in stack:
-                f["content"] = True
-        if word and name == "sectPr":
-            for f in stack:
-                f["section"] = True
         stack.append(frame)
 
     def end(_full: str) -> None:
         frame, parent = stack.pop(), stack[-1]
+        parent["content"] |= frame["content"]
+        parent["section"] |= frame["section"]
         name, at, here = frame["name"], frame["at"], parser.CurrentByteIndex
         first = tag_end(at)
         empty = xml_bytes[first - 2:first] == b"/>"      # <w:del/>: there is no end tag
@@ -199,16 +221,22 @@ def _comment(who: str, about: str, text: str) -> str:
 
 def _commented_words(root) -> dict[str, str]:
     """{number of a comment: the words that it is about}."""
-    open_now, words = set(), {}
+    pieces, since, words = [], {}, {}        # all text in order; where each open comment began
+
+    def close(number) -> None:
+        if number in since:
+            start = since.pop(number)       # more than the start is never shown
+            words[number] = words.get(number, "") + "".join(pieces[start:start + 4 * _ABOUT_MAX])
     for element in root.iter():
         name = element.tag.rsplit("}", 1)[-1]
         if name in ("commentRangeStart", "commentRangeEnd"):
             number = next((v for k, v in element.attrib.items() if k.endswith("}id")), None)
             if name.endswith("Start"):
-                open_now.add(number)
+                since.setdefault(number, len(pieces))
             else:
-                open_now.discard(number)
-        elif name in ("t", "p") and open_now:
-            for number in open_now:
-                words[number] = words.get(number, "") + ((element.text or "") if name == "t" else " ")
+                close(number)
+        elif since and (name == "p" or name == "t" and element.text):
+            pieces.append(element.text if name == "t" else " ")
+    for number in list(since):
+        close(number)
     return {number: " ".join(text.split()) for number, text in words.items()}

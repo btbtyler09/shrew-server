@@ -14,19 +14,20 @@ from app import server
 def rss():
     return int(open('/proc/self/statm').read().split()[1]) * 4 // 1024
 threading.Thread(target=server._give_memory_back, args=[0.1], daemon=True).start()
-# Small pieces, and one in use at the end: this is how glibc keeps all of the space before it.
+before = rss()
+# Small pieces, and one in use at the end: glibc often keeps all of the space before it.
 pieces = [bytes(1000) + bytes([i % 250]) for i in range(200_000)]
 last = ctypes.CDLL(None).malloc(500)
-full = rss(); del pieces; kept = rss()
-server._remove('/nothing', None); time.sleep(1); print(full - kept, full - rss())
+full = rss(); del pieces
+server._remove('/nothing', None); time.sleep(1); print(full - before, rss() - before)
 """
 
 
 @pytest.mark.skipif(not server._trim, reason="this C library has no malloc_trim (musl)")
 def test_the_memory_of_a_document_goes_back_to_the_system():
     out = subprocess.run([sys.executable, "-c", CODE], capture_output=True, text=True, check=True).stdout
-    without, freed = map(int, out.split()[-2:])
-    assert without < 50 and freed > 100
+    used, left = map(int, out.split()[-2:])
+    assert used > 100 and left < 50
 
 
 def test_one_call_at_a_time_and_no_more_than_one_in_the_wait(monkeypatch, tmp_path):

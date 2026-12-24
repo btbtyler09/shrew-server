@@ -176,7 +176,7 @@ def _html_holds_more(plain: str, html: str) -> bool:
 
 
 OTHER_TEXT = "**Only in another version of this mail's text:**"
-_NO_WORDS = re.compile(r"!\[[^\]]*\]\([^)]*\)|\]\([^)]*\)|\[cid:[^\]]*\]|<?(?:https?://|mailto:|www\.)[^\s>]*>?")
+_NO_WORDS = re.compile(r"!\[[^\[\]]*\]\([^()]*(?:\([^()]*\)[^()]*)?\)|\]\([^()]*(?:\([^()]*\)[^()]*)?\)|\[cid:[^\[\]]*\]|<?(?:https?://|mailto:|www\.)[^\s>]*>?")
 
 
 def _with_other_text(body: str, others: list[str]) -> str:

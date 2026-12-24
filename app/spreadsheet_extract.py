@@ -409,9 +409,9 @@ def markdown_table(rows: list[list[str]]) -> str:
     return "\n".join(lines)
 
 
-_XML_CELL = re.compile(rb"<(?:\w+:)?c\s([^>]*[^>/])>(.*?)</(?:\w+:)?c>", re.S)
+_XML_CELL, _XML_CELL_END = re.compile(rb"<(?:\w+:)?c\s([^<>]*)(?<!/)>"), re.compile(rb"</(?:\w+:)?c>")
 _XML_FORMULA = re.compile(rb"<(?:\w+:)?f[\s/>]")
-_XML_VALUE = re.compile(rb"<(?:\w+:)?v(?:\s[^>]*)?>[^<]")
+_XML_VALUE = re.compile(rb"<(?:\w+:)?v(?:\s[^<>]*)?>[^<]")
 
 
 def _has_formula_without_value(path: str) -> bool:
@@ -426,9 +426,15 @@ def _has_formula_without_value(path: str) -> bool:
         for name in z.namelist():
             if not re.fullmatch(r"xl/worksheets/[^/]+\.xml", name):
                 continue
-            for m in _XML_CELL.finditer(z.read(name)):
-                if (_XML_FORMULA.search(m[2]) and not _XML_VALUE.search(m[2])
-                        and b't="str"' not in m[1]):
+            data, end = z.read(name), None
+            for m in _XML_CELL.finditer(data):
+                if end is not None and m.start() < end.start():
+                    continue                # inside the cell before it
+                end = _XML_CELL_END.search(data, m.end())
+                if end is None:
+                    break
+                cell = data[m.end():end.start()]
+                if _XML_FORMULA.search(cell) and not _XML_VALUE.search(cell) and b't="str"' not in m[1]:
                     return True
     return False
 
@@ -804,14 +810,14 @@ def _pivot_data_without_source(path: str, sheet_names: list[str]) -> int:
         names = set(z.namelist())
         tables = {m for n in names if re.fullmatch(r"xl/tables/[^/]+\.xml", n)
                   for m in re.findall(r'(?:displayName|name)="([^"]*)"', z.read(n).decode("utf-8", "replace"))}
-        tables |= set(re.findall(r'<definedName [^>]*?name="([^"]*)"',
+        tables |= set(re.findall(r'<definedName [^<>]*?name="([^"]*)"',
                                  z.read("xl/workbook.xml").decode("utf-8", "replace")
                                  if "xl/workbook.xml" in names else ""))
         for n in names:
             m = re.fullmatch(r"xl/pivotCache/pivotCacheDefinition(\d+)\.xml", n)
             if not m or f"xl/pivotCache/pivotCacheRecords{m[1]}.xml" not in names:
                 continue
-            source = re.search(r"<(?:\w+:)?worksheetSource\b[^>]*>", z.read(n).decode("utf-8", "replace"))
+            source = re.search(r"<(?:\w+:)?worksheetSource\b[^<>]*>", z.read(n).decode("utf-8", "replace"))
             tag = source[0] if source else ""
             sheet, name = (re.search(rf'\s{key}="([^"]*)"', tag) for key in ("sheet", "name"))
             here = (sheet and html.unescape(sheet[1]) in sheet_names) or (name and html.unescape(name[1]) in tables)
