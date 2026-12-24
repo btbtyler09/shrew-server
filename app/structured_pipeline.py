@@ -1829,12 +1829,13 @@ def _last_look(page_results, doc, figure_check_report) -> tuple[list[dict], list
         return [], []
     by_page: dict[int, list[str]] = {}
     for piece in lost:
-        by_page.setdefault(piece["page"], []).append(piece["text"])
-    logger.warning("last look: %d piece(s) of text on %d page(s) were not in the finished document", len(lost), len(by_page))
+        if piece.get("sure", True):
+            by_page.setdefault(piece["page"], []).append(piece["text"])
+    logger.warning("last look: %d piece(s) of text on %d page(s) were not in the finished document", len(lost), len({p["page"] for p in lost}))
     add = mode != "report"
     chunks = [{"chunk_id": f"p{n}_last", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
                "content": "\n\n".join(texts), "keywords": [], "section_type": "other"} for n, texts in by_page.items()] if add else []
-    return [{**piece, "added": add} for piece in lost], chunks
+    return [{"page": p["page"], "text": p["text"], "added": add and p.get("sure", True)} for p in lost], chunks
 
 
 def _undrawn_letters(page_results, file_path, output_dir) -> list[dict]:

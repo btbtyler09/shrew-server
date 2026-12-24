@@ -814,6 +814,8 @@ Notes on the shape:
   - `lost_in_document` (all files, also scans; only when it happens): text of a page that a later step lost,
     for example when a table over a page break is joined. All words of the pages are counted once more in the
     finished document. `"added": true`: the text is at the end of its page, in the chunk for added lines.
+    A title of a scan is only named (`"added": false`). The model can also have made up such a title: look at the
+    page, and do not take the entry as a proven loss.
   - `letters_without_font` (office files, only when it happens): the image has no
     font for some letters of the file, so they are not on the page, and the model
     cannot read them. It has the number of `paragraphs`, their `pages` and the

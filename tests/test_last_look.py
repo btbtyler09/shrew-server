@@ -127,10 +127,21 @@ def test_a_lost_head_beside_a_joined_table_is_named():
     assert last_look.lost(pages, doc) == [{"page": 3, "text": "Item | Flow"}]
 
 
-@pytest.mark.parametrize("source, named", [("document", ["Fan data"]), ("model", []), ("not_checked", [])])
-def test_only_a_title_of_the_document_counts(source, named):
-    """A paragraph over the page break keeps the title of its first part."""
+@pytest.mark.parametrize("source, named", [
+    ("document", [{"page": 2, "text": "Fan data"}]), ("model", []),
+    ("not_checked", [{"page": 2, "text": "Fan data", "sure": False}])])
+def test_the_title_of_the_second_part_of_a_joined_paragraph(source, named):
+    """The paragraph keeps the title of its first part. "model": the page does not have the
+    title. "not_checked": a scan, so nobody knows; it is named, but not added to the text."""
     pages = [_page(1, [("Pumps", "The pump has a flow of")]), _page(2, [("Fan data", "40 gpm in the test.")], source=source)]
     doc = _document(pages)
     assert len(doc["chunks"]) == 1
-    assert [piece["text"] for piece in last_look.lost(pages, doc)] == named
+    assert last_look.lost(pages, doc) == named
+
+
+@pytest.mark.parametrize("title", ["Pumps", "PUMPS", "the test", None])
+def test_a_title_of_a_scan_that_stands_in_the_document_is_not_named(title):
+    pages = [_page(1, [("Pumps", "The pump has a flow of")], source="not_checked"),
+             _page(2, [(title, "40 gpm in the test.")], source="not_checked")]
+    doc = _document(pages)
+    assert len(doc["chunks"]) == 1 and last_look.lost(pages, doc) == []

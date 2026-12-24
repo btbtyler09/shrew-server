@@ -65,9 +65,34 @@ def _repeated(data: dict, page: int, joined: dict[int, dict]) -> Counter:
     return allowed
 
 
+def _open_titles(page_results: list[dict], doc: dict) -> list[dict]:
+    """The titles of a scan ("not_checked") that the document does not have on their page.
+    Nobody knows if such a title is on the page or made up by the model: "sure" is False."""
+    found = []
+    for pr in page_results:
+        titles = [c["title"] for c in ((pr.get("data") or {}).get("semantic_chunks") or [] if pr.get("ok") else [])
+                  if c.get("title") and c.get("title_source") == "not_checked"]
+        if not titles:
+            continue
+        here = [c for c in doc["chunks"] if pr["page"] in (c.get("pages") or [c.get("page")])]
+        text = f" {' '.join(words(page_text({'semantic_chunks': here, 'tables': doc['tables'], 'figures': doc['figures']})))} "
+        heads = [set(words(c.get("title") or "")) for c in here]
+        for title in titles:
+            key = words(title)
+            rest = set(key) - _AGAIN
+            if key and f" {' '.join(key)} " not in text and not any(rest and rest <= head for head in heads):
+                found.append({"page": pr["page"], "text": title.strip(), "sure": False})
+    return found
+
+
 def lost(page_results: list[dict], doc: dict, dropped=()) -> list[dict]:
     """[{"page", "text"}] for each piece of a page that the document does not have.
-    ``dropped``: captions of figures that a step took out and named in its own report."""
+    ``dropped``: captions of figures that a step took out and named in its own report.
+    "sure": False stands on a title of a scan, which is named only."""
+    return _lost_text(page_results, doc, dropped) + _open_titles(page_results, doc)
+
+
+def _lost_text(page_results: list[dict], doc: dict, dropped) -> list[dict]:
     finished = _without_own_titles({"semantic_chunks": doc["chunks"], "tables": doc["tables"], "figures": doc["figures"]})
     pages = [(pr["page"], _without_own_titles(pr["data"])) for pr in page_results if pr.get("ok") and pr.get("data")]
     have = Counter(words(page_text(finished)))

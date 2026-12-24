@@ -657,3 +657,16 @@ def test_a_title_at_the_end_of_a_page_that_the_model_leaves_out_is_named(tmp_pat
     assert answer["semantic_chunks"][0]["pages"] == [1, 2]              # joined
     assert answer["processing_log"]["missing_text"] == [{"page": 1, "text": title, "added": True}]
     assert answer["markdown"].count(title) == 1
+
+
+def test_a_title_of_a_scan_that_the_join_drops_is_named_and_not_added(tmp_path):
+    def reply(title, content):
+        answer = json.loads(_reply([content]))
+        answer["semantic_chunks"][0]["title"] = title
+        return json.dumps(answer)
+    pdf = _pdf(tmp_path / "a.pdf", [[], []], footer=False)
+    client = Client(reply("Pumps", "The pump has a flow of"), reply("Fan data", "40 gpm in the test."))
+    answer = _convert(pdf, tmp_path, client)
+    assert answer["semantic_chunks"][0]["pages"] == [1, 2]
+    assert answer["processing_log"]["lost_in_document"] == [{"page": 2, "text": "Fan data", "added": False}]
+    assert "Fan data" not in answer["markdown"]
