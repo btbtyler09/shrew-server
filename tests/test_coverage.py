@@ -467,3 +467,24 @@ def test_a_lost_line_with_the_text_of_a_label_is_named_as_a_line():
     for order in (lines, lines[::-1]):
         check = check_page(order, data)
         assert check.labels == ["PUMP-7731"] and [x["text"] for x in check.lines] == ["PUMP-7731"]
+
+
+@pytest.mark.parametrize("line, answer", [
+    ("dPz := rho · g · dz", r"$$dP_z := \rho \cdot g \cdot dz$$"),
+    ("V := Q / (pi · D ^ 2 / 4)", r"$$V := \frac{Q}{\pi \cdot D^2 / 4}$$"),
+    ("Re := rho · V · D / mu", r"$$\text{Re} := \rho \cdot V \cdot D / \mu$$"),
+    ("phiMn = 177.4 kip*ft", r"$$\phi_{\text{Mn}} = 177.4 \text{ kip*ft}$$"),
+    ("f := 0.25 / log10(eps / (3.7 · D) + 5.74 / Re ^ 0.9) ^ 2",
+     r"$$f := 0.25 / \log_{10}(\varepsilon / (3.7 \cdot D) + 5.74 / \text{Re}^{0.9})^2$$"),
+    ("Dichte ρ = 998 kg/m³", "Dichte rho = 998 kg/m^3"), ("Weite 40 μm am Filter", r"Weite $40\,\mu m$ am Filter"),
+    ("Weite 40 μm am Filter", r"Weite $40\,\mu\text{m}$ am Filter"), ("rho V", r"$\rho\text{V}$")])
+def test_a_formula_with_greek_letters_by_name_is_present(line, answer):
+    assert PageIndex(answer).state(line) == PRESENT
+
+
+@pytest.mark.parametrize("line, answer", [
+    ("L01-HZ Elevation loss", "L01-H2 Elevation loss"), ("phiMn = 177.4 kip*ft", r"$$\phi_{\text{Mn}} = 171.4 \text{ kip*ft}$$"),
+    ("dPz := rho · g · dz", r"$$dP_z := \mu \cdot g \cdot dz$$"), ("Gap 40 mm at the filter", r"Gap $40\,\mu m$ at the filter")])
+def test_another_letter_or_number_in_a_formula_is_not_present(line, answer):
+    index = PageIndex(answer)
+    assert index.state(line) != PRESENT or not index.has_units(line)

@@ -47,6 +47,10 @@ _LATEX_NAMES = {**_GREEK, **{k.capitalize(): v for k, v in _GREEK.items()}, "var
     "sqrt sum prod int cdots ldots dots mp neq ne sim equiv notin leftarrow infty partial nabla hat bar tilde vec quad qquad "
     "ast star oplus otimes top ell prime".split(), " ")}
 _LATEX = re.compile(r"\\(" + "|".join(sorted(_LATEX_NAMES, key=len, reverse=True)) + r")(?![A-Za-z])")
+_UPRIGHT = re.compile(r"\\(?:text|textrm|textit|textbf|mathrm|mathbf|mathit|mathsf|operatorname)\s*\{([^{}\\]*)\}")
+_MICROMETRE = re.compile(r"\\mu\s*(?:\\(?:text|mathrm)\s*\{\s*m\s*\}|m(?![A-Za-z]))")
+# A file can have "rho" where the answer has "\\rho", so the names count, not the signs.
+_GREEK_WORD = str.maketrans({sign: name for name, sign in _GREEK.items()} | {"ς": "sigma", "ϕ": "phi", "ϵ": "epsilon"})
 _SUBSCRIPT = re.compile(r"(?<=[^\W_])_\{?([^\W_]+)\}?")
 _ESCAPED = re.compile(r"\\([_*#\[\]()~`])")      # "MAX\\_FLOW" in Markdown
 # Signs of a formula: one of these signs, Greek letters beside Latin ones ("λcoord"),
@@ -66,11 +70,20 @@ _UNITS = frozenset("""in ft yd mi mm cm m km µm μm um nm mil psi psia psig ksi
 _WITH_UNIT = re.compile(r"(\d+)([^\W\d_]+)")
 
 
+def _greek_by_name(word: str) -> str:
+    if word.isascii() or word.endswith("μm"):       # "40 μm" is a unit
+        return word
+    return word.translate(_GREEK_WORD)
+
+
 def words(text: str) -> list[str]:
+    text = _MICROMETRE.sub("μm", text or "")
+    text = _UPRIGHT.sub(lambda m: " " * m.string[max(0, m.start() - 1):m.start()].isalpha() + m[1], text)
     text = _ESCAPED.sub(r"\1", _LATEX.sub(lambda m: _LATEX_NAMES[m[1]], text or ""))
     text = _SUBSCRIPT.sub(r"\1", _WRITTEN_BREAK.sub(" ", text))
     text = _TAG.sub(" ", _LINK_TARGET.sub("] ", text))
-    return _WORD.findall(unicodedata.normalize("NFKC", html.unescape(text)).casefold())
+    found = _WORD.findall(unicodedata.normalize("NFKC", html.unescape(text)).casefold())
+    return ["epsilon" if word == "eps" else _greek_by_name(word) for word in found]
 
 
 def _open_brackets(text: str) -> str:
