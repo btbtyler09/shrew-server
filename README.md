@@ -157,7 +157,7 @@ Every dependency has a musl wheel or is pure Python except
 **1. Get the source of the release.** All commands below run in this folder.
 
 ```bash
-git clone --branch v0.6.3 --depth 1 https://github.com/btbtyler09/shrew-server
+git clone --branch v0.6.4 --depth 1 https://github.com/btbtyler09/shrew-server
 cd shrew-server
 ```
 
@@ -205,12 +205,12 @@ CMD ["/venv/bin/shrew", "serve"]
 start fails.
 
 ```bash
-docker build -f Dockerfile.alpine -t shrew-server:0.6.3-alpine .
+docker build -f Dockerfile.alpine -t shrew-server:0.6.4-alpine .
 docker run -d --name shrew -p 8080:8080 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=1g,mode=1777 \
   -e VLM_URL=http://<model server>:8000 -e VLM_MODEL=<served name> \
-  shrew-server:0.6.3-alpine
+  shrew-server:0.6.4-alpine
 ```
 
 - **A model server with a key:** `-e VLM_API_KEY=...`.
@@ -221,11 +221,11 @@ docker run -d --name shrew -p 8080:8080 \
 **4. Check the image.**
 
 ```bash
-curl -s localhost:8080/health          # "server_version": "0.6.3" and "status": "ok"
+curl -s localhost:8080/health          # "server_version": "0.6.4" and "status": "ok"
 docker exec shrew apk info -e -v glib  # glib-2.90 or newer
 docker exec shrew sh -c 'for l in ja zh-cn ko ar th hi; do echo $l $(fc-list :lang=$l | wc -l); done'   # no 0
 docker exec shrew /venv/bin/pip check  # one line is right: opencv-python-headless is not installed
-grype shrew-server:0.6.3-alpine --only-fixed --fail-on critical   # no glib finding
+grype shrew-server:0.6.4-alpine --only-fixed --fail-on critical   # no glib finding
 ```
 
 The OpenCV build prepares the page for the model, so it must give the same
@@ -344,8 +344,8 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.vulkan.yml 
   the server itself is in `app/__init__.py`; `/health` and each answer show it.
 
 ```bash
-docker build -f docker/Dockerfile.server -t shrew-server:0.6.3 \
-  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.3 .
+docker build -f docker/Dockerfile.server -t shrew-server:0.6.4 \
+  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.4 .
 ```
 
 ### Running without Compose
@@ -710,7 +710,7 @@ Convert a document to markdown + structured JSON.
       "caption": "...", "description": "...", "page": 2, "bbox": [557.1, 155.0, 830.0, 300.0]
     }
   ],
-  "server_version": "0.6.3", "model": "shrew", "contract": "v0.6",
+  "server_version": "0.6.4", "model": "shrew", "contract": "v0.6",
   "processing_log": {
     "total_pages": 12, "total_figures": 4, "total_time_seconds": 45.2,
     "modality": "image",
@@ -789,6 +789,13 @@ Notes on the shape:
     **A page that is only a picture**, for example a drawing, is different: all
     its visible text in the file is added, so that a search finds the drawing by
     its number.
+  - `letters_without_font` (office files, only when it happens): the image has no
+    font for some letters of the file, so they are not on the page, and the model
+    cannot read them. It has the number of `paragraphs`, their `pages` and the
+    `scripts` (`"HANGUL"`). The server adds these paragraphs from the file (also in
+    `missing_text`): on their slide, or in a text document on the page of the text
+    before them. Install the font: then the text stands in its place. Signs (✓, 😀)
+    are not checked.
   - `incomplete_pages`: the file's text is good, and the answer has less than
     half of it. The model was asked a second time, and the better answer is
     used. These pages are also in `fallback_page_numbers`. A block of a text

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.4 — not released
+
+- **Text without a font is not lost.** When the image has no font for some letters of an office file, LibreOffice leaves them out of the page. The server now compares the letters of the file with those of the page, adds the paragraphs that lack letters, and names them (`letters_without_font`). At the start the log names the languages without a font.
+
 ## v0.6.3 — not released
 
 - **Office files with Chinese, Japanese, Korean, Arabic, Thai or Hindi text:** the text was lost, and for the first three nothing in the answer said so. The image had no font for these scripts, and LibreOffice leaves out letters without a font. The image now has the Noto fonts (134 MB more). The README names them for Alpine and for an image of your own; look with `fc-list :lang=ja`, which must not be empty. Pages in English stay as they were.

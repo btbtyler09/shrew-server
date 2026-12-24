@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, lookalike, ooxml, word_text
+from . import cell_pages, coverage, exact_text, lookalike, ooxml, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -1739,10 +1739,24 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
             chunks.append({"chunk_id": f"p{n}_added", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
                            "content": "\n\n".join(sure), "keywords": [], "section_type": "other"})
         missing += [{"page": n, "text": line["text"], "added": add and line["sure"]} for line in check.lines]
+    letters_report = {}
+    lost = _undrawn_letters(page_results, file_path, output_dir) if input_class == "office" else []
+    if lost:
+        by_page: dict[int, list[str]] = {}
+        for paragraph in lost:
+            by_page.setdefault(paragraph["page"], []).append(paragraph["text"])
+        if add:
+            chunks += [{"chunk_id": f"p{n}_letters", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
+                        "content": "\n\n".join(texts), "keywords": [], "section_type": "other"} for n, texts in by_page.items()]
+        scripts = sorted({undrawn.script(c) for paragraph in lost for c in paragraph["letters"]})
+        letters_report = {"letters_without_font": {"paragraphs": len(lost), "pages": sorted(by_page), "scripts": scripts}}
+        logger.warning("no font for some letters (%s) in %d paragraph(s) of the file", ", ".join(scripts), len(lost))
     if missing:
         logger.warning("missing text: the model left out %d line(s) on %d page(s); %d added",
                        len(missing), len({m["page"] for m in missing}), sum(m["added"] for m in missing))
+    missing += [{"page": p["page"], "text": p["text"], "added": add} for p in lost]
     return {
+        **letters_report,
         "missing_text": missing[:_MISSING_TEXT_MAX],
         "missing_text_lines": len(missing),
         "picture_text": _first_labels(labels),
@@ -1750,6 +1764,24 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         "incomplete_pages": [n for n, c in checks.items() if c.incomplete],
         "not_compared_pages": [n for n, c in checks.items() if not c.usable],
     }, chunks
+
+
+def _undrawn_letters(page_results, file_path, output_dir) -> list[dict]:
+    """The paragraphs of an Office file with letters that no font of the image has (see undrawn)."""
+    pdf = _text_layer_pdf(file_path, output_dir, "office")
+    if pdf is None:
+        return []
+    try:
+        source = rasterizer.printed_file(file_path, output_dir)
+        check_workbook_zip_size(source)
+        pages = dict(enumerate(rasterizer.extract_pdf_pages(pdf), start=1))
+        # A letter that the model read is on the picture, also when the text of the PDF lacks it.
+        read = "\n".join(coverage.page_text(pr["data"]) for pr in page_results if pr["ok"])
+        asked = {pr["page"] for pr in page_results}
+        return [p for p in undrawn.find(source, "\n".join([*pages.values(), read]), pages) if p["page"] in asked]
+    except Exception as e:  # noqa: BLE001 - a check must never cost the document
+        logger.warning("letters without a font: the file cannot be compared: %s", type(e).__name__)
+        return []
 
 
 def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], list[dict]]:

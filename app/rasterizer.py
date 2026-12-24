@@ -27,6 +27,7 @@ import pypdfium2
 from PIL import Image
 
 from . import scratch as _scratch
+from . import undrawn
 
 logger = logging.getLogger("shrew.rasterizer")
 
@@ -235,6 +236,15 @@ def warn_without_fonts() -> None:
     if not names & {"Carlito", *_SANS}:
         logger.warning("no font for Office files: install Liberation (or Carlito) in the image. Without it, "
                        "pages of presentations can have letters on each other, and wrong numbers in the text")
+    try:
+        lacking = undrawn.missing_fonts(lambda language: subprocess.run(
+            ["fc-list", f":lang={language}", "family"], capture_output=True, text=True, timeout=20).stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return
+    if lacking:
+        logger.warning("no font for %s: text in these languages is not on the pages of Office files. The server adds "
+                       "it from the file, without its place on the page. Install the Noto fonts in the image (Debian and "
+                       "Ubuntu: fonts-noto-cjk fonts-noto-core; Alpine: font-noto-cjk font-noto-all)", ", ".join(lacking))
 
 
 # With less room than this a failed conversion says nothing about the document.
@@ -381,6 +391,13 @@ def _copy_to_print(path: str, output_dir: str) -> str:
     except Exception as e:  # noqa: BLE001 - the pipeline names it; the pages must not be lost
         logger.warning("no copy without tracked changes and symbol fonts: %s", type(e).__name__)
         return path
+
+
+def printed_file(path: str, output_dir: str) -> str:
+    """The zipped Office file (.docx, .pptx, .odt, .odp) with the text that LibreOffice printed."""
+    source = word_file(path, output_dir)
+    copy = os.path.join(output_dir, "accepted", os.path.basename(source))
+    return copy if os.path.exists(copy) else source
 
 
 def changes_were_accepted(output_dir: str) -> bool:
@@ -657,7 +674,7 @@ def _dims_worker(pdf_path: str) -> tuple[int, dict[int, tuple[float, float]]]:
         doc.close()
 
 
-def _pdftext_worker(pdf_path: str) -> str:
+def _pdftext_worker(pdf_path: str) -> list[str]:
     """Text-layer extraction (no rendering). Same lifetime rules as
     _raster_worker: textpage closes before its page, pages before the doc.
     Born-digital PDFs (LibreOffice exports included) carry a text layer;
@@ -676,7 +693,7 @@ def _pdftext_worker(pdf_path: str) -> str:
                     textpage.close()
             finally:
                 page.close()
-        return "\n".join(parts)
+        return parts
     finally:
         doc.close()
 
@@ -803,6 +820,11 @@ def extract_pdf_text(pdf_path: str) -> str:
     Returns "" for scanned PDFs (no text layer). Used by the fidelity
     cross-check, never as a content source — the model output stays canonical.
     """
+    return "\n".join(extract_pdf_pages(pdf_path))
+
+
+def extract_pdf_pages(pdf_path: str) -> list[str]:
+    """The embedded text of each page (crash-isolated)."""
     return _run_isolated("_pdftext_worker", pdf_path)
 
 
