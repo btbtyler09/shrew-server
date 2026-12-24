@@ -404,3 +404,23 @@ def test_a_number_with_another_unit_is_named_and_not_added(line, answer):
 def test_the_same_unit_in_another_form_is_not_named(line, answer):
     check = check_page([{"text": line, "kind": "body"}], {"semantic_chunks": [{"title": None, "content": answer}]})
     assert check.lines == [] and check.lost == 0
+
+
+def test_labels_at_the_edge_of_a_drawing_are_named():
+    """Tags of the same kind at the same height on two pages look like a running header."""
+    pages = {n: [_placed(f"P-{n}{row}{column}", 100 + column * 200, y) for row, y in enumerate((90, 110, 500, 890, 930)) for column in range(4)]
+             for n in (1, 2)}
+    pages[1].append(_placed("Site North, all pumps", 100, 40))      # above the frame
+    pages[2].append(_placed("Site North, all pumps", 100, 40))
+    single_margin_lines(pages)
+    assert {line["kind"] for line in pages[1]} == {"body", "margin"}
+    data = {"semantic_chunks": [{"title": None, "content": "The drawing shows the pumps."}],
+            "figures": [{"bbox": [80, 80, 943, 943], "caption": "P-100 and others"}]}
+    check = check_page(pages[1], data)
+    assert check.labels == [line["text"] for line in pages[1][1:-1]] and check.lines == []
+
+
+def test_a_page_number_in_the_frame_of_a_page_that_is_only_a_drawing_is_named():
+    lines = [_placed("PMP-101", 300, 300), {**_placed("Sheet 2 of 5", 800, 930), "kind": "margin"}]
+    check = check_page(lines, {"semantic_chunks": [], "figures": [{"bbox": [10, 10, 990, 990], "caption": None}]})
+    assert check.lines == [{"text": "PMP-101", "sure": True}] and check.labels == ["Sheet 2 of 5"]
