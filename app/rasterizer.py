@@ -304,7 +304,7 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
             raise RuntimeError(
                 f"LibreOffice conversion timed out after {timeout:.0f}s for {basename}. The document was not "
                 "converted. Split the document, then convert the parts.")
-        if proc.returncode != 0:
+        if proc.returncode != 0 or not os.listdir(done):    # 25.8 (Alpine) ends with 0 after an error too
             if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES:
                 raise OSError(errno.ENOSPC, "no room for the LibreOffice conversion")
             raise _LibreOfficeCrash(

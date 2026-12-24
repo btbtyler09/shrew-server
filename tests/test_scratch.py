@@ -124,7 +124,7 @@ def test_libreoffice_child_gets_scratch_env(tmp_path):
     from app.rasterizer import run_libreoffice
     seen = tmp_path / "env.txt"
     fake = tmp_path / "fake_env"
-    fake.write_text(f'#!/bin/sh\necho "$TMPDIR|$HOME|$XDG_CACHE_HOME" > {seen}\nexit 0\n')
+    fake.write_text(f'#!/bin/sh\necho "$TMPDIR|$HOME|$XDG_CACHE_HOME" > {seen}\necho x > "$6/doc.pdf"\n')
     fake.chmod(0o755)
     src = tmp_path / "doc.rtf"
     src.write_text("x")

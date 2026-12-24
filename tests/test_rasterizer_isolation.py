@@ -122,7 +122,7 @@ def test_libreoffice_gets_a_second_try_after_a_crash(tmp_path, crashes, tries, w
     from app import rasterizer
     log, program = tmp_path / "log", tmp_path / "office"
     program.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nif [ $(wc -l < "{log}") -le {crashes} ]; then\n'
-                       '  echo "Unspecified Application Error" >&2; exit 134\nfi\n')
+                       '  echo "Unspecified Application Error" >&2; exit 134\nfi\necho x > "$6/a.pdf"\n')
     program.chmod(0o755)
 
     def convert():
@@ -147,7 +147,7 @@ def test_libreoffice_gets_no_second_try_after_the_time_limit(tmp_path):
 
 
 def test_a_half_file_of_the_first_try_is_never_the_result(tmp_path):
-    """LibreOffice ends with 0 and no file when it cannot read a document. The file of
+    """LibreOffice 25.8 ends with 0 and no file when it cannot read a document. The file of
     the first try that crashed must not stay there and look like the result."""
     from app import rasterizer
     log, program, out = tmp_path / "log", tmp_path / "office", tmp_path / "out"
@@ -156,7 +156,8 @@ def test_a_half_file_of_the_first_try_is_never_the_result(tmp_path):
     program.write_text(f'#!/bin/sh\necho x >> "{log}"\nwhile [ "$1" != "--outdir" ]; do shift; done\n'
                        f'if [ $(wc -l < "{log}") -eq 1 ]; then echo half > "$2/a.pdf"; exit 134; fi\n')
     program.chmod(0o755)
-    rasterizer.run_libreoffice("pdf", str(out / "a.docx"), str(out), timeout=30, binary=str(program))
+    with pytest.raises(RuntimeError, match="conversion failed"):
+        rasterizer.run_libreoffice("pdf", str(out / "a.docx"), str(out), timeout=30, binary=str(program))
     assert log.read_text() == "x\nx\n" and [p.name for p in out.iterdir()] == ["a.docx"]
 
 

@@ -177,6 +177,7 @@ def test_libreoffice_profiles_are_unique_and_cleaned(tmp_path):
     fake.write_text(
         "#!/bin/sh\n"
         f'echo "$2" >> {profiles}\n'  # $2 = -env:UserInstallation=...
+        'echo x > "$6/doc.pdf"\n'      # $6 = the folder after --outdir
         "exit 0\n")
     fake.chmod(0o755)
     src = tmp_path / "doc.rtf"

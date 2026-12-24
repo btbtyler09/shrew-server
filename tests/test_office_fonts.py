@@ -53,7 +53,7 @@ def test_libreoffice_gets_the_rules(tmp_path, monkeypatch):
     """A stand-in for LibreOffice writes down which rules it was given."""
     seen = tmp_path / "seen.txt"
     program = tmp_path / "office"
-    program.write_text(f'#!/bin/sh\ncat "$FONTCONFIG_FILE" > "{seen}"\n')
+    program.write_text(f'#!/bin/sh\ncat "$FONTCONFIG_FILE" > "{seen}"\necho x > "$6/a.pdf"\n')
     program.chmod(0o755)
     rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=30, binary=str(program))
     assert "Calibri" in seen.read_text()
