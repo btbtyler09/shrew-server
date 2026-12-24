@@ -2,7 +2,9 @@
 
 ## v0.6.4 — not released
 
-- **Text without a font is not lost.** When the image has no font for some letters of an office file, LibreOffice leaves them out of the page. The server now compares the letters of the file with those of the page, adds the paragraphs that lack letters, and names them (`letters_without_font`). At the start the log names the languages without a font.
+- **After a break, a long document goes on where it stopped.** Finished pages stay in RAM for up to 6 hours. The next request for the same file, with the same model and settings, uses them, and only the other pages go to the model. The answer is the same as without the break. The pages are deleted when the answer is delivered. `SHREW_KEEP_PAGES_HOURS=0` switches this off.
+- **Text without a font is not lost.** LibreOffice leaves out letters that no font of the image has. The letters of an office file are now compared with those of its pages. Paragraphs with missing letters are added from the file and named (`letters_without_font`). At the start the log names the languages without a font.
+- **The progress events of `/v1/convert/stream`** have two new fields while pages are read: `pages_done` and `total_pages`.
 
 ## v0.6.3 — not released
 

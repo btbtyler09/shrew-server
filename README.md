@@ -522,6 +522,8 @@ Parameters you can adjust in the Dockerfiles for your hardware:
 **Server container** (`Dockerfile.server`):
 - `SHREW_SCRATCH_DIR` — RAM-only scratch dir for uploaded documents and everything derived from them. Default `/dev/shm/shrew`. Must be tmpfs/ramfs or the server refuses to start (see [Data handling](#data-handling)).
 - `SHREW_ALLOW_DISK_SCRATCH` — `1` lets the server start with a scratch dir (or `SHREW_RAW_DUMP_DIR`) that is not in memory. Default off.
+- `SHREW_KEEP_PAGES_HOURS` — How long the finished pages of a broken conversion stay in RAM for the next try. Default `6`; `0` switches the store off (see [Data handling](#data-handling)).
+- `SHREW_KEEP_PAGES_MB` — Largest size of that store. Default `200`, and at most 5 % of the scratch dir. 1,000 pages need about 60 MB.
 - `MAX_UPLOAD_MB` — Largest accepted upload, default `100`. Size the scratch tmpfs to match ([Sizing scratch RAM](#sizing-scratch-ram)).
 - `VLM_CONCURRENCY` — Max in-flight VLM calls **across all uvicorn workers combined**. The model server has a fixed number of serving slots, so this is a machine-wide gate (crash-safe flock slot files under `SHREW_CONCURRENCY_DIR`) — `SHREW_WORKERS` does **not** multiply it. Size it to your VLM server's slot count. Default `4`. (Before v0.3.8 the gate was accidentally per-worker: real load was `SHREW_WORKERS ×` the configured value.)
 - `PIPELINE_CONCURRENCY` — How many documents process simultaneously **per uvicorn worker**; effective capacity is `SHREW_WORKERS × PIPELINE_CONCURRENCY`. One gate covers both `/v1/convert` and `/v1/convert/stream` (they never had separate capacity from v0.3.7 on). Default `3`. `/health`'s `concurrency` section reports both the per-worker and effective limits plus live running/queued conversion counts.
@@ -564,6 +566,13 @@ made from them, stay in memory only:
   `MAX_UPLOAD_MB` is checked against `Content-Length`. A chunked upload without one is
   counted as it is saved, so it can fill scratch (and 507 concurrent requests) until the
   count trips. If clients can send chunked uploads, put a proxy with a body limit in front.
+- **Finished pages stay in RAM for up to 6 hours, for the next try.** When a conversion
+  breaks at page 900 of 1,000, the next request for the same file starts there: the 900
+  pages come from RAM, and the answer is the same as without the break. The store has the
+  text of these pages, not the file and not its name, in `pages/` of the scratch dir. The
+  pages of a document are deleted when the answer is delivered. Above the limit
+  (`SHREW_KEEP_PAGES_MB`, and at most 5 % of the scratch dir) the oldest are deleted
+  first. `SHREW_KEEP_PAGES_HOURS=0` switches the store off.
 - **Cleanup.** Each request's files are deleted when it finishes, fails or is stopped.
   A container restart empties the tmpfs. Files left by a stopped worker inside a running
   container are swept at startup once older than `SHREW_TMP_MAX_AGE_H` (default 24 h).
@@ -792,9 +801,9 @@ Notes on the shape:
   - `letters_without_font` (office files, only when it happens): the image has no
     font for some letters of the file, so they are not on the page, and the model
     cannot read them. It has the number of `paragraphs`, their `pages` and the
-    `scripts` (`"HANGUL"`). The server adds these paragraphs from the file (also in
+    `scripts` (`"HANGUL"`). These paragraphs are added from the file (also in
     `missing_text`): on their slide, or in a text document on the page of the text
-    before them. Install the font: then the text stands in its place. Signs (✓, 😀)
+    before them, in the chunk for added lines. That place is an estimate. Install the font: then the text stands in its place. Signs (✓, 😀)
     are not checked.
   - `incomplete_pages`: the file's text is good, and the answer has less than
     half of it. The model was asked a second time, and the better answer is

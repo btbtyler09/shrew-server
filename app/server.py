@@ -26,9 +26,11 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from sse_starlette.sse import EventSourceResponse
+from starlette.background import BackgroundTask
 
 from . import __version__
 from . import concurrency as _leases
+from . import page_store
 from . import scratch as _scratch
 
 # Route EVERY temp file (our uploads/output dirs, Starlette's multipart spool,
@@ -370,6 +372,7 @@ async def lifespan(app: FastAPI):
 
     _readiness_task = asyncio.ensure_future(_readiness_refresher())
 
+    page_store.start()
     startup_time = time.time() - start
     logger.info(f"Server ready in {startup_time:.1f}s")
     logger.info("=" * 60)
@@ -1010,7 +1013,7 @@ async def convert(
                 response = _build_response(result, skip_extraction, model=vlm_model)
                 trace.phase("serialize_done")
                 status = "done"
-                return response
+                return response, result.kept_pages
             except CancelledException:
                 status = "cancelled"
                 raise
@@ -1026,15 +1029,17 @@ async def convert(
         # else can take the place of a document that has its turn.
         own = _ThreadPoolExecutor(max_workers=1, thread_name_prefix="shrew-convert")
         try:
-            response = await loop.run_in_executor(own, _run)
+            response, kept = await loop.run_in_executor(own, _run)
         finally:
             own.shutdown(wait=False)
+        # After the answer is sent, not before: the next try can still need the pages.
+        delivered = BackgroundTask(page_store.forget, [] if await request.is_disconnected() else kept)
         if format == "markdown":
             # structured markdown only — same assembly the JSON carries in
             # its "markdown" key, as a text/markdown body
             return PlainTextResponse(response["markdown"],
-                                     media_type="text/markdown; charset=utf-8")
-        return JSONResponse(content=response)
+                                     media_type="text/markdown; charset=utf-8", background=delivered)
+        return JSONResponse(content=response, background=delivered)
 
     except CancelledException:
         # Client went away and the pipeline unwound at a page boundary. The
@@ -1133,6 +1138,7 @@ async def convert_stream(
     skip_chunking = file_class in _SKIP_CHUNKING_CLASSES
 
     progress = ProgressReporter()
+    kept: list[str] = []
     def run_in_thread():
         while not _pipeline_gate.acquire(timeout=0.25):
             if progress.is_cancelled():     # the client left before its turn
@@ -1182,6 +1188,7 @@ async def convert_stream(
             trace.phase("serialize_start")
             response = _build_response(result, skip_extraction, model=vlm_model)
             trace.phase("serialize_done")
+            kept.extend(result.kept_pages)
             progress.emit_complete(response)
 
         except CancelledException:
@@ -1234,6 +1241,7 @@ async def convert_stream(
                     break
                 evt_name = event.pop("event", "progress")
                 yield {"event": evt_name, "data": json.dumps(event)}
+            _file_pool.submit(page_store.forget, kept)      # the last event is sent
         except BaseException:       # the client left, or no thread could be started
             progress.cancel()
             # NO thread.join here: this except body runs ON the event loop,
