@@ -47,7 +47,7 @@ def _run_convert(args):
         try:
             page_range = parse_page_range(args.pages)
         except ValueError:
-            print(f"Invalid page range: {args.pages}. Use format '1-5' or '3'.", file=sys.stderr)
+            print(f"The page range {args.pages} is not valid. Enter a range such as 1-5, or one page such as 3.", file=sys.stderr)
             sys.exit(1)
 
     config = PipelineConfig(
@@ -141,7 +141,7 @@ def main():
     convert_parser.add_argument(
         "--api-key",
         default=os.environ.get("VLM_API_KEY"),
-        help="API key for VLM endpoint (env: VLM_API_KEY)",
+        help="API key for the VLM server (env: VLM_API_KEY)",
     )
     convert_parser.add_argument("--low-dpi", type=int, default=100, help="DPI for overview images")
     convert_parser.add_argument("--high-dpi", type=int, default=200, help="DPI for VLM transcription images")

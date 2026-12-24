@@ -122,7 +122,7 @@ UI_HTML = r"""<!DOCTYPE html>
 <header><h1>shrew</h1><span>document conversion viewer</span></header>
 <main>
   <div class="card">
-    <div id="drop"><strong>Choose a file</strong> or drop it here<div id="picked"></div></div>
+    <div id="drop"><strong>Select a file</strong> or drop it here<div id="picked"></div></div>
     <input type="file" id="file">
     <div class="row">
       <div class="modes">
@@ -231,7 +231,7 @@ function handleEvent(block) {
   let obj;
   try { obj = JSON.parse(data); } catch { return; }
   if (ev === "progress") setProg(obj.percent ?? 0, obj.message ?? "");
-  else if (ev === "error") fail(obj.message || "conversion failed");
+  else if (ev === "error") fail(obj.message || "The conversion failed. Convert the file again.");
   else if (ev === "complete") { setProg(100, "Complete"); show(obj.result); }
 }
 

@@ -12,10 +12,15 @@ import zipfile
 MAX_PART_BYTES = 64 * 1024 * 1024
 
 
+def part_too_large() -> str:
+    return (f"A part of the file is larger than {MAX_PART_BYTES >> 20} MB when unpacked. The file was not converted. "
+            "Save the file again without very large objects, then convert it.")
+
+
 def read_part(z: zipfile.ZipFile, name: str):
     """The root element of one part of the file."""
     if z.getinfo(name).file_size > MAX_PART_BYTES:
-        raise ValueError(f"a part of the file is larger than {MAX_PART_BYTES >> 20} MB when unpacked")
+        raise ValueError(part_too_large())
     return ET.fromstring(z.read(name))
 
 

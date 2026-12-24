@@ -102,19 +102,19 @@ def _run_isolated(fn_name: str, *args):
         try:
             if not recv.poll(timeout):
                 raise RuntimeError(
-                    f"rasterization timed out after {timeout:.0f}s "
-                    f"(worker killed; document skipped, server unaffected)")
+                    f"Rasterization timed out after {timeout:.0f}s. The document was not converted. Other documents "
+                    "are not affected. Increase SHREW_RASTER_TIMEOUT_S, or split the document.")
             try:
                 status, payload = recv.recv()
             except EOFError:
                 # Worker died before sending — native crash (segfault) path.
                 proc.join(5)
                 raise RuntimeError(
-                    f"rasterization worker crashed (exit code {proc.exitcode})"
-                    " — likely a malformed PDF or a PDFium fault; the server"
-                    " is unaffected") from None
+                    f"Rasterization crashed (exit code {proc.exitcode}). The document was not converted. The PDF is "
+                    "possibly damaged. Save the PDF again from its source, then convert the new file.") from None
             if status == "err":
-                raise RuntimeError(f"rasterization failed in worker:\n{payload}")
+                raise RuntimeError(f"Rasterization failed. The document was not converted. Make sure that the file opens, "
+                                   f"then convert it again. Details:\n{payload}")
             return payload
         finally:
             recv.close()
@@ -158,6 +158,11 @@ CSV_EXTENSION = ".csv"
 MAX_IMAGE_DIM = 10000
 
 
+def unsupported_file_type(ext: str) -> str:
+    return (f"Unsupported file type: {ext}. Send a PDF, an image, an office document, a spreadsheet, "
+            "a text file or a mail.")
+
+
 def classify_file(file_path: str) -> str:
     """Classify input file by extension.
 
@@ -177,7 +182,7 @@ def classify_file(file_path: str) -> str:
         return "text"
     if ext == CSV_EXTENSION:
         return "csv"
-    raise ValueError(f"Unsupported file type: {ext}")
+    raise ValueError(unsupported_file_type(ext))
 
 
 # Calibri, Cambria and Consolas are in no free image. Without these rules
@@ -276,13 +281,14 @@ def run_libreoffice(convert_to: str, src_path: str, outdir: str,
                 pass
             proc.wait()
             raise RuntimeError(
-                f"LibreOffice conversion timed out after {timeout:.0f}s "
-                f"for {basename}")
+                f"LibreOffice conversion timed out after {timeout:.0f}s for {basename}. The document was not "
+                "converted. Split the document, then convert the parts.")
         if proc.returncode != 0:
             if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES:
                 raise OSError(errno.ENOSPC, "no room for the LibreOffice conversion")
             raise RuntimeError(
-                f"LibreOffice conversion failed for {basename}: {err}")
+                f"LibreOffice conversion failed for {basename}. Make sure that the file opens, then "
+                f"convert it again. Details: {err}")
     finally:
         shutil.rmtree(profile, ignore_errors=True)
 
@@ -355,7 +361,8 @@ def convert_office_to_pdf(office_path: str, output_dir: str) -> str:
     pdf_path = os.path.join(output_dir, f"{stem}.pdf")
     if not os.path.exists(pdf_path):
         raise RuntimeError(
-            f"LibreOffice did not produce expected PDF at {pdf_path}"
+            f"The LibreOffice conversion gave no PDF (expected at {pdf_path}). Make sure that the file opens, "
+            "then convert it again."
         )
 
     logger.info(f"Converted {basename} → {stem}.pdf")

@@ -49,7 +49,7 @@ def test_refuses_disk_scratch(isolated, tmp_path):
     if _is_tmpfs(str(tmp_path)):
         pytest.skip("pytest tmp dir is itself tmpfs here")
     isolated.setenv("SHREW_SCRATCH_DIR", str(tmp_path / "s"))
-    with pytest.raises(RuntimeError, match="refuses to start.*not tmpfs/ramfs"):
+    with pytest.raises(RuntimeError, match="did not start.*not tmpfs/ramfs"):
         scratch.enforce()
 
 

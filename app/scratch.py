@@ -202,18 +202,18 @@ def enforce() -> dict:
         msg = (f"SHREW_RAW_DUMP_DIR={rd['dir']} is on '{rd['fs']}', not tmpfs/ramfs; it receives "
                f"raw model output (document content).")
         if not allow_disk():
-            raise RuntimeError(f"shrew-server refuses to start: {msg} Unset it, point it at a "
+            raise RuntimeError(f"The server did not start: {msg} Unset it, point it at a "
                                f"tmpfs, or set SHREW_ALLOW_DISK_SCRATCH=1.")
         logger.warning(f"SHREW_ALLOW_DISK_SCRATCH=1: {msg}")
     st = status()
     if st.get("error"):
-        raise RuntimeError(f"shrew-server refuses to start: {st['error']}")
+        raise RuntimeError(f"The server did not start: {st['error']}")
     if not st["in_memory"]:
         msg = (f"scratch dir {st['dir']} is on '{st['fs']}', not tmpfs/ramfs. Uploaded documents "
                f"would be written to disk. Mount a tmpfs there (see README 'Data handling') or set "
                f"SHREW_SCRATCH_DIR to an in-memory path.")
         if not st["allow_disk"]:
-            raise RuntimeError(f"shrew-server refuses to start: {msg} "
+            raise RuntimeError(f"The server did not start: {msg} "
                                f"Set SHREW_ALLOW_DISK_SCRATCH=1 to accept disk scratch anyway.")
         logger.warning(f"SHREW_ALLOW_DISK_SCRATCH=1: {msg}")
     else:
@@ -244,6 +244,6 @@ def full_body() -> dict:
     return {"error": FULL_DETAIL, "detail": FULL_DETAIL, "reason": "scratch_full"}
 
 
-FULL_DETAIL = ("scratch space full: uploaded documents are held in memory only and the "
-               "in-memory scratch dir has no room for this request; retry later or raise the "
-               "scratch tmpfs size")
+FULL_DETAIL = ("scratch space full: uploaded documents are held in memory only, and the scratch "
+               "folder has no room for this request. Try again later, or increase the size of the "
+               "scratch tmpfs.")

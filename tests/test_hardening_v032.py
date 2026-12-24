@@ -124,7 +124,7 @@ def test_image_decoder_crash_is_contained(tmp_path, monkeypatch):
     one conversion, not the server (the archetype exit-139 class)."""
     monkeypatch.setenv("SHREW_RASTER_TEST_CRASH", "1")
     path = _multiframe_tiff(tmp_path, 2)
-    with pytest.raises(RuntimeError, match="worker crashed"):
+    with pytest.raises(RuntimeError, match="Rasterization crashed"):
         prepare_image_pages(path, str(tmp_path / "out"))
     monkeypatch.delenv("SHREW_RASTER_TEST_CRASH")
     _, total, _ = prepare_image_pages(path, str(tmp_path / "out2"))

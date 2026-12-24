@@ -99,9 +99,9 @@ def check_workbook_zip_size(path: str) -> None:
     cap = SPREADSHEET_MAX_UNCOMPRESSED_MB * 1024 * 1024
     if total > cap:
         raise ValueError(
-            f"workbook declares {total / 1e6:.0f} MB uncompressed "
-            f"(cap {SPREADSHEET_MAX_UNCOMPRESSED_MB:.0f} MB) — rejected as a "
-            f"zip-bomb risk (raise SPREADSHEET_MAX_UNCOMPRESSED_MB if legitimate)")
+            f"The workbook is {total / 1e6:.0f} MB when unpacked, and the limit is "
+            f"{SPREADSHEET_MAX_UNCOMPRESSED_MB:.0f} MB (zip-bomb protection). The workbook was not converted. "
+            "For a real workbook, increase SPREADSHEET_MAX_UNCOMPRESSED_MB.")
 
 _RANGE_RE = re.compile(
     r"""
@@ -147,7 +147,8 @@ def _convert_to_xlsx(src_path: str, output_dir: str) -> str:
     xlsx_path = os.path.join(output_dir, f"{stem}.xlsx")
     if not os.path.exists(xlsx_path):
         raise RuntimeError(
-            f"LibreOffice did not produce expected xlsx at {xlsx_path}"
+            f"The LibreOffice conversion gave no xlsx file (expected at {xlsx_path}). Make sure that the "
+            "workbook opens, then convert it again."
         )
     return xlsx_path
 
@@ -765,10 +766,12 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
         wb = load_book(work_path, data_only=True)
     except Exception as e:
         raise RuntimeError(
-            f"Failed to load workbook {os.path.basename(path)}: {e}"
+            f"The workbook {os.path.basename(path)} was not opened: {e}. Open it in Excel, save it again, "
+            "then convert the new file."
         )
     if not wb.sheetnames:               # an empty answer would look like an empty file
-        raise RuntimeError(f"Failed to load workbook {os.path.basename(path)}: no sheet could be read")
+        raise RuntimeError(f"The workbook {os.path.basename(path)} was not converted: no sheet could be read. "
+                           "Open it in Excel, save it again, then convert the new file.")
     formulas = _formula_texts(work_path) if _has_formula_without_value(work_path) else {}
 
     sheets: list[Sheet] = []

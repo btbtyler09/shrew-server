@@ -57,6 +57,10 @@ from .text_extract import extract_text, read_csv
 from .spreadsheet_extract import check_workbook_zip_size, read_workbook
 from .vlm_client import VLMClient
 
+TRY_AGAIN = ("Convert the document again. If other documents fail in the same way, tell an administrator to "
+             "restart the model server.")
+
+
 class ModelBackendDownError(RuntimeError):
     """The model backend (VLM engine) is unreachable — a run of consecutive
     transport failures, not a per-page stumble. Raised to ABORT a conversion
@@ -1096,7 +1100,7 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
     # caller must hear it and try again. (One lost connection is only a marked page.)
     if results and all(r.get("model_status") == "transport_error" for r in results.values()):
         raise ModelBackendDownError(
-            f"model backend unreachable: no answer for any of {len(results)} text pages")
+            f"The model server does not answer: none of {len(results)} text pages got an answer. {TRY_AGAIN}")
 
     return [results[i] for i in sorted(results)], total_pages, text
 
@@ -1248,7 +1252,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         if not total_pages and os.path.getsize(file_path):
             with open(file_path, "rb") as f:
                 if f.read().strip():
-                    raise NoTextError("the file has content, and no text was found in it")
+                    raise NoTextError("The file has content, but no text was found in it. Make sure "
+                                      "that the file opens and shows the text.")
     else:
         trace.phase("rasterize_start")
         with rasterizer.RASTERIZE_LOCK:
@@ -1310,9 +1315,9 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                         trace.died("transcribe_start",
                                    ModelBackendDownError("backend down"))
                         raise ModelBackendDownError(
-                            f"model backend unreachable: {consecutive_transport} "
-                            f"consecutive transport failures (through page {pno}) "
-                            f"— aborting rather than failing every remaining page")
+                            f"The model server does not answer: {consecutive_transport} transport errors one after "
+                            f"the other (through page {pno}). The conversion stopped, and the other pages were not "
+                            f"converted. {TRY_AGAIN}")
                 else:
                     consecutive_transport = 0
         trace.phase("transcribe_done")
@@ -1557,9 +1562,8 @@ def _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hir
     expected = sum(has_content(pr) for pr in empty)
     if expected >= 2:
         raise ModelEmptyAnswersError(
-            f"the model gave an empty answer for {expected} of {expected} pages that have text or a picture; "
-            f"the model server is up. Convert the document again; when other documents fail in the same way, "
-            f"restart the model server")
+            f"{expected} of {expected} pages that have text or a picture got an empty answer. The model server is up. "
+            f"{TRY_AGAIN}")
 
 
 def _stop_without_content(page_results, hires_images) -> None:
@@ -1582,13 +1586,13 @@ def _stop_without_content(page_results, hires_images) -> None:
         return
     kinds = sorted({str(pr.get("model_status") or pr["status"]) for pr in page_results})
     if kinds == ["transport_error"]:
-        raise ModelBackendDownError("model backend unreachable: no page got an answer")
+        raise ModelBackendDownError(f"The model server does not answer: no page got an answer. {TRY_AGAIN}")
     if kinds == ["empty_completion"]:
         raise ModelEmptyAnswersError(
-            f"the model gave an empty answer for {with_ink} of {with_ink} pages that have text or a picture; "
-            f"the model server is up")
-    raise NoTextError(f"the answer would be empty, but {with_ink} of {len(page_results)} pages have text or a picture "
-                      f"(page status: {', '.join(kinds)})")
+            f"{with_ink} of {with_ink} pages that have text or a picture got an empty answer. The model server is up. "
+            f"{TRY_AGAIN}")
+    raise NoTextError(f"The result has no text, but {with_ink} of {len(page_results)} pages have text or a picture "
+                      f"(page status: {', '.join(kinds)}). Convert the document again.")
 
 
 def _compare(page: dict, data: dict) -> coverage.PageCheck:

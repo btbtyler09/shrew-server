@@ -48,6 +48,7 @@ from .rasterizer import (
     TEXT_EXTENSIONS,
     classify_file,
     warn_without_fonts,
+    unsupported_file_type,
 )
 from .progress import ProgressReporter
 from .contract import V05_TOKEN_BUDGET, default_contract, is_v05
@@ -78,6 +79,9 @@ from .ui import UI_HTML
 from .vlm_client import VLMClient
 
 logger = logging.getLogger("shrew.server")
+
+MODEL_SERVER_DOWN = "The model server does not answer at the moment. Try again in some minutes."
+DOC_MODEL_SERVER_DOWN = "The Doc Processing model server does not answer at the moment. Try again in some minutes."
 
 # Upload byte cap, env-tunable. Enforced twice: a Content-Length middleware
 # rejects before the framework spools the body, and _save_upload counts bytes
@@ -414,8 +418,9 @@ class _RejectOversizeUploads:
             if declared > MAX_FILE_SIZE + 1024 * 1024:
                 answer = JSONResponse(
                     status_code=413,
-                    content={"error": (f"request body {declared // (1024*1024)} MB "
-                                       f"exceeds MAX_UPLOAD_MB={MAX_UPLOAD_MB:.0f}")},
+                    content={"error": (f"The request body is {declared // (1024*1024)} MB. The limit is "
+                                       f"MAX_UPLOAD_MB={MAX_UPLOAD_MB:.0f}. Send a smaller file, or increase "
+                                       "MAX_UPLOAD_MB on the server.")},
                 )
                 return await answer(scope, receive, send)
         await self.app(scope, receive, send)
@@ -528,8 +533,8 @@ async def health():
             return JSONResponse(
                 status_code=503,
                 content={"server_version": __version__, "status": "degraded", "unavailable": unavailable,
-                         "detail": (f"model backend unreachable: {transport.get('consecutive')} "
-                                    "consecutive transport errors and the socket probe failed"),
+                         "detail": (f"The model server does not answer: {transport.get('consecutive')} transport errors one "
+                                    "after the other, and the connection test failed. Start the model server again."),
                          "transport_errors": transport, "concurrency": concurrency, "scratch": scratch},
             )
         return JSONResponse(
@@ -546,7 +551,7 @@ async def health():
         return JSONResponse(
             status_code=503,
             content={"server_version": __version__, "status": "degraded", "empty_200_streak": streak,
-                     "detail": "consecutive empty completions — restart the model server",
+                     "detail": "All answers of the model server were empty. Restart the model server.",
                      "concurrency": concurrency, "scratch": scratch},
         )
 
@@ -676,7 +681,7 @@ def _save_upload(upload: UploadFile) -> str:
     if suffix not in _SUPPORTED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file type: {suffix}",
+            detail=unsupported_file_type(suffix),
         )
     # shrew_up_ prefix makes stale uploads sweepable at startup (issue #11).
     try:
@@ -695,8 +700,8 @@ def _save_upload(upload: UploadFile) -> str:
             if total > MAX_FILE_SIZE:
                 raise HTTPException(
                     status_code=413,
-                    detail=(f"File too large (max {MAX_UPLOAD_MB:.0f} MB; "
-                            f"set MAX_UPLOAD_MB to raise)"),
+                    detail=(f"The file is larger than {MAX_UPLOAD_MB:.0f} MB. Send a smaller file, or "
+                            "increase MAX_UPLOAD_MB on the server."),
                 )
             os.write(fd, chunk)
     except Exception as e:
@@ -839,7 +844,7 @@ async def convert(
     skip_extraction = skip_extraction or skip_stage3  # skip_stage3: deprecated alias
     """Convert a document to markdown + structured JSON."""
     if _config is None:
-        raise HTTPException(status_code=503, detail="Server not ready")
+        raise HTTPException(status_code=503, detail="The server is not ready. Try again in some minutes.")
     summary_mode, summary_max_chars = _validate_summary_params(summary_mode, summary_max_chars)
     decode = _validate_decode_params(temperature, retry_temperature, seed_policy, retry_enforce,
                                      contract, figure_check, heading_fix)
@@ -849,7 +854,7 @@ async def convert(
     if not vlm_model:
         raise HTTPException(
             status_code=400,
-            detail="No model specified. Set VLM_MODEL or pass model field.",
+            detail='No model is set. Set VLM_MODEL on the server, or send the "model" field.',
         )
 
     page_range = None
@@ -859,17 +864,17 @@ async def convert(
         except ValueError:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid page range: {pages}. Use '1-5' or '3'.",
+                detail=f"The page range {pages} is not valid. Enter a range such as 1-5, or one page such as 3.",
             )
 
     # Pre-flight VLM health check
     vlm = VLMClient(base_url=vlm_url, model=vlm_model, api_key=api_key)
     if not await _is_ready(vlm):
-        return JSONResponse(status_code=503, content={"error": "VLM server unavailable"})
+        return JSONResponse(status_code=503, content={"error": MODEL_SERVER_DOWN})
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
         if not await _is_ready(shrew_vlm):
-            return JSONResponse(status_code=503, content={"error": "Shrew VLM server unavailable"})
+            return JSONResponse(status_code=503, content={"error": DOC_MODEL_SERVER_DOWN})
 
     tmp_path, output_dir, lease, file_class = await _admit(file)
     skip_chunking = file_class in _SKIP_CHUNKING_CLASSES
@@ -1006,7 +1011,7 @@ async def convert(
         # Client went away and the pipeline unwound at a page boundary. The
         # response is moot (nobody is listening); log quietly, don't 500.
         logger.info("Pipeline cancelled before completion (disconnect or deadline)")
-        return JSONResponse(status_code=499, content={"error": "conversion cancelled"})
+        return JSONResponse(status_code=499, content={"error": "The conversion was stopped."})
     except ModelBackendDownError as e:
         # The model backend died mid-run. Fail LOUD with a 503 instead of a
         # misleading 200 on a mostly-empty document (GitLab #25).
@@ -1063,7 +1068,7 @@ async def convert_stream(
     skip_extraction = skip_extraction or skip_stage3  # skip_stage3: deprecated alias
     """Convert a document with SSE streaming progress."""
     if _config is None:
-        raise HTTPException(status_code=503, detail="Server not ready")
+        raise HTTPException(status_code=503, detail="The server is not ready. Try again in some minutes.")
     summary_mode, summary_max_chars = _validate_summary_params(summary_mode, summary_max_chars)
     decode = _validate_decode_params(temperature, retry_temperature, seed_policy, retry_enforce,
                                      contract, figure_check, heading_fix)
@@ -1073,7 +1078,7 @@ async def convert_stream(
     if not vlm_model:
         raise HTTPException(
             status_code=400,
-            detail="No model specified. Set VLM_MODEL or pass model field.",
+            detail='No model is set. Set VLM_MODEL on the server, or send the "model" field.',
         )
 
     page_range = None
@@ -1083,17 +1088,17 @@ async def convert_stream(
         except ValueError:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid page range: {pages}. Use '1-5' or '3'.",
+                detail=f"The page range {pages} is not valid. Enter a range such as 1-5, or one page such as 3.",
             )
 
     # Pre-flight VLM health check
     vlm = VLMClient(base_url=vlm_url, model=vlm_model, api_key=api_key)
     if not await _is_ready(vlm):
-        raise HTTPException(status_code=503, detail="VLM server unavailable")
+        raise HTTPException(status_code=503, detail=MODEL_SERVER_DOWN)
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
         if not await _is_ready(shrew_vlm):
-            raise HTTPException(status_code=503, detail="Shrew VLM server unavailable")
+            raise HTTPException(status_code=503, detail=DOC_MODEL_SERVER_DOWN)
 
     tmp_path, output_dir, lease, file_class = await _admit(file)
     skip_chunking = file_class in _SKIP_CHUNKING_CLASSES

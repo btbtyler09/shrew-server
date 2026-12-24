@@ -827,7 +827,8 @@ def run_pipeline(
         start_p, end_p = 1, total_pages
     page_numbers = list(range(start_p, min(end_p, total_pages) + 1))
     if not page_numbers:
-        raise ValueError(f"Page range {start_p}-{end_p} is outside document ({total_pages} pages)")
+        raise ValueError(f"Page range {start_p}-{end_p} is outside the document, which has {total_pages} pages. "
+                         "Enter pages that the document has.")
     logger.info(f"Processing pages {page_numbers[0]}-{page_numbers[-1]} "
                 f"({len(page_numbers)} pages)")
 
@@ -1123,8 +1124,8 @@ def run_pipeline(
                 t.join(timeout=10)
             failed_pages.sort()
             raise RuntimeError(
-                f"{len(failed_pages)}/{len(page_numbers)} pages failed VLM transcription "
-                f"after all retries (pages: {failed_pages})"
+                f"{len(failed_pages)}/{len(page_numbers)} pages have no text after all attempts "
+                f"(pages: {failed_pages}). Convert the document again."
             )
 
         # Drain streaming workers with per-task progress.

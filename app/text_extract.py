@@ -47,9 +47,8 @@ def check_text_size(path: str) -> None:
     cap = MAX_TEXT_MB * 1024 * 1024
     if size > cap:
         raise ValueError(
-            f"{os.path.basename(path)} is {size / 1e6:.0f} MB — text-family "
-            f"inputs are capped at MAX_TEXT_MB={MAX_TEXT_MB:.0f} MB "
-            f"(raise the env var if legitimate)")
+            f"{os.path.basename(path)} is {size / 1e6:.0f} MB. The limit for text files is "
+            f"MAX_TEXT_MB={MAX_TEXT_MB:.0f} MB. Split the file, or increase MAX_TEXT_MB.")
 
 
 def extract_txt(path: str) -> str:
@@ -75,7 +74,8 @@ def extract_rtf(path: str, output_dir: str) -> str:
     txt_path = os.path.join(output_dir, f"{stem}.txt")
     if not os.path.exists(txt_path):
         raise RuntimeError(
-            f"LibreOffice did not produce expected text at {txt_path}"
+            f"The LibreOffice conversion gave no text file (expected at {txt_path}). Make sure that the file "
+            "opens, then convert it again."
         )
     return Path(txt_path).read_text(encoding="utf-8", errors="replace")
 
@@ -138,7 +138,7 @@ def _format_email_preamble(
     return "\n".join(lines)
 
 
-BODY_NOT_CONVERTED = ("**Body not converted:** this mail has a text that the server cannot read. "
+BODY_NOT_CONVERTED = ("**Body not converted:** this mail has a text that cannot be read. "
                       "Open the original file.")
 
 

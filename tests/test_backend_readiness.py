@@ -110,7 +110,7 @@ def test_health_reports_degraded_with_counts_when_tripped(health_client, monkeyp
     assert r.status_code == 503
     body = r.json()
     assert body["status"] == "degraded" and body["transport_errors"]["tripped"] is True
-    assert "consecutive transport errors" in body["detail"]
+    assert "3 transport errors one after the other" in body["detail"]
 
 
 def test_health_recovers_when_the_socket_comes_back(health_client, monkeypatch):

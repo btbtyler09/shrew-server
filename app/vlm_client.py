@@ -153,8 +153,8 @@ _PINPOINT_HELP = (
     "The served model is missing the tile-bucket pinpoints. Serve a model "
     "directory whose config.json AND preprocessor_config.json both carry, in "
     '[height, width] order: "image_grid_pinpoints": '
-    "[[1536,1152],[2304,1536],[3072,2304],[1152,1152]]. Patching only the "
-    "processor fails EVERY request (SHREW_OCR_PREVIEW.md §2.1)."
+    "[[1536,1152],[2304,1536],[3072,2304],[1152,1152]]. A change to the "
+    "processor only makes EVERY request fail."
 )
 
 

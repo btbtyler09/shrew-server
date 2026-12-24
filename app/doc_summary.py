@@ -308,7 +308,7 @@ def summarize_document(source_text: str, client, *, source: str = "markdown",
     if text.lstrip("`").lstrip().startswith(("{", "[", "json")):
         # The served OCR model's trained contract is 5-key JSON; if it answers
         # the summary prompt in that shape it has not produced an abstract.
-        return fail("model returned structured JSON, not a plain-text summary")
+        return fail("the answer is structured JSON, not a plain-text summary")
     cut = _cut_to_budget(text, budget)
     if cut is None:
         return fail(f"no sentence of the {len(text)}-char completion fits the "
@@ -640,7 +640,7 @@ def summarize_via_contract(page_summaries: str, client, *, max_chars: int | None
             if not ok:
                 if tree is not None:
                     report["tree"] = tree
-                return fail(f"root call failed: {errors[0]}")
+                return fail(f"the last summary call failed: {errors[0]}")
             value = ok[0]
             break
         if not ok:
@@ -650,15 +650,15 @@ def summarize_via_contract(page_summaries: str, client, *, max_chars: int | None
         items = ok
         level += 1
         if level > 6:  # each level shrinks ~30x; 6 levels cover any real document
-            return fail("summary tree did not converge")
+            return fail("the summaries did not become one summary")
 
     if tree is not None:
         report["tree"] = tree
     report["seconds"] = round(time.time() - t0, 2)
     cut = _cut_to_budget(value, budget)
     if cut is None:
-        return fail(f"no sentence of the {len(value)}-char root summary fits the "
-                    f"{budget}-char budget (SHREW_DOC_SUMMARY_MAX_CHARS)")
+        return fail(f"no sentence of the {len(value)}-char last summary fits the "
+                    f"{budget}-char limit (SHREW_DOC_SUMMARY_MAX_CHARS)")
     report["status"] = "ok"
     report["chars"] = len(cut)
     logger.info("doc summary (contract_sos) for %s: %d chars; tree %s; %d calls in %.1fs",

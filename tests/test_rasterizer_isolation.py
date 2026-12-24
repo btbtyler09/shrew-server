@@ -53,7 +53,7 @@ def test_worker_segfault_is_contained_and_server_recovers(
     # The env var crosses the spawn boundary (monkeypatched attrs don't) and
     # makes the worker SIGSEGV itself before touching PDFium.
     monkeypatch.setenv("SHREW_RASTER_TEST_CRASH", "1")
-    with pytest.raises(RuntimeError, match="worker crashed"):
+    with pytest.raises(RuntimeError, match="Rasterization crashed"):
         prepare_pages(two_page_pdf, str(tmp_path / "a"))
 
     # The contract that matters in production: the process that just lost a

@@ -16,30 +16,27 @@
   PDF, images, and office docs &rarr; structured markdown + metadata + semantic chunks
 </p>
 
-Shrew renders each page of a document as an image and sends it to a VLM for transcription. It produces clean markdown with LaTeX math, tables, figures, and document structure. Optionally, it extracts structured JSON: metadata, a summary, and semantic chunks for RAG.
+Each page of a PDF, image or office document becomes an image, and a vision language model (VLM) transcribes the image. The result is clean markdown with LaTeX math, tables, figures and document structure. The text of spreadsheets, CSV, text files and mails is read directly from the file. You can also get structured JSON: metadata, a summary and semantic chunks for RAG.
 
-Supports **PDF**, **images** (PNG, JPG, TIFF, BMP, WebP, GIF), and **office documents** (DOCX, PPTX, DOC, PPT, ODT, ODP).
+Supported input: **PDF**, **images** (PNG, JPG, TIFF, BMP, WebP, GIF), **office documents** (DOCX, PPTX, DOC, PPT, ODT, ODP), **spreadsheets** (XLSX, XLSM, XLS, ODS, CSV), **text files** (TXT, MD, RTF, HTML) and **mails** (EML, MSG).
 
 ## Using with shrew-ocr-preview (recommended)
 
-The default structured pipeline is built for
+The default structured pipeline is for
 [**shrew-ocr-preview**](https://huggingface.co/btbtyler09/shrew-ocr-preview) —
-our per-page document-understanding model — and implements its **entire input
-contract server-side**: glyph-routed bucket preprocessing, the
+our per-page document-understanding model. **All of the input contract of the
+model is on the server**: glyph-routed bucket preprocessing, the
 `structured_extraction` sentinel request shape, the model's tested decode
 recipe (two sampled attempts with a presence penalty — see "Decode recipe"), the streaming repetition guard, schema gates with coercion checks,
 and multi-page assembly. You do not hand-build any of the model card's
-preprocessing — point the server at a vLLM endpoint serving the model and POST
-documents:
+preprocessing. Set `VLM_URL` to a vLLM server that serves the model. Then POST documents:
 
-> **Which model version?** This server defaults to the **v0.6** model
-> contract (`SHREW_CONTRACT=v0.6`). `v0.6` behaves exactly like `v0.5` (same
+> **Which model version?** The default model contract is **v0.6** (`SHREW_CONTRACT=v0.6`). `v0.6` behaves exactly like `v0.5` (same
 > prompts, decode settings and gates); the name follows the model release. The
 > round name `r09` is accepted and means `v0.6`. To serve a v0.5 model, set
 > `SHREW_CONTRACT=v0.5`. To serve a v0.4 or v0.4.1 model, set
-> `SHREW_CONTRACT=v0.4`. A model served under the wrong contract returns
-> failed or empty pages; the server names the active contract in a banner at
-> startup (and, under v0.5 and v0.6, in `/health` as `contract`). Benchmark scores for each model version are on the
+> `SHREW_CONTRACT=v0.4`. With the wrong contract, pages fail or are empty. A banner at
+> startup names the active contract, and with v0.5 and v0.6 `/health` shows it as `contract`. Benchmark scores for each model version are on the
 > [model card](https://huggingface.co/btbtyler09/shrew-ocr-preview).
 
 ```bash
@@ -58,16 +55,16 @@ curl -X POST localhost:8080/v1/convert -F file=@doc.pdf -F pipeline_mode=structu
 curl -X POST localhost:8080/v1/convert -F file=@doc.pdf -F format=markdown
 ```
 
-Serve the v0.5 model with `--max-model-len 32768`: the server plans every
-request inside the model's 30,000-token trained budget, and `/health` reports
-`degraded` when the served context is below 30,000.
+Serve the v0.5 model with `--max-model-len 32768`: each request stays inside the
+30,000-token budget of the model. `/health` shows `degraded` when the served context is
+below 30,000.
 
 No vLLM? A fully self-contained stack (llama.cpp serving the
 [Q8_0 GGUF](https://huggingface.co/btbtyler09/shrew-ocr-preview-GGUF) +
-shrew-server) runs on a single ≥12 GB NVIDIA GPU. This bundled stack downloads
-the **v0.5** GGUF files (revision `v0.5`) and runs the `v0.5` contract. llama.cpp
-does not report token usage while streaming, so on this stack a runaway
-generation is cut by the 60,000-character cap instead of the output-token cut:
+shrew-server) runs on a single ≥12 GB NVIDIA GPU. This stack has the **v0.5** GGUF files
+(revision `v0.5`) and uses the `v0.5` contract. On this stack, no token usage is available
+during streaming. A runaway answer stops at the 60,000-character limit, not at the
+output-token limit:
 
 ```bash
 cd docker
@@ -75,9 +72,9 @@ docker compose -f docker-compose.yml -f docker-compose.ocr.yml up -d --build
 curl -X POST localhost:8080/v1/convert -F file=@doc.pdf
 ```
 
-Both the bf16 and GPTQ-8bit model variants work unchanged (the server is
-endpoint-agnostic; follow the model card's serving flags for the variant you
-run). The legacy multi-stage pipeline below (tuned for **Qwen 3.5**) remains
+Both the bf16 and GPTQ-8bit model variants work unchanged (the server
+works with each model server; use the serving flags of the model card for your
+variant). The legacy multi-stage pipeline below (tuned for **Qwen 3.5**) remains
 available via `pipeline_mode=vlm`.
 
 ## Architecture
@@ -96,7 +93,7 @@ graph LR
     Server -- "markdown + assembled structured JSON" --> Client
 ```
 
-The server owns everything around the model: rasterization, glyph-routed
+All steps around the model are on the server: rasterization, glyph-routed
 bucket preprocessing, the request contract, tuned decoding with a
 schema-enforced retry tier, the streaming repetition guard, schema/coercion
 gates, multi-page assembly (chunk provenance, cross-page table continuation),
@@ -114,7 +111,7 @@ figure detector) remains available via `pipeline_mode=vlm` /
 ```bash
 pip install .[server,figures]
 
-# Point at your endpoint serving shrew-ocr-preview (see quickstart above)
+# Set the address of your model server with shrew-ocr-preview (see the quickstart above)
 VLM_URL=http://localhost:8000 VLM_MODEL=shrew-ocr-preview shrew serve
 
 # Convert a document
@@ -126,9 +123,9 @@ curl -X POST localhost:8080/v1/convert -F file=@doc.pdf
 | Extra | What it adds | Without it |
 |-------|-------------|------------|
 | `server` | FastAPI HTTP server (`shrew serve`) | CLI-only (`shrew convert`) |
-| `figures` | Figure detection via heron-101 layout model (pulls PyTorch) — **legacy pipeline only**; the structured pipeline gets figure/table crops from the model's own bboxes and does not need this | No figure crops in legacy mode |
+| `figures` | Figure detection via heron-101 layout model (pulls PyTorch) — **legacy pipeline only**; the figure and table crops of the structured pipeline come from the bboxes of the model, without this extra | No figure crops in legacy mode |
 
-`pip install .` gives you just the CLI with no figure detection. `pip install .[server,figures]` is the full install.
+With `pip install .`, you get the CLI without figure detection. `pip install .[server,figures]` is the full install.
 
 **Minimal server install (no PyTorch).** The default structured pipeline needs
 only `pip install .[server]`: 48 packages, about 240 MB. The `figures` extra
@@ -204,8 +201,8 @@ EXPOSE 8080
 CMD ["/venv/bin/shrew", "serve"]
 ```
 
-**3. Build and start.** The document folders are in RAM (`--tmpfs`); without
-`/scratch` the server does not start.
+**3. Build and start.** The document folders are in RAM (`--tmpfs`). Without `/scratch`, the
+start fails.
 
 ```bash
 docker build -f Dockerfile.alpine -t shrew-server:0.6.3-alpine .
@@ -249,7 +246,7 @@ print(bucket, height, hashlib.sha256(image.tobytes()).hexdigest()[:16])
 EOF
 ```
 
-Another value: the model gets other pages than the ones it was tested with. The
+Another value shows that the pages for the model differ from the tested pages. The
 server works, but compare its results with the release image before you trust them.
 
 **Your own OpenCV.** The server needs only the modules `core` and `imgproc` and the
@@ -309,7 +306,7 @@ Other GPU variants: replace `docker-compose.cuda.yml` with `docker-compose.rocm.
 
 The **server** container always runs. For the default structured pipeline,
 pair it with **ocr-cuda** (`docker-compose.ocr.yml`, see Quick start) or an
-external vLLM endpoint serving shrew-ocr-preview. The cuda/rocm/vulkan
+external vLLM server with shrew-ocr-preview. The cuda/rocm/vulkan
 variants belong to the legacy pipeline.
 
 ### Running with Docker Compose
@@ -375,14 +372,14 @@ Configure in `docker/.env` or pass with `-e`:
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `VLM_URL` | URL of your main VLM for page transcription | `http://localhost:8000` |
-| `VLM_MODEL` | Model name at VLM_URL (auto-detected if not set) | — |
-| `VLM_API_KEY` | API key for VLM endpoint (needed for OpenRouter) | — |
+| `VLM_MODEL` | Model name at VLM_URL. Necessary, unless each request sends the `model` field. | — |
+| `VLM_API_KEY` | API key for the VLM server (necessary for OpenRouter) | — |
 | `VLM_CONCURRENCY` | Max in-flight VLM calls **across all uvicorn workers combined** (cross-process flock gate) | `4` |
 | `PIPELINE_CONCURRENCY` | Max concurrent document pipelines **per uvicorn worker** (one gate shared by `/v1/convert` and `/v1/convert/stream`) | `3` |
 | `SHREW_VLLM_URL` | URL of Doc Processing model (set automatically by compose) | — |
 | `SHREW_ASYNC_STAGE3` | Run extraction tasks in parallel (set automatically by compose) | — |
-| `VLM_TIMEOUT_MARGIN` | Multiplier for adaptive timeout threshold (e.g. `1.5` = 50% above observed max) | `1.5` |
-| `SECTION_MAX_TOKENS` | Max tokens per section for semantic chunking | `9000` |
+| `VLM_TIMEOUT_MARGIN` | Multiplier for adaptive timeout threshold (for example `1.5` = 50% above observed max) | `1.5` |
+| `SECTION_MAX_TOKENS` | Max tokens per section for semantic chunking | `6000` (`9000` with the Docker Compose files) |
 | `DOCLING_DEVICE` | Figure detection accelerator: `auto`, `cpu`, `cuda` | `auto` |
 | `SHREW_HOST` | Server bind address | `0.0.0.0` |
 | `SHREW_PORT` | Server bind port | `8080` |
@@ -394,7 +391,7 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_DOC_SUMMARY_CONCURRENCY` | `contract_sos` block calls in flight per level | `4` |
 | `SHREW_DOC_SUMMARY_LONG_DOC_PAGES` | Above this many pages, `deterministic` uses abstract-labelled pages only (reference manuals label body pages "introduction") | `30` |
 | `SHREW_CONTRACT` | Model contract: `v0.6`, `v0.5` or `v0.4` (the model's release line; `r09` = `v0.6`). Also a per-request form field `contract` — see "Model contracts" | `v0.6` |
-| `SHREW_CONTRACT_ALIASES` | Extra names accepted for a contract, e.g. `old=v0.4,new=v0.5` (for older tooling) | — |
+| `SHREW_CONTRACT_ALIASES` | Extra names accepted for a contract, for example `old=v0.4,new=v0.5` (for older tooling) | — |
 | `SHREW_FIGURE_CHECK` | v0.5: ask the model whether each figure crop is a real figure or a page artifact, and drop artifacts | `1` |
 | `SHREW_MISSING_TEXT` | Compare each page with the file's own text: `add` puts a missing line at the end of its page, `report` only names it, `0` = no check | `add` |
 | `SHREW_HEADING_FIX` | v0.5: let the model repair heading levels over the document outline | `1` |
@@ -403,27 +400,27 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_LATEX_WRAP` | v0.5: wrap bare LaTeX in math delimiters (`SHREW_LATEX_WRAP_MIXED=inline\|display`) | `1` |
 | `SHREW_V05_TOKEN_BUDGET` | v0.5: prompt + image + output tokens per request (the model's trained budget) | `30000` |
 | `SHREW_V05_TEXT_PAGE_TOKENS` | v0.5: text-page bound in tokens (next to the 11,000-character bound) | `3500` |
-| `SHREW_V05_OUTPUT_TOKEN_CUT` | v0.5: runaway cut in output tokens, JSON by tile bucket, e.g. `{"B1": 25500}` | `{"B0":6500,"B1":25500,"B2":29500,"B3":26500,"text":7000}` |
+| `SHREW_V05_OUTPUT_TOKEN_CUT` | v0.5: runaway cut in output tokens, JSON by tile bucket, for example `{"B1": 25500}` | `{"B0":6500,"B1":25500,"B2":29500,"B3":26500,"text":7000}` |
 | `SHREW_V05_STREAM_USAGE` | v0.5: ask the model server for token usage on the stream (`0` = cut by characters only) | `1` |
 | `SHREW_V05_STRIP_DATA_URIS` | v0.5: replace embedded base64 `data:` payloads in text input with `[payload removed]` | `1` |
 | `SHREW_RAW_DUMP_DIR` | v0.5: append every raw model completion to `<dir>/<doc_id>.jsonl` (diagnostics; off when unset) | — |
-| `SHREW_BLANK_INK_MAX` | v0.5: ink bound (fraction of the page darker than its local background) under which a short retry on a near-blank page is accepted rather than failed as slop — see "Decode recipe" | `0.0048` |
+| `SHREW_BLANK_INK_MAX` | v0.5: ink bound (fraction of the page darker than its local background) under which a short second attempt on a near-blank page is accepted rather than failed as slop — see "Decode recipe" | `0.0048` |
 | `SHREW_TRY1_TEMP` | Sampling temperature of the structured first pass and its same-config re-roll (0 = greedy) — see below | `0.4` |
 | `SHREW_TRY1_PP` | Presence penalty of the first pass | `0.3` |
-| `SHREW_TRY2_TEMP` | Sampling temperature of the retry (0 = greedy) | `0.4` |
-| `SHREW_RETRY_PP` | Presence penalty of the retry | `0.3` |
+| `SHREW_TRY2_TEMP` | Sampling temperature of the second attempt (0 = greedy) | `0.4` |
+| `SHREW_RETRY_PP` | Presence penalty of the second attempt | `0.3` |
 | `SHREW_SEED_POLICY` | Seed for sampled attempts: `fixed`, `random`, or an integer — see below | `fixed` |
-| `SHREW_TRY2_ENFORCE` | Retry keeps schema enforcement; `0` = the retry uses the first-pass contract (no grammar) at `SHREW_TRY2_TEMP` and the retry presence penalty | `0` |
-| `SHREW_ABORT_REROLL` | Same-config re-rolls after a repetition abort, before the retry | `0` |
+| `SHREW_TRY2_ENFORCE` | The second attempt keeps schema enforcement; `0` = the second attempt uses the first-pass contract (no grammar) at `SHREW_TRY2_TEMP` and with `SHREW_RETRY_PP` | `0` |
+| `SHREW_ABORT_REROLL` | Same-config re-rolls after a repetition stop, before the second attempt | `0` |
 
-**Document summary (structured mode).** Each page's model call returns a page
-summary; the document `summary` is built from them and is always bounded by
+**Document summary (structured mode).** Each model call for a page gives a page summary. The
+document `summary` is made from the page summaries and is always bounded by
 `SHREW_DOC_SUMMARY_MAX_CHARS`, cut on a sentence boundary. Single-page
 documents return the page summary unchanged. If the document summary cannot be
 produced it is returned as `null` (and logged at ERROR) — never as a
 concatenation of page summaries; treat `null` as "no summary". The
 response's `processing_log.doc_summary.mode_used` says which mode actually
-produced it (e.g. `deterministic_fallback`).
+produced it (for example `deterministic_fallback`).
 
 | `SHREW_DOC_SUMMARY_MODE` | What it does | Model calls |
 |---|---|---|
@@ -436,8 +433,8 @@ produced it (e.g. `deterministic_fallback`).
 **Per request.** `POST /v1/convert` and `POST /v1/convert/stream` accept two
 optional form fields that override the environment for that request only:
 `summary_mode` (one of the modes above) and `summary_max_chars` (200–20000).
-An invalid value returns HTTP 400. Omit them to use the server's settings —
-e.g. `deterministic` for bulk ingests and `summary_mode=contract_sos` for large
+A value that is not valid gives HTTP 400. Omit them to use the server's settings,
+for example `deterministic` for bulk ingests and `summary_mode=contract_sos` for large
 reference books, without a restart:
 
 ```bash
@@ -445,15 +442,15 @@ curl -X POST localhost:8080/v1/convert -F file=@handbook.pdf \
      -F summary_mode=contract_sos -F summary_max_chars=3000
 ```
 
-With shrew-ocr-preview, `summary_of_summaries` and `model` return `null`: the
-model answers free-form prompts in its structured JSON contract. They are
+With shrew-ocr-preview, the modes `summary_of_summaries` and `model` give `null`, because
+the answer to a free-form prompt is structured JSON. They are
 useful only with a general-purpose model; a separate summary-model URL is not
 supported yet.
 
-**Model contracts.** A contract is what the server sends the model and what it
-expects back; it is named after the model's release line.
+**Model contracts.** A contract is the request that the model gets and the answer that must
+come back. The name of a contract is the release line of the model.
 
-| | `v0.5` (default) | `v0.4` |
+| | `v0.5`, `v0.6` (default: `v0.6`) | `v0.4` |
 |---|---|---|
 | Models | shrew-ocr-preview v0.5 | shrew-ocr-preview v0.4, v0.4.1 |
 | System turn | the bare command (`structured_extraction`, `classify_figure`, `fix_headings`) | the `structured_extraction` sentinel |
@@ -481,31 +478,31 @@ More v0.5 knobs, rarely needed: `SHREW_V05_MAX_TOKENS` (cap on `max_tokens`),
 **Decode recipe (structured mode, v0.4.0 defaults; both contracts).** Each page gets two model
 attempts, then the fallback client when one is configured. Try 1 samples at
 temperature 0.4 with presence penalty 0.3; on any failure (parse, schema,
-repetition abort) try 2 runs the same un-enforced contract at 0.4 / 0.3 with a
+repetition stop) try 2 runs the same un-enforced contract at 0.4 / 0.3 with a
 fresh seed. This is the recipe shrew-ocr-preview v0.4 was measured with. To
 restore the v0.3.x greedy ladder (greedy first pass, one re-roll on a loop,
-greedy enforced retry at penalty 0.6):
+greedy enforced second attempt at penalty 0.6):
 
 ```bash
 SHREW_TRY1_TEMP=0 SHREW_TRY2_TEMP=0 SHREW_TRY2_ENFORCE=1 SHREW_ABORT_REROLL=1 SHREW_RETRY_PP=0.6
 ```
 
 `SHREW_TRY1_TEMP` sets the first pass (and the re-roll that repeats it after a
-repetition abort, when `SHREW_ABORT_REROLL` > 0); `SHREW_TRY2_TEMP` sets the retry.
+repetition stop, when `SHREW_ABORT_REROLL` > 0); `SHREW_TRY2_TEMP` sets the second attempt.
 A seed is sent only on an attempt whose temperature is above 0:
 `fixed` derives it from the page's model input plus the attempt number, so a
 rerun of the same page reproduces and each later attempt is a different sample;
 `random` sends none; an integer pins every attempt to that seed. Per request,
 `/v1/convert` and `/v1/convert/stream` accept `temperature`, `retry_temperature`,
-`seed_policy` and `retry_enforce` (same rules; invalid → HTTP 400). The full
+`seed_policy` and `retry_enforce` (same rules; not valid → HTTP 400). The full
 recipe used — both temperatures, the seed policy, both presence penalties and
-whether the retry was enforced — is reported in `processing_log.decode`.
+whether the second attempt was enforced — is reported in `processing_log.decode`.
 Each page records `rescued_by` — `none`, `reroll`, `retry_enforced`,
 `retry_unenforced` or `fallback` — and `model_calls`. `schema_coerced` means
 "rescued by the retry tier" for historical reasons, enforced or not, and
 `attempts` keeps its historical value; `processing_log.decode` tallies
 `rescued_by`, `attempts` and `model_calls` per document.
-A retry that returns almost nothing after a long failed first pass is counted
+A second attempt that gives almost nothing after a long failed first pass is counted
 failed (`coerced_empty`) — the signature of a hallucinated rescue — unless,
 under `v0.5`, the page itself is near-blank: when the page's ink is below
 `SHREW_BLANK_INK_MAX` the short answer is accepted as `ok_coerced` and the page
@@ -528,10 +525,10 @@ Parameters you can adjust in the Dockerfiles for your hardware:
 - `MAX_UPLOAD_MB` — Largest accepted upload, default `100`. Size the scratch tmpfs to match ([Sizing scratch RAM](#sizing-scratch-ram)).
 - `VLM_CONCURRENCY` — Max in-flight VLM calls **across all uvicorn workers combined**. The model server has a fixed number of serving slots, so this is a machine-wide gate (crash-safe flock slot files under `SHREW_CONCURRENCY_DIR`) — `SHREW_WORKERS` does **not** multiply it. Size it to your VLM server's slot count. Default `4`. (Before v0.3.8 the gate was accidentally per-worker: real load was `SHREW_WORKERS ×` the configured value.)
 - `PIPELINE_CONCURRENCY` — How many documents process simultaneously **per uvicorn worker**; effective capacity is `SHREW_WORKERS × PIPELINE_CONCURRENCY`. One gate covers both `/v1/convert` and `/v1/convert/stream` (they never had separate capacity from v0.3.7 on). Default `3`. `/health`'s `concurrency` section reports both the per-worker and effective limits plus live running/queued conversion counts.
-- `VLM_TIMEOUT_MARGIN` — Multiplier for the adaptive timeout. Shrew tracks per-page VLM response times and flags pages that exceed `max_observed * margin` as outliers for retry. Default `1.5` (50% above max). Increase if your VLM has high latency variance under load.
+- `VLM_TIMEOUT_MARGIN` — Multiplier for the adaptive timeout. A page is marked for one more attempt when its VLM response time is longer than `max_observed * margin`. Default `1.5` (50% above max). Increase if your VLM has high latency variance under load.
 
 **Doc Processing model container** (`Dockerfile.cuda` / `Dockerfile.rocm` / `Dockerfile.vulkan`):
-- `--ctx-size 100000` — Total context window shared across all parallel slots. llama.cpp pre-allocates KV cache at startup (unlike vLLM which allocates on demand), so this is divided evenly: `--parallel 4` gives 25000 tokens per slot. The Doc Processing model needs ~9000 tokens for semantic chunking, so 25k per slot is sufficient.
+- `--ctx-size 100000` — Total context window shared across all parallel slots. The KV cache is allocated at startup (vLLM allocates on demand), and the slots get equal parts: `--parallel 4` gives 25000 tokens per slot. The Doc Processing model needs ~9000 tokens for semantic chunking, so 25k per slot is sufficient.
 - `--parallel 4` — Concurrent request slots in llama.cpp. Each slot gets `ctx-size / parallel` tokens. Reduce if you're tight on VRAM.
 - Base model quantization — The default `Q8_K_XL` (~2.5 GB) is high quality. For smaller VRAM, swap the `ADD` URL for a Q4 quantization from [unsloth/Qwen3.5-2B-GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF).
 
@@ -545,30 +542,30 @@ Parameters you can adjust in the Dockerfiles for your hardware:
 
 ## Data handling
 
-Uploaded documents can be sensitive. Since v0.5.3, shrew-server keeps a document's bytes,
-and everything derived from them, in memory only:
+Uploaded documents can be sensitive. Since v0.5.3, the bytes of a document, and all data
+made from them, stay in memory only:
 
 - **One scratch dir for everything.** The upload, the multipart upload buffer, rendered page
   images, LibreOffice output and its per-call profile, figure crops and the per-request
-  output dir all live under `SHREW_SCRATCH_DIR` (default `/dev/shm/shrew`). At startup the
-  server points Python's `tempfile` module and `TMPDIR`/`TMP`/`TEMP` at it, so third-party
-  libraries and child processes (LibreOffice, PDF tools) write there too. LibreOffice also
-  gets `HOME`/`XDG_*` set to its per-call profile, so it keeps no user state on disk.
-- **It must be in RAM.** At startup the server checks with `statfs` that the scratch dir is
-  tmpfs or ramfs and **refuses to start** otherwise. `SHREW_ALLOW_DISK_SCRATCH=1` overrides
+  output dir all live under `SHREW_SCRATCH_DIR` (default `/dev/shm/shrew`). At startup,
+  Python's `tempfile` module and `TMPDIR`/`TMP`/`TEMP` are set to this folder, so third-party
+  libraries and child processes (LibreOffice, PDF tools) write there too. `HOME`/`XDG_*` of
+  LibreOffice point to the profile of the call. No user state goes to disk.
+- **It must be in RAM.** The scratch dir must be tmpfs or ramfs (checked with `statfs` at
+  startup). If it is not, the server **does not start**. `SHREW_ALLOW_DISK_SCRATCH=1` overrides
   this. Only set it where disk scratch is acceptable. The same rule applies to the debug
   `SHREW_RAW_DUMP_DIR`, which receives raw model output.
 - **Reported in `/health`.** The `scratch` object gives `dir`, `fs`, `in_memory`,
   `allow_disk`, `total_bytes` and `free_bytes`.
-- **Full scratch fails that request with 507.** It never falls back to disk. The body is
+- **When the scratch space is full, the request fails with 507.** No data goes to disk. The body is
   `{"error": ..., "detail": ..., "reason": "scratch_full"}`. On `/v1/convert/stream` that
   JSON 507 is returned when the upload itself doesn't fit. If scratch fills mid-conversion,
   the stream's error event starts with `scratch_full:`. Other requests continue.
   `MAX_UPLOAD_MB` is checked against `Content-Length`. A chunked upload without one is
   counted as it is saved, so it can fill scratch (and 507 concurrent requests) until the
-  count trips. Put a proxy with a body limit in front if clients may send chunked uploads.
-- **Cleanup.** Each request's files are deleted when it finishes, fails or is cancelled.
-  A container restart empties the tmpfs. Files left by a killed worker inside a running
+  count trips. If clients can send chunked uploads, put a proxy with a body limit in front.
+- **Cleanup.** Each request's files are deleted when it finishes, fails or is stopped.
+  A container restart empties the tmpfs. Files left by a stopped worker inside a running
   container are swept at startup once older than `SHREW_TMP_MAX_AGE_H` (default 24 h).
 - **What still touches disk** (no document content): run telemetry (see
   [Run diagnostics](#run-diagnostics-telemetry); the compose file keeps it on a small
@@ -582,8 +579,8 @@ and everything derived from them, in memory only:
 - **Swap.** tmpfs pages can be swapped out. Run the container with swap disabled
   (`memswap_limit` equal to `mem_limit`, or `--memory-swap` equal to `--memory`), or on a
   host without swap.
-- **Logs.** Telemetry records no document content and never the upload's file name (the
-  on-disk name is random). Error messages from parsers or LibreOffice can quote fragments
+- **Logs.** The telemetry data has no document content and no upload file name. The name on
+  disk is random. Error messages from parsers or LibreOffice can quote fragments
   of a malformed document; treat container logs accordingly.
 
 ### Docker: give the scratch dir a tmpfs
@@ -609,7 +606,7 @@ With plain `docker run`: `--read-only --tmpfs /scratch:size=4g,mode=1777 --tmpfs
 
 ### Sizing scratch RAM
 
-Scratch grows with the document's **pages**, not just its bytes. Rendered page images are kept
+Scratch use grows with the number of **pages** of the document, not only with its size in bytes. Rendered page images are kept
 until the request finishes. Peak scratch use measured with v0.5.3 at one pipeline slot (the
 upload and its buffer copy are included):
 
@@ -669,11 +666,11 @@ Convert a document to markdown + structured JSON.
 |-------|------|---------|-------------|
 | `file` | file | required | PDF, image, or office document |
 | `model` | string | server default | VLM model name override |
-| `pages` | string | all | Page range, e.g. `1-5` or `3`. Bounds work for every input type: PDF/image pages, and paginated text/CSV/spreadsheet blocks. Page numbers keep their original (1-indexed, whole-document) values; `source_pages`/`processing_log.total_pages` always report the full document, not the size of the requested slice. A range past the end is clamped; one starting past the end processes nothing. |
+| `pages` | string | all | Page range, for example `1-5` or `3`. Bounds work for every input type: PDF/image pages, and paginated text/CSV/spreadsheet blocks. Page numbers keep their original (1-indexed, whole-document) values; `source_pages`/`processing_log.total_pages` always report the full document, not the size of the requested slice. A range past the end is clamped; one starting past the end processes nothing. |
 | `format` | str | `json` | `json` (full response) or `markdown` (text/markdown body of the structured markdown only) |
 | `skip_extraction` | bool | `false` | Skip structured extraction (metadata/summary/chunking). `skip_stage3` is a deprecated alias. |
 | `high_dpi` | int | `200` | DPI for page images sent to VLM |
-| `contract` | str | server default | `v0.5` or `v0.4` — see "Model contracts" |
+| `contract` | str | server default | `v0.6`, `v0.5` or `v0.4`. See "Model contracts". |
 | `figure_check`, `heading_fix` | bool | on | v0.5 document passes (turning one on under `v0.4` is a 400) |
 
 **Response** (JSON, structured pipeline — the default; boxes are shown in the
@@ -748,8 +745,8 @@ Notes on the shape:
   such as `news_article`, `feature_article`, `opinion`, `photo_caption`,
   `stat_box`, `advertisement`, `masthead`, plus the fallback `other`). A value
   outside the taxonomy is folded onto its canonical value (`article` →
-  `news_article`) or `other` and logged; it never fails the page or triggers a
-  retry (v0.3.14).
+  `news_article`) or `other` and logged; it never fails the page or causes a
+  second attempt (v0.3.14).
 - Bounding boxes are `[x0, y0, x1, y1]` on a 0–1000 grid normalized to the
   page image. `images` are figure crops cut from the hires page render using
   those boxes; `tables` carry both the crop and the model's `html` /
@@ -758,12 +755,12 @@ Notes on the shape:
 - Chunks carry page provenance (`page`/`pages`) so every chunk traces back to
   its source page(s).
 - `processing_log.gates` reports the serving-gate outcomes per document
-  (first-pass successes, schema coercions, repetition/degeneration aborts,
+  (first-pass successes, schema coercions, repetition/degeneration stops,
   bucket routing counts). A page that fails every tier is counted in
   `failed_pages`, named in `failed_page_numbers` and omitted from content —
   never silently filled.
-- **Text files** (txt, md, html, rtf, eml, msg): the server holds the exact
-  text, so no block is omitted. When the model fails on a block, the block's
+- **Text files** (txt, md, html, rtf, eml, msg): the exact text is in the file, so no block
+  is omitted. When the model fails on a block, the block's
   own text is the page. The page is in `fallback_page_numbers` and in
   `gates.fallback_pages`, and `processing_log.pages[]` has
   `"source": "file_text"` with the failure in `model_status`.
@@ -835,9 +832,8 @@ Notes on the shape:
   but are not backed by the source, each with the closest source spelling when
   one is near (`closest`/`distance`) and the output field it appeared in
   (`where`). VLMs can corrupt such strings when *composing* summaries or
-  paraphrases (transcription is far more reliable), so downstream consumers
-  should treat flagged tokens as unverified rather than quoting them as
-  document fact. At most 100 are listed. Only long **identifiers** with a
+  paraphrases (transcription is far more reliable), so do not quote a flagged token as a
+  fact of the document. Flagged tokens are not verified. At most 100 are listed. Only long **identifiers** with a
   unique source match are corrected in the output (markdown, chunks, tables,
   captions) and marked `"corrected": true`
   (`DCRrectifierControl_PH`→`DCRectifierControl_PH`, truncations, case-only
@@ -848,8 +844,8 @@ Notes on the shape:
   letter, tokens under 6 characters, **acronyms** (`HTTP`, `HTTPS`), and any
   token with more than one equally near match. Absent for scanned PDFs and image uploads (no
   deterministic source — unavailable, not "all clear").
-  **Word and PowerPoint files:** here the server has the exact text and the
-  model reads a picture of it. A number that differs from the file only in
+  **Word and PowerPoint files:** the exact text is in the file, and the model reads a
+  picture of the text. A number that differs from the file only in
   look-alike characters (`0 O Q C o`, `1 l I i`, `5 S s`, `8 B`, `2 Z z`, `6 G`)
   gets the spelling of the file, when the whole line stands at this place and
   only one spelling is possible. In a table row a number of 8 characters or
@@ -881,12 +877,12 @@ data: {"percent": 100, "result": { ... full response ... }}
 
 ### `GET /health`
 
-Returns `{"status": "ok"}` when all VLM backends are reachable. Returns `503` with details when a backend is down:
+The answer is `{"status": "ok"}` when all model servers answer. When a model server does not answer, the answer is `503` with details:
 ```json
 {"status": "unhealthy", "unavailable": ["vlm"]}
 ```
 
-Both `/v1/convert` and `/v1/convert/stream` also run a pre-flight VLM health check and return `503` if the VLM is unreachable.
+Before a conversion, `/v1/convert` and `/v1/convert/stream` also test the model server. If the model server does not answer, the result is `503`.
 
 Every `/health` response — healthy, degraded, or unhealthy — carries a
 `concurrency` section reporting configured capacity and live conversion
@@ -904,12 +900,12 @@ activity aggregated across all uvicorn workers:
 ```
 
 After five empty answers of the model in a row, the status is `degraded` (503):
-the model server answers but writes nothing. The alarm ends with the next page
-that has text, or 5 minutes after the last empty answer (`SHREW_EMPTY_ALERT_S`),
-so that a caller that waits for a healthy server can try again.
+the answers are empty, although the model server is up. The alarm ends with the next page
+that has text, or 5 minutes after the last empty answer (`SHREW_EMPTY_ALERT_S`). Then a
+waiting caller can try again.
 
 A conversion counts as `queued` from admission until it acquires its worker's
-pipeline gate, and `running` until it completes, fails, is cancelled, or the
+pipeline gate, and `running` until it completes, fails, is stopped, or the
 client disconnects. Counts are tracked in a crash-safe lease directory
 (`SHREW_CONCURRENCY_DIR`, default `<tmpdir>/shrew-concurrency`, `0700`) —
 a worker that dies drops its flock, and its leases are pruned rather than
@@ -934,12 +930,12 @@ document (hundreds/thousands of pages) can be watched in real time:
 
 ### Run diagnostics (telemetry)
 
-Each conversion writes a **content-free, crash-surviving** diagnostic trace —
-server state and failure evidence only, never document content. A run that
-dies mid-transcription (OOM-kill, disk-full, a VLM connection storm) used to
-return nothing; the trace makes the failure visible after the fact.
+Each conversion has a diagnostic trace that stays after a crash and has **no document content**,
+only the server state and the evidence of a failure. When a conversion stops in
+the middle of transcription (out of memory, disk full, many VLM connection errors), the
+trace shows the failure.
 
-Each run is one JSONL file (appended and flushed per event, so a hard kill
+Each conversion makes one JSONL file (appended and flushed per event, so a hard kill
 loses only the last line) under `SHREW_TELEMETRY_DIR`
 (default `<tmpdir>/shrew-telemetry`, `0700`), named by a content-derived run
 id — never the filename. Events:
@@ -955,24 +951,21 @@ id — never the filename. Events:
   `fd_exhausted` / …). The raw exception message is never stored (it can echo
   model output); the run is keyed by a hash, never the filename.
 
-To post-mortem a failed run, read the last lines of its trace: the `died_at`
-(or the final `sample` before the trace simply stops) names where and in what
-server state it died. Set `SHREW_TELEMETRY=0` to disable the layer entirely.
+To find why a conversion failed, read the last lines of its trace: the `died_at` line (or the
+last `sample` before the end of the trace) shows where the conversion stopped and the server
+state at that time. Set `SHREW_TELEMETRY=0` to disable the layer entirely.
 Telemetry is advisory — a failure to write it never fails a conversion.
 
 ### Failure handling (large-document resilience)
 
-Three behaviors keep a long conversion honest when things go wrong mid-run:
+When a problem occurs during a long conversion, these rules apply:
 
-- **Circuit-break on a dead backend.** If the model backend (the VLM engine)
-  becomes unreachable, shrew-server does **not** grind through every remaining
-  page and return a misleadingly-successful, mostly-empty document. After
-  `SHREW_BACKEND_DOWN_STREAK` consecutive `transport_error` pages (default
-  `25`) it aborts with **HTTP 503** `{"reason": "model_backend_unavailable"}`.
-  A retry once the backend is healthy converts the whole document. (This is
-  the failure mode of a 3,500-page book on a 12 GB GPU: vLLM's engine OOMs and
-  dies ~2/3 of the way through — size `--max-num-seqs` / `--gpu-memory-utilization`
-  to your VRAM to avoid it.)
+- **The model server does not answer any more.** Then the other pages are **not** converted, and you do not get a mostly
+  empty document as a good result. After `SHREW_BACKEND_DOWN_STREAK` `transport_error` pages
+  one after the other (default `25`), the request ends with **HTTP 503** `{"reason": "model_backend_unavailable"}`.
+  When the model server answers again, convert the document again. (A known
+  cause: a 3,500-page book on a 12 GB GPU. vLLM ran out of memory after about 2/3 of
+  the pages. Set `--max-num-seqs` and `--gpu-memory-utilization` for your VRAM.)
 - **Empty answers for every page.** When the model server is up but gives an
   empty answer for every page, the request ends with **HTTP 422**
   `{"reason": "model_empty_answers"}` (on `/v1/convert/stream`: an `error`
@@ -980,9 +973,8 @@ Three behaviors keep a long conversion honest when things go wrong mid-run:
   count. A document with one such page keeps the file's own text, and the page is
   in `fallback_page_numbers`; without a text of its own (a scan) it is this error
   too. This is
-  not a 5xx: one document can cause it, so a caller should mark that document as
-  failed and go on with the next one. A gateway may also give every 5xx the
-  meaning "cannot be reached".
+  not a 5xx: one document can cause it, so mark that document as failed and continue with
+  the next one. Some gateways give every 5xx the meaning "cannot be reached".
 - **A file with content never gives an empty answer.** When the answer would have
   no text and no picture for another reason (the model gave no usable answer for
   any page, or no text was found in an HTML file), the request ends with **HTTP
@@ -990,11 +982,8 @@ Three behaviors keep a long conversion honest when things go wrong mid-run:
   such as a blank form, is no error: the answer has the picture of the page and
   the note `[Page 1: the model found no text on this page]`. A workbook without a readable sheet is an error
   too. An empty file and a blank scan are no errors.
-- **Readiness fails closed after transport errors.** `/health` keeps a cached
-  readiness stamp so a merely *busy* backend never rejects queued work — but a
-  backend whose socket has gone away (a model-serve swap, an engine crash)
-  used to keep reading `"ok"` from that warm cache while every page came back
-  `transport_error`. After `VLM_TRANSPORT_TRIP` consecutive `transport_error`
+- **Readiness after transport errors.** `/health` keeps a cached readiness stamp, so that a
+  *busy* model server does not cause queued work to be rejected. After `VLM_TRANSPORT_TRIP` consecutive `transport_error`
   pages (default `3`) readiness is *tripped*: the cache is bypassed, the socket
   is re-probed, and if the probe fails `/health` returns **HTTP 503**
   `{"status": "degraded", "transport_errors": {...}}` until a probe succeeds.
@@ -1002,8 +991,8 @@ Three behaviors keep a long conversion honest when things go wrong mid-run:
   `VLM_TRANSPORT_WINDOW_S`, `tripped`) is always present in `/health`. Still:
   after swapping a model serve, prove it with a real `/v1/convert`, not the
   health probe.
-- **Never skip a page.** A page that fails transcription while the backend is
-  healthy (a repetition loop, or output that won't conform after retry) is
+- **Never skip a page.** A page that fails transcription while the model server is
+  healthy (a repetition loop, or an answer in the wrong form after the second attempt) is
   **not** dropped — its rendered page image ships in `images[]` and as an
   inline image reference in the markdown, captioned
   `[Page N: transcription unavailable (<status>)]`. A human can still read the
@@ -1011,13 +1000,13 @@ Three behaviors keep a long conversion honest when things go wrong mid-run:
 - **Second attempt on a repetition loop.** A `repetition_abort` sends the page
   to try 2 — a fresh sample of the same contract (v0.4.0 default). Under the
   v0.3.x greedy ladder, `SHREW_ABORT_REROLL=1` re-runs the **same** first-pass
-  config once before the enforced retry, because greedy decode on a batched
-  backend is not deterministic across batch compositions and a looped page
+  config once before the enforced second attempt, because greedy decode on a batched
+  model server is not deterministic across batch compositions and a looped page
   often decodes clean on a second draw.
 
 ## CLI
 
-The `shrew convert` CLI runs the **legacy multi-stage pipeline** (hence the
+The `shrew convert` CLI is for the **legacy multi-stage pipeline** (hence the
 Qwen examples below) — the structured shrew-ocr-preview pipeline is served
 via `shrew serve` / the API above. `--markdown` prints the assembled markdown
 to stdout.

@@ -450,7 +450,7 @@ def test_contract_sos_root_failure_is_null(caplog):
     client = _TreeClient(fail_root=True)
     with caplog.at_level(logging.ERROR, logger="app.doc_summary"):
         s, report = ds.summarize_via_contract(_pages_3000(), client, doc_id="book")
-    assert s is None and report["status"] == "failed" and "root call failed" in report["error"]
+    assert s is None and report["status"] == "failed" and "the last summary call failed" in report["error"]
     assert any("summary: null" in r.getMessage() for r in caplog.records)
 
 
