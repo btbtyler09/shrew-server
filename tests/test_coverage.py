@@ -146,7 +146,7 @@ def test_a_label_in_a_figure_is_no_lost_text(box):
 
 
 def test_a_drawing_is_not_incomplete():
-    lines = [_placed(f"PMP-{n} 8\"-CW-{n * 3} VLV-{n + 1}", 200, 100 + n) for n in range(100, 140)]
+    lines = [_placed(f"PMP-{n} 8\"-CW-{n * 3} VLV-{n + 1}", 50 + n * 97 % 800, 100 + n) for n in range(100, 140)]
     found = check_page(lines, _with_figure("A drawing of pumps.", [30, 80, 970, 920]))
     assert found.usable and not found.incomplete and found.lines == [] and len(found.labels) == 40
 
@@ -408,7 +408,7 @@ def test_the_same_unit_in_another_form_is_not_named(line, answer):
 
 def test_labels_at_the_edge_of_a_drawing_are_named():
     """Tags of the same kind at the same height on two pages look like a running header."""
-    pages = {n: [_placed(f"P-{n}{row}{column}", 100 + column * 200, y) for row, y in enumerate((90, 110, 500, 890, 930)) for column in range(4)]
+    pages = {n: [_placed(f"P-{n}{row}{column}", 100 + column * 200 + row * 30, y) for row, y in enumerate((90, 110, 500, 890, 930)) for column in range(4)]
              for n in (1, 2)}
     pages[1].append(_placed("Site North, all pumps", 100, 40))      # above the frame
     pages[2].append(_placed("Site North, all pumps", 100, 40))
@@ -589,3 +589,49 @@ def test_a_file_text_without_any_point_names_no_mass_of_numbers():
 def test_the_hidden_text_of_an_old_scan_program_is_not_compared():
     own = ["The flow is 15 gpm in the test.", "Pressure drop 035 psi at the inlet"]
     assert _found(own, "The flow is 1.5 gpm in the test.\nPressure drop 0.35 psi at the inlet", kind="hidden") == []
+
+
+def _in_a_figure(rows, others=(), answer=""):
+    """Lines in the box of a figure: (text, left, right, height)."""
+    lines = [{"text": text, "kind": "body"} for text in FILL]
+    lines += [{"text": text, "kind": "body", "at": [x0, y, x1, y]} for text, x0, x1, y in [*rows, *others]]
+    figure = {"bbox": [[80, 190], [925, 190], [925, 600], [80, 600]], "caption": "Fitting K-values"}
+    chunk = {"title": None, "content": "\n".join([*FILL, answer])}
+    check = check_page(lines, {"semantic_chunks": [chunk], "tables": [], "figures": [figure]})
+    return [line["text"] for line in check.lines if line["sure"]], check.labels
+
+
+CAPTION = ("Fitting K-values", 110, 368, 199)
+ROWS = [("Fitting K each", 108, 549, 217), ("Gate valve, fully open 0.20", 109, 532, 257), ("Check valve, swing 2.00", 109, 532, 277),
+        ("Tee, flow through run 0.40", 108, 532, 298), ("Exit to tank 1.00", 108, 532, 338)]
+
+
+def test_a_table_that_the_model_calls_a_figure_is_added():
+    """Also when its words stand in another table of the page: all rows, in their order."""
+    texts = [row[0] for row in ROWS]
+    assert _in_a_figure(ROWS) == (texts, [])
+    assert _in_a_figure(ROWS, others=[CAPTION, ("7. Segment L01", 110, 264, 608)], answer="7. Segment L01") == (texts, [])
+    assert _in_a_figure(ROWS, answer="Gate valve, fully open 2 0.20 0.4\nCheck valve, swing 0 2.00 0.0\nExit to tank 1.00") == (texts, [])
+
+
+def test_a_table_with_each_cell_as_a_line_keeps_its_rows():
+    cells = [("Fitting", 108, 200, 217), ("Gate valve", 109, 220, 257), ("Check valve", 109, 220, 277), ("Exit", 108, 150, 338)]
+    values = [("K each", 480, 549, 217), ("0.20", 500, 532, 258), ("2.00", 500, 532, 277), ("1.00", 500, 532, 337)]
+    assert _in_a_figure(cells, others=values) == (["Fitting K each", "Gate valve 0.20", "Check valve 2.00", "Exit 1.00"], [])
+
+
+@pytest.mark.parametrize("answer", [
+    "\n".join(row[0] for row in ROWS),
+    "<table><tr><th>Fitting</th><th>K each</th></tr>" + "".join(
+        f"<tr><td>{row[0].rsplit(' ', 1)[0]}</td><td>{row[0].rsplit(' ', 1)[1]}</td></tr>" for row in ROWS[1:]) + "</table>"])
+def test_a_table_that_stands_in_the_answer_too_is_not_added(answer):
+    assert _in_a_figure(ROWS, answer=answer) == ([], [])
+
+
+@pytest.mark.parametrize("rows", [
+    [("0", 90, 92, 550), ("10", 88, 92, 450), ("20", 88, 92, 350), ("30", 88, 92, 250), ("0 5 10 15 20", 100, 900, 590), ("Flow in gpm", 400, 500, 598)],
+    [("Pump P-101", 300, 380, 250), ("Tank T-7", 600, 660, 300), ("Valve V-12", 420, 480, 420), ("To drain", 150, 200, 500)],
+    [("Pump A", 700, 760, 210), ("Pump B", 700, 760, 230)],
+])
+def test_the_labels_of_a_chart_or_a_drawing_stay_labels(rows):
+    assert _in_a_figure(rows) == ([], [row[0] for row in rows])

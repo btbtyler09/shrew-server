@@ -292,7 +292,7 @@ def test_labels_of_a_plot_are_listed_and_not_added(tmp_path):
     page = json.loads(_reply(BODY[:12]))
     # The lines 13 to 16 stand at y = 720 - 24 * i of 792 points, so from 0.45 of the height down.
     page["figures"] = [{"figure_id": "1", "caption": "Flow", "description": "A plot.", "bbox": [60, 440, 900, 560]}]
-    labels = ["Week 4711", "Flow 8155", "20 40 60"]
+    labels = ["Week 4711", "8155", "20 40 60"]
     path = _pdf(tmp_path / "a.pdf", [[*BODY[:12], *labels, "", "", "", DATE]])
     answer = _convert(path, tmp_path, Client(json.dumps(page)))
     log = answer["processing_log"]
@@ -703,3 +703,15 @@ def test_a_page_whose_numbers_cannot_be_compared_is_named(tmp_path):
 def test_the_list_of_pages_without_compared_numbers_is_there_only_when_it_happens(tmp_path):
     log = _convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, Client(_reply(BODY)))["processing_log"]
     assert "numbers_not_compared_pages" not in log
+
+
+def test_a_table_that_the_model_gives_as_a_picture_keeps_its_rows(tmp_path):
+    rows = ["Fitting K each", "Gate valve 0.20", "Check valve 2.00", "Exit to tank 1.00"]
+    reply = json.loads(_reply(BODY))
+    top = 720 - 24 * len(BODY)
+    box = [80, int((792 - top) / 0.792) - 20, 900, int((792 - top + 24 * 3) / 0.792) + 8]
+    reply["figures"] = [{"figure_id": "1", "caption": "K-values", "description": "A data table.", "bbox": box}]
+    pdf = _pdf(tmp_path / "a.pdf", [[*BODY, *rows]])
+    answer = _convert(pdf, tmp_path, Client(json.dumps(reply)))
+    assert [(entry["text"], entry["added"]) for entry in answer["processing_log"]["missing_text"]] == [(row, True) for row in rows]
+    assert all(row in answer["markdown"] for row in rows) and not answer["processing_log"]["picture_text"]

@@ -284,12 +284,41 @@ _SMALL_WORD = re.compile(r"(?<![^\W\d_])[a-z]{3,}(?![^\W\d_])")
 def _is_label(line: dict, boxes: list) -> bool:
     """A line that starts and ends in a figure, and is no sentence. A sentence
     counts as text there too: the model can call a page of text a picture."""
-    at = line.get("at")
-    if not at or len(_SMALL_WORD.findall(line["text"])) >= 4:
-        return False
-    e = _FIGURE_EDGE
-    return any(all(x0 - e <= x <= x1 + e and y0 - e <= y <= y1 + e for x, y in (at[:2], at[2:]))
-               for x0, y0, x1, y1 in boxes)
+    return len(_SMALL_WORD.findall(line["text"])) < 4 and any(_inside(line, box) for box in boxes)
+
+
+def _inside(line: dict, box, e: int = _FIGURE_EDGE) -> bool:
+    x0, y0, x1, y1, at = *box, line.get("at")
+    return bool(at) and all(x0 - e <= x <= x1 + e and y0 - e <= y <= y1 + e for x, y in (at[:2], at[2:]))
+
+
+def _rows_of(lines: list[dict], places: list[int]) -> list[list[int]]:
+    """The lines at the same height are one row, from left to right: a file can have each cell as a line."""
+    rows: list[list[int]] = []
+    for i in sorted(places, key=lambda i: lines[i]["at"][1]):
+        if rows and abs(lines[i]["at"][1] - lines[rows[-1][0]]["at"][1]) <= 4:
+            rows[-1].append(i)
+        else:
+            rows.append([i])
+    return [sorted(row, key=lambda i: lines[i]["at"][0]) for row in rows]
+
+
+def _tables_called_figures(lines: list[dict], figures: list) -> list[list[list[int]]]:
+    """The rows (each a list of places in ``lines``) of each figure whose text stands like a
+    table: three rows or more, and nearly all start at the same left edge and have two words
+    or numbers. The model sometimes gives a table as a picture. An axis has single numbers,
+    and the labels of a drawing start at many places. The caption stands in the answer already."""
+    tables = []
+    for figure in figures:
+        box, caption = envelope(figure.get("bbox")), words(figure.get("caption") or "")
+        inside = [i for i, line in enumerate(lines) if box and line["kind"] in ("body", "once") and _inside(line, box, 3)
+                  and words(line["text"]) != caption]
+        rows = _rows_of(lines, inside)
+        full = [lines[row[0]]["at"][0] for row in rows if sum(len(words(lines[i]["text"])) for i in row) >= 2]
+        in_line = max((sum(abs(x - left) <= _FIGURE_EDGE for x in full) for left in full), default=0)
+        if in_line >= 3 and in_line >= 0.8 * len(rows):
+            tables.append(rows)
+    return tables
 
 
 def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageCheck:
@@ -325,13 +354,24 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer)
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
     found, labels, seen, size, gone, written = [], [], set(), 0, 0, None
+    in_table, lost_rows = set(), {}
+    for table in _tables_called_figures(lines, data.get("figures") or []):
+        in_table.update(i for row in table for i in row)
+        texts = [" ".join(lines[i]["text"] for i in row) for row in table]
+        if 2 * sum(index.state(text) != PRESENT for text in texts) >= len(table):
+            first = min(i for row in table for i in row)       # all rows: a table with holes is worse than one row twice
+            lost_rows |= {i: [] for row in table for i in row} | {first: texts}
     for at, line in enumerate(lines):
         text, kind = line["text"], line["kind"]
+        if at in lost_rows:
+            found += [{"text": row, "sure": True, "at": at} for row in lost_rows[at]]
+            size, gone = size + sum(map(len, lost_rows[at])), gone + sum(map(len, lost_rows[at]))
+            continue
         if only_picture and kind in ("margin", "once") and not _PAGE_NUMBER.search(text):
             kind = "once"
         # In the box of a figure it is a label, also in the place of a header: the tags of
         # two drawings look like a running line, and the title of a drawing stands at its edge.
-        inside = _is_label(line, boxes)
+        inside = at not in in_table and _is_label(line, boxes)
         edge = kind == "margin" and inside
         # Each text once, but a label does not hide a lost line with the same text.
         label = edge or inside and not (only_picture and kind != "white")
