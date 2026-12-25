@@ -767,6 +767,9 @@ Notes on the shape:
   those boxes; `tables` carry both the crop and the model's `html` /
   `flat_text` transcriptions, with `continues`/`continued_by` linking
   cross-page table fragments.
+- In `markdown`, a table stands between the lines that are above and below it on the page, when the
+  file has text and these two lines follow one another in the answer. In all other cases (a scan, a table that goes
+  over a page break, a line that the model wrote in another way), it stands at the end of its page.
 - Chunks carry page provenance (`page`/`pages`) so every chunk traces back to
   its source page(s).
 - `processing_log.gates` reports the serving-gate outcomes per document

@@ -454,6 +454,8 @@ def assemble_document(doc_id, file_path, source, page_results,
                 # v0.5 carries both; the v0.4 response projection ignores them.
                 "description": table.get("description"),
                 "crop_path": None,
+                # See table_place. An answer of the model has no tuple.
+                "between": table["between"] if isinstance(table.get("between"), tuple) else None,
             })
             # Pages of one sheet: the parts of the table are linked both ways.
             group = table.get("group")

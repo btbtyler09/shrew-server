@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, titles, undrawn, word_text
+from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, table_place, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -669,7 +669,8 @@ def synthesize_markdown(doc: dict) -> str:
     page wrapped in ``<page N> ... </page N>`` tags (matching the legacy
     pipeline's output shape). Within each page: its chunks as headed sections
     (verbatim — this is the retrieval-eval'd surface), then its tables (html
-    verbatim, below the caption if no chunk of the page has it), then a ``![caption](img:index)`` reference per figure.
+    verbatim, below the caption if no chunk of the page has it; between the
+    chunks when the file proves the place, see table_place), then a ``![caption](img:index)`` reference per figure.
 
     When a figure's caption already appears as a chunk on the page, the image
     ref drops the redundant caption (``![](img:N)``) rather than printing it a
@@ -688,7 +689,7 @@ def synthesize_markdown(doc: dict) -> str:
     blocks = []
     for page in doc["pages"]:
         p = page["page"]
-        parts = []
+        parts, text_at = [], set()      # text_at: the parts that are text of the page
         for chunk in chunks_by_page.get(p, []):
             fig = placements.get(chunk["chunk_id"])
             if fig is not None:
@@ -704,6 +705,7 @@ def synthesize_markdown(doc: dict) -> str:
                     parts.append(f"## {title}")
                 parts.append(f"![{caption}](img:{fig_index[fig['figure_id']]})")
                 if rest := _beyond_caption(chunk.get("content"), caption):
+                    text_at.add(len(parts))
                     parts.append(rest)
                 continue
             title = chunk.get("title")
@@ -711,14 +713,17 @@ def synthesize_markdown(doc: dict) -> str:
                 parts.append(f"## {title}")
             content = chunk.get("content") or ""
             if content:
+                text_at.add(len(parts))
                 parts.append(content)
         shown = f" {' '.join(coverage.words(' '.join(parts)))} "
         # The text of a text file has its tables already.
+        tables = []
         for t in [] if p in doc.get("exact_pages", ()) else tables_by_page.get(p, []):
             caption = (t.get("caption") or "").strip()
-            if caption and f" {' '.join(coverage.words(caption))} " not in shown:
-                parts.append(caption)
-            parts.append(t["html"])
+            has_caption = not caption or f" {' '.join(coverage.words(caption))} " in shown
+            tables.append((t["html"] if has_caption else f"{caption}\n\n{t['html']}",
+                           t.get("between") if len(t.get("pages") or [p]) == 1 else None))
+        parts = table_place.put([(part, i in text_at) for i, part in enumerate(parts)], tables)
         for f in figures_by_page.get(p, []):
             if f["figure_id"] in placed:
                 continue  # already emitted inline at its placeholder chunk
@@ -1779,6 +1784,10 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
                 titles.mark(pr["data"], page["lines"], not (page["scan"] or page.get("picture")))
             except Exception as e:  # noqa: BLE001 - then the titles count as not checked
                 logger.warning("the titles of page %d are not checked: %s", pr["page"], type(e).__name__)
+            try:
+                table_place.mark(pr["data"], page["lines"])
+            except Exception as e:  # noqa: BLE001 - then the tables stand at the end of the page
+                logger.warning("the place of the tables of page %d is not known: %s", pr["page"], type(e).__name__)
 
     missing: list[dict] = []
     labels: list[dict] = []
