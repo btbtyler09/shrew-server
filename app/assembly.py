@@ -290,8 +290,8 @@ def _rowappend_html(prev: dict, nxt: dict) -> str:
         head += 1
     nrows = nrows[head:]
 
-    # Append into the same section the last row lives in (tbody if present).
-    anchor = ptable.find("tbody") or ptable
+    # Append into the part that the last row lives in, but never into the head.
+    anchor = prows[-1].parent if prows and prows[-1].parent.name != "thead" else ptable.find("tbody") or ptable
     if nrows:
         # A joined cell that reaches over the end of the page would move the rows of the next one.
         last = [row for row in prows if row.parent is anchor]

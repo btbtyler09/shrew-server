@@ -345,6 +345,21 @@ def test_joined_cell_inside_a_piece_stays_as_it_is():
     assert lines == ["A | P1 | 1", " | P2 | 2", "B | P3 | 3", " | P4 | 4"] and html.count('rowspan="2"') == 2
 
 
+@pytest.mark.parametrize("last", ["tbody", "tfoot"])
+def test_rows_of_the_next_page_stand_after_the_last_part_of_the_table(last):
+    head = "<thead><tr><th>Group</th><th>Part</th><th>Flow</th></tr></thead>"
+    one = f"<table>{head}<tbody>{_tr('A', 'P1', '1')}</tbody><{last}>{_tr(_over(3), 'P2', '2')}</{last}></table>"
+    out = stitch_tables([_tbl(1, html=one), _tbl(2, html="<table>" + _tr("B", "P3", "3") + _tr("B", "P4", "4") + "</table>")])
+    assert out[0]["flat_text"].split("\n")[1:] == ["A | P1 | 1", "A | P2 | 2", "B | P3 | 3", "B | P4 | 4"]
+
+
+def test_rows_of_the_next_page_do_not_go_into_the_head():
+    for one in ("<table><thead><tr><th>Part</th><th>Flow</th></tr></thead></table>",
+                "<table><thead><tr><th>Part</th><th>Flow</th></tr></thead><tbody></tbody></table>"):
+        out = stitch_tables([_tbl(1, html=one), _tbl(2, html="<table>" + _tr("P1", "1") + "</table>")])
+        assert out[0]["html"].index("</thead>") < out[0]["html"].index("P1")
+
+
 def test_cut_holds_over_three_pages():
     page = [_tbl(1, html="<table><tr><th>Group</th><th>Part</th></tr>" + _tr(_over(5), "P1") + "</table>"),
             _tbl(2, html="<table>" + _tr("B", "P2") + _tr(_over(7, "C"), "P3") + "</table>"),
