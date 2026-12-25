@@ -815,6 +815,10 @@ Notes on the shape:
     (at most 20,000 labels and 2 million characters; `picture_text_lines` is the full count). 20,000 labels make
     the answer about 0.6 MB larger, and at most about 6.5 MB: a program with a limit on the size of an answer must
     know this. The labels are not lost text and are not added. A whole sentence inside a figure counts as text.
+    **Tags in circles:** in a piping drawing the letters often stand above the number in one circle, "XV" above
+    "2207". Such a tag has one more entry, `XV-2207`, after the labels of its page. The two pieces stay as they are.
+    Only 2 to 5 capital letters above 2 to 5 digits (one letter can follow: `306A`) in a closed circle without
+    other text are joined. In a diamond, a square, or with a third line, the pieces are not joined.
     **A table that the model gives as a picture** keeps its rows: when the text in the box of a figure stands like a
     table (three rows or more with the same left edge, each with two words or numbers), its rows are added to the
     end of the page.

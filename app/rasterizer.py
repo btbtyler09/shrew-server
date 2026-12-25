@@ -9,8 +9,10 @@ Text-family inputs (txt/md/rtf/html/csv/eml/msg, plus spreadsheets) bypass
 this module entirely — see text_extract.py and spreadsheet_extract.py.
 """
 
+import bisect
 import errno
 import logging
+import math
 import multiprocessing
 import os
 import re
@@ -715,6 +717,106 @@ _SCRAMBLED = 0.125
 _RIGHT_TO_LEFT = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
 
 
+# A tag in the circle of an instrument: the letters stand above the number.
+_TAG_LETTERS, _TAG_NUMBER = re.compile(r"[A-Z]{2,5}"), re.compile(r"\d{2,5}[A-Z]?")
+
+
+def _upright(x: float, y: float, turn: int) -> tuple[float, float]:
+    """A point of the page, in points, as the page is shown (y grows upwards)."""
+    return {0: (x, y), 90: (y, -x), 180: (-x, -y), 270: (-y, x)}[turn]
+
+
+def _circles(page) -> list[tuple[float, float, float]]:
+    """(x, y, radius) of each closed circle of 8 to 150 points: one curve, two half circles or many short lines."""
+    from ctypes import c_float
+    raw, turn = pypdfium2.raw, page.get_rotation()
+    angles: dict[tuple, list[float]] = {}               # circle or half circle -> where its points lie on it
+    near: dict[tuple, list[tuple]] = {}                 # the same circles by place, 20 points wide
+    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH]):
+        x0, y0, x1, y1 = obj.get_bounds()
+        small, large = sorted((x1 - x0, y1 - y0))
+        count = raw.FPDFPath_CountSegments(obj.raw)
+        if not 8 < large < 150 or small < 0.4 * large or not 3 < count < 200:
+            continue
+        matrix, points, longest, curve = obj.get_matrix(), [], 0.0, 0
+        for n in range(count):
+            segment, x, y = raw.FPDFPath_GetPathSegment(obj.raw, n), c_float(), c_float()
+            kind = raw.FPDFPathSegment_GetType(segment)
+            curve += kind == raw.FPDF_SEGMENT_BEZIERTO
+            if kind == raw.FPDF_SEGMENT_BEZIERTO and curve % 3:
+                continue                                # the first two points of a curve do not lie on it
+            raw.FPDFPathSegment_GetPoint(segment, x, y)
+            point = matrix.on_point(x.value, y.value)
+            if kind == raw.FPDF_SEGMENT_LINETO and points:
+                longest = max(longest, math.dist(points[-1], point))
+            points.append(point)
+        # In a circle and in a half circle, the point that is most far from the first one is opposite to it.
+        other = max(points, key=lambda q: math.dist(points[0], q))
+        middle = ((points[0][0] + other[0]) / 2, (points[0][1] + other[1]) / 2)
+        radius = math.dist(points[0], other) / 2
+        if longest > 0.55 * radius or any(abs(math.dist(q, middle) - radius) > 0.05 * radius for q in points):
+            continue
+        around = [math.atan2(q[1] - middle[1], q[0] - middle[0]) for q in points]
+        here, column, row = (*middle, radius), middle[0] // 20, middle[1] // 20
+        same = next((c for i in (-1, 0, 1) for k in (-1, 0, 1) for c in near.get((column + i, row + k), [])
+                     if math.dist(c, here) < 0.1 * radius), None)
+        if same is None:
+            same = here
+            near.setdefault((column, row), []).append(here)
+        angles.setdefault(same, []).extend(around)
+    closed = []
+    for (x, y, radius), around in angles.items():
+        around = sorted(around)
+        if max(b - a for a, b in zip(around, [*around[1:], around[0] + 2 * math.pi])) < 1.8:      # a quarter is 1.57
+            closed.append((*_upright(x, y, turn), radius))
+    return closed
+
+
+def _drawing_tags(page, textpage, is_shown) -> list[str]:
+    """"XV-2207" for "XV" above "2207" in one closed circle, each tag once.
+
+    A wrong tag is worse than a tag in two pieces, so the circle must have these two
+    words and no other. ``is_shown``: the reader sees the character with this index."""
+    from ctypes import c_double
+    circles = _circles(page)
+    if not circles:
+        return []
+    raw, turn = pypdfium2.raw, page.get_rotation()
+    words: list[list] = []                              # [text, left, bottom, right, top], as the page is shown
+    current = None
+    for index in range(textpage.count_chars()):
+        char = chr(raw.FPDFText_GetUnicode(textpage, index) or 32)
+        if not char.strip() or not is_shown(index):
+            current = None
+            continue
+        x0, x1, y0, y1 = (c_double() for _ in range(4))
+        raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
+        (a, b), (c, d) = _upright(x0.value, y0.value, turn), _upright(x1.value, y1.value, turn)
+        a, b, c, d = min(a, c), min(b, d), max(a, c), max(b, d)
+        height = d - b
+        if current and abs(b - current[2]) < 0.5 * height and -0.5 * height < a - current[3] < 0.6 * height:
+            current[0] += char
+            current[2:] = [min(b, current[2]), c, max(d, current[4])]
+        else:
+            current = [char, a, b, c, d]
+            words.append(current)
+    # Bold text can stand in the file twice at the same place.
+    places = {(text, round(a + c), round(b + d)): ((a + c) / 2, (b + d) / 2, d - b, text) for text, a, b, c, d in words}
+    in_order = sorted(places.values())
+    tags = []
+    for x, y, radius in circles:
+        first, last = bisect.bisect_left(in_order, (x - radius,)), bisect.bisect_right(in_order, (x + radius,))
+        inside = sorted((w for w in in_order[first:last] if math.dist(w[:2], (x, y)) < radius), key=lambda w: -w[1])
+        if len(inside) != 2:
+            continue
+        (ax, ay, a_height, letters), (bx, by, b_height, number) = inside
+        if (_TAG_LETTERS.fullmatch(letters) and _TAG_NUMBER.fullmatch(number)
+                and max(abs(ax - x), abs(bx - x)) < 0.35 * radius
+                and radius < 1.6 * (ay - by + (a_height + b_height) / 2)):
+            tags.append((-y, x, f"{letters}-{number}"))
+    return list(dict.fromkeys(tag for _, _, tag in sorted(tags)))
+
+
 def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     """{page: {"scan", "picture", "lines"}}: the lines of the text layer, each with
     ``kind``: "body", "margin" (running header or footer place), "white" (white
@@ -727,8 +829,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     "covered": it lies over a part of the text; these lines are "hidden". A picture that was drawn before the text is a background:
     the text on it is what the reader sees. "picture": there is a picture of that
     size at all. It can be a scan with a stamp, so the text is perhaps not all
-    that the page says."""
-    import math
+    that the page says. "tags": see _drawing_tags."""
     from ctypes import c_double, c_uint, c_void_p, cast
     raw = pypdfium2.raw
     out: dict[int, dict] = {}
@@ -812,10 +913,15 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                                           "scrambled": scrambled(current),
                                           "at": [round(1000 * v) for v in (*spot(first), *spot(last))]})
                         current, first = [], None
+                    try:
+                        tags = _drawing_tags(page, textpage, lambda i: kind(i) != "hidden" and not (over and covered(i)))
+                    except Exception as e:  # noqa: BLE001 - the pieces of the tags are there
+                        logger.warning("tags in circles: page %d: %s", number, type(e).__name__)
+                        tags = []
                 finally:
                     textpage.close()
                 seen = any(line["kind"] in ("body", "once") for line in lines)
-                out[number] = {"scan": behind > 0 and not seen, "covered": behind > 0, "picture": picture, "lines": lines}
+                out[number] = {"scan": behind > 0 and not seen, "covered": behind > 0, "picture": picture, "lines": lines, "tags": tags}
             finally:
                 page.close()
         return out

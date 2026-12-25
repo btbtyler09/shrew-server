@@ -1681,6 +1681,15 @@ def _still_short(page: dict, data: dict, added: list[dict]) -> bool:
     return check.incomplete or not check.usable
 
 
+def _joined_tags(pr: dict, source: dict[int, dict], labels: list[str]) -> list[str]:
+    """Tags from the circles of a drawing that are not in the answer in one piece."""
+    page = source.get(pr["page"]) or {}
+    if page.get("scan") or not page.get("tags"):
+        return []
+    text = "\n".join([coverage.page_text(pr.get("data") or {}), *labels])
+    return [tag for tag in page["tags"] if not re.search(rf"(?<!\w){tag.replace('-', '[- ]?')}(?!\w)", text)]
+
+
 def _first_labels(labels: list[dict]) -> list[dict]:
     room, kept = _PICTURE_TEXT_MAX_CHARS, []
     for label in labels[:_PICTURE_TEXT_MAX]:
@@ -1772,7 +1781,11 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
                 logger.warning("the titles of page %d are not checked: %s", pr["page"], type(e).__name__)
 
     missing: list[dict] = []
-    labels = [{"page": n, "text": text} for n, check in checks.items() for text in check.labels]
+    labels: list[dict] = []
+    for pr in page_results:
+        n = pr["page"]
+        found = checks[n].labels if n in checks else []
+        labels += [{"page": n, "text": text} for text in [*found, *_joined_tags(pr, source, found)]]
     chunks: list[dict] = []
     short: list[int] = []
     for pr in page_results:
