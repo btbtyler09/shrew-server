@@ -592,3 +592,106 @@ def test_documents_that_are_cancelled_at_their_start_leave_nothing(api_client, m
                                                             if not name.endswith(".lease")], msg="no lease file")
     _wait_until(lambda: not [p for taken in kept for p in taken[:2] if os.path.exists(p)], msg="no upload")
     assert len(kept) > 50
+
+
+# ── first come, first served ───────────────────────────────────────────────
+
+
+class _InTurn:
+    """Stands in for run_structured_pipeline. The width of the picture is the number of the document.
+    Document 0 holds the only place until ``go``; ``bad`` documents fail."""
+
+    def __init__(self, bad=()):
+        self.order, self.go, self.bad = [], threading.Event(), bad
+
+    def __call__(self, tmp_path, output_dir, config, progress=None, **kwargs):
+        with Image.open(tmp_path) as picture:
+            number = picture.width - 400
+        self.order.append(number)
+        if number == 0:
+            assert self.go.wait(60)
+        time.sleep(0.02)
+        if number in self.bad:
+            raise ValueError("this document fails")
+        return PipelineResult("# ok", {}, {"total_pages": 1})
+
+
+def _numbered(number):
+    buf = io.BytesIO()
+    Image.new("RGB", (400 + number, 500), "white").save(buf, format="PNG")
+    return {"file": ("doc.png", buf.getvalue(), "image/png")}
+
+
+async def _arrive(client, fake, routes):
+    """One document after the other: the next one comes when the one before waits for its place."""
+    documents = []
+    for number, route in enumerate(routes):
+        documents.append(asyncio.ensure_future(client.post(route, files=_numbered(number))))
+        for _ in range(200):
+            counts = (await client.get("/health")).json()["concurrency"]["conversions"]
+            if counts["running"] == 1 and counts["queued"] == number and (number or fake.order):
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.12)
+    return documents
+
+
+_C, _S = "/v1/convert", "/v1/convert/stream"
+
+
+@pytest.mark.parametrize("routes", [[_C] * 9, [_S] * 9, [_C, _C, _S, _C, _S, _S, _C, _S, _C]],
+                         ids=["convert", "stream", "both"])
+def test_the_document_that_waits_longest_gets_the_next_place(api_client, monkeypatch, routes):
+    fake = _InTurn()
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def ask(client):
+        documents = await _arrive(client, fake, routes)
+        fake.go.set()
+        return await asyncio.gather(*documents)
+    (answers,), _ = _ask_together([ask])
+    assert [a.status_code for a in answers] == [200] * len(routes)
+    assert fake.order == list(range(len(routes)))
+
+
+def test_documents_that_leave_or_fail_do_not_hold_the_line(api_client, monkeypatch):
+    """1 is the first in line when its client leaves, 4 stands in the middle, and 8 is the last; 3 fails."""
+    fake = _InTurn(bad=(3,))
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def ask(client):
+        documents = await _arrive(client, fake, [_C, _C, _S, _C, _S, _C, _S, _C, _C])
+        for number in (1, 4, 8):
+            documents[number].cancel()
+        await asyncio.gather(*(documents[n] for n in (1, 4, 8)), return_exceptions=True)
+        await asyncio.sleep(0.5)
+        fake.go.set()
+        return await asyncio.gather(*(documents[n] for n in (0, 2, 3, 5, 6, 7)))
+    (answers,), _ = _ask_together([ask])
+    assert [a.status_code for a in answers] == [200, 200, 500, 200, 200, 200]
+    assert fake.order == [0, 2, 3, 5, 6, 7]
+    _wait_until(lambda: _conversions(api_client) == {"running": 0, "queued": 0}, msg="no document")
+    assert api_client.post("/v1/convert", files=_numbered(9)).status_code == 200
+
+
+def test_a_document_whose_files_cannot_be_deleted_does_not_hold_the_line(api_client, monkeypatch):
+    """The client of the first document in line leaves, and the disk stands still: the next one gets the place."""
+    fake, disk, remove = _InTurn(), threading.Event(), server_module._remove
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def ask(client):
+        documents = await _arrive(client, fake, [_C, _S, _C])
+        monkeypatch.setattr(server_module, "_remove", lambda *a: disk.wait(20) and remove(*a))
+        documents[1].cancel()
+        await asyncio.sleep(0.5)
+        fake.go.set()
+        for _ in range(100):
+            if fake.order == [0, 2]:
+                break
+            await asyncio.sleep(0.05)
+        order = list(fake.order)
+        disk.set()
+        await asyncio.gather(*documents, return_exceptions=True)
+        return order
+    (order,), _ = _ask_together([ask])
+    assert order == [0, 2]

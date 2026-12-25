@@ -223,6 +223,33 @@ def prune_stale() -> None:
     snapshot(prune=True)
 
 
+class WaitingLine:
+    """The documents of this worker that wait for a place, in the order of arrival.
+
+    Only the first in line may take a place, so nobody is overtaken. A place is
+    never handed to a waiting document: one that is gone cannot keep it. Who joins
+    must leave in a ``finally``, else all documents behind it wait for ever."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._line: list[object] = []
+
+    def join(self) -> object:
+        ticket = object()
+        with self._lock:
+            self._line.append(ticket)
+        return ticket
+
+    def is_first(self, ticket: object) -> bool:
+        with self._lock:
+            return bool(self._line) and self._line[0] is ticket
+
+    def leave(self, ticket: object) -> None:
+        with self._lock:
+            if ticket in self._line:
+                self._line.remove(ticket)
+
+
 # ── cross-process VLM slot gate ─────────────────────────────────────────────
 # VLM_CONCURRENCY must bound in-flight VLM calls across ALL uvicorn workers —
 # the model server has a fixed number of serving slots, and N spawned workers

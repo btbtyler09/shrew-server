@@ -173,9 +173,16 @@ async def _is_ready(vlm, wait_s: float | None = None) -> bool:
 # (Until v0.3.7 the two routes had separate semaphores of the same size, so
 # the real per-worker cap was 2x PIPELINE_CONCURRENCY.)
 _pipeline_gate: Optional[threading.Semaphore] = None
+# First come, first served: only the first document in this line may take a place.
+_waiting_line = _leases.WaitingLine()
+_LOOK_S = 0.1       # how often a waiting document looks if it is its turn
 # Context length the VLM is actually serving, read from /v1/models at startup.
 # None means the probe failed; the configured constant is used as a fallback.
 _served_max_model_len: Optional[int] = None
+
+
+def _take_place(ticket: object) -> bool:
+    return _waiting_line.is_first(ticket) and _pipeline_gate.acquire(blocking=False)
 
 
 # ── Lifespan ─────────────────────────────────────────────────────────────────
@@ -949,11 +956,15 @@ async def convert(
         loop. Returns False if cancelled while queued. The wait must not hold a
         thread: with more waiting documents than threads in the common pool, the
         document whose turn it is found no thread, and the server stood still."""
-        while not _pipeline_gate.acquire(blocking=False):
-            if progress.is_cancelled():
-                return False
-            await asyncio.sleep(0.1)
-        return True
+        ticket = _waiting_line.join()
+        try:
+            while not _take_place(ticket):
+                if progress.is_cancelled():
+                    return False
+                await asyncio.sleep(_LOOK_S)
+            return True
+        finally:
+            _waiting_line.leave(ticket)
 
     # The watcher covers the QUEUED phase too: a disconnect or deadline while
     # waiting for capacity must release the slot, not hold it.
@@ -1140,11 +1151,16 @@ async def convert_stream(
     progress = ProgressReporter()
     kept: list[str] = []
     def run_in_thread():
-        while not _pipeline_gate.acquire(timeout=0.25):
-            if progress.is_cancelled():     # the client left before its turn
-                _remove(tmp_path, output_dir, lease)
-                progress.sentinel()
-                return
+        ticket = _waiting_line.join()
+        try:
+            while not (has_place := _take_place(ticket)) and not progress.is_cancelled():
+                time.sleep(_LOOK_S)
+        finally:
+            _waiting_line.leave(ticket)
+        if not has_place:                   # the client left before its turn
+            _remove(tmp_path, output_dir, lease)
+            progress.sentinel()
+            return
         # From here on this thread holds a place for documents. Nothing may stand
         # between the place and the `try` whose `finally` gives it back.
         trace, trace_status = _tel.NullTrace(), "done"

@@ -15,6 +15,7 @@
 - **A last look before the answer.** After the pages are joined, all their words are counted once more in the finished document, also for scans. Text that a step lost is added at the end of its page and named in `lost_in_document`; a title of a scan is only named. Before, the caption of the second piece of a joined table was lost without a word.
 - **A lost result is added, not only named.** A line with a formula was never added to the page, because a formula can be written in many ways. Now a line such as `Q = 0.16617 m^3/s` is added when its number (4 digits or more) is not on the page. A formula that is missing directly beside a lost line is added too.
 - **A page that has its text is not called incomplete.** `incomplete_pages` was decided before the missing lines were added, so it also named pages whose text was whole after that. Now the finished page is counted. The page stays in `fallback_page_numbers`, because the added lines stand at its end.
+- **First come, first served.** When all places (`PIPELINE_CONCURRENCY`) were taken, the next free place went to a waiting document by chance, in v0.6.1 too. So a small file could be overtaken again and again and wait for minutes. Now the document that waits longest is next, for `/v1/convert` and `/v1/convert/stream` together. This holds for each worker process.
 - **The progress events of `/v1/convert/stream`** have two new fields while pages are read: `pages_done` and `total_pages`.
 
 ## v0.6.3 — not released
