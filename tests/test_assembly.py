@@ -151,6 +151,69 @@ def test_flat_text_linearizes_rows():
     assert table_flat_text(html, "Parts list") == "Parts list\nName | Qty\nbolt | 4"
 
 
+# ── a joined cell keeps its places, so each value stays under its heading ────
+
+def _flat(*rows):
+    return table_flat_text("<table>" + "".join(f"<tr>{r}</tr>" for r in rows) + "</table>", None).split("\n")
+
+
+HEAD4 = "<th>Code</th><th>Name</th><th>North</th><th>South</th>"
+
+
+def test_flat_text_cell_over_two_columns():
+    assert _flat(HEAD4, '<td colspan="2">Subtotal</td><td>21</td><td>22</td>') == [
+        "Code | Name | North | South", "Subtotal |  | 21 | 22"]
+
+
+def test_flat_text_cell_over_two_rows():
+    assert _flat(HEAD4, '<td rowspan="2">B1</td><td>Valve</td><td>31</td><td>32</td>',
+                 "<td>Tank</td><td>41</td><td>42</td>", "<td>C1</td><td>Pipe</td><td>51</td><td>52</td>")[1:] == [
+        "B1 | Valve | 31 | 32", " | Tank | 41 | 42", "C1 | Pipe | 51 | 52"]
+
+
+def test_flat_text_cell_over_two_columns_and_two_rows():
+    assert _flat(HEAD4, '<td>A1</td><td colspan="2" rowspan="2">closed</td><td>12</td>',
+                 "<td>A2</td><td>22</td>", "<td>A3</td><td>x</td><td>31</td><td>32</td>")[1:] == [
+        "A1 | closed |  | 12", "A2 |  |  | 22", "A3 | x | 31 | 32"]
+
+
+def test_flat_text_two_joined_cells_above_one_row():
+    assert _flat('<th rowspan="2">Part</th><th colspan="2">Flow</th><th rowspan="2">Note</th>',
+                 "<th>min</th><th>max</th>", "<td>P1</td><td>3</td><td>4</td><td>ok</td>") == [
+        "Part | Flow |  | Note", " | min | max", "P1 | 3 | 4 | ok"]
+
+
+def test_flat_text_joined_cell_at_the_end_adds_nothing():
+    assert _flat(HEAD4, '<td colspan="4">Pumps</td>', '<td>A1</td><td>Pump</td><td colspan="2">none</td>')[1:] == [
+        "Pumps", "A1 | Pump | none"]
+
+
+def test_flat_text_empty_cells_stay():
+    assert _flat(HEAD4, "<td>C1</td><td></td><td></td><td>52</td>", "<td>C2</td><td>x</td><td></td><td></td>")[1:] == [
+        "C1 |  |  | 52", "C2 | x |  | "]
+
+
+def test_flat_text_joined_head_does_not_reach_into_the_body():
+    html = ('<table><thead><tr><th rowspan="3">Part</th><th>Qty</th></tr></thead>'
+            "<tbody><tr><td>bolt</td><td>4</td></tr></tbody></table>")
+    assert table_flat_text(html, None) == "Part | Qty\nbolt | 4"
+
+
+@pytest.mark.parametrize("number", ["0", "-2", "", "two", "²", "1.5", "2;3"])
+def test_flat_text_a_span_that_is_no_number_is_one(number):
+    assert _flat(HEAD4, f'<td colspan="{number}" rowspan="{number}">A1</td><td>Pump</td><td>11</td><td>12</td>',
+                 "<td>A2</td><td>Tank</td><td>21</td><td>22</td>")[1:] == ["A1 | Pump | 11 | 12", "A2 | Tank | 21 | 22"]
+
+
+def test_flat_text_a_large_span_does_not_make_a_large_text():
+    big = "9" * 5000
+    assert _flat(f'<td colspan="{big}" rowspan="{big}">A</td><td>B</td>', "<td>C</td>") == [
+        "A" + " | " * 100 + "B", " | " * 100 + "C"]
+    row = f'<td colspan="{big}" rowspan="{big}">x</td>' * 300
+    lines = _flat(row, *["<td>y</td>"] * 300)
+    assert max(map(len, lines)) < 1500 and lines[0].count("x") == 300 and lines[-1].endswith("y")
+
+
 def test_assemble_document_produces_crops_and_hires_px(tmp_path):
     hires_path = tmp_path / "p1.png"
     Image.new("RGB", (2000, 1000)).save(hires_path)
@@ -205,6 +268,15 @@ def test_true_continuation_merges_rows_and_pages():
     assert t["table_id"] == "d_p1_t1"
     assert "<td>3</td>" in t["html"] and "<td>1</td>" in t["html"]
     assert "3 | 4" in t["flat_text"]
+
+
+def test_joined_cell_at_the_page_break_keeps_its_places():
+    prev = _tbl(1, html="<table><tr><th>Code</th><th>Name</th><th>Qty</th></tr>"
+                        '<tr><td colspan="2">Subtotal</td><td>5</td></tr></table>')
+    nxt = _tbl(2, html='<table><tr><td colspan="2">Total</td><td>9</td></tr></table>')
+    out = stitch_tables([prev, nxt])
+    assert len(out) == 1
+    assert out[0]["flat_text"].split("\n") == ["Code | Name | Qty", "Subtotal |  | 5", "Total |  | 9"]
 
 
 def test_repeated_header_row_is_dropped():

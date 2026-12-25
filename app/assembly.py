@@ -48,23 +48,52 @@ def crop_bbox(hires_img, bbox, *, min_area_frac: float = 0.015):
     return hires_img.crop((int(left), int(upper), int(right), int(lower)))
 
 
+# A joined cell takes places only in the first 100 columns. The number comes from the
+# model or from a file, and colspan="1000000" must not make a million places.
+_MAX_COLUMNS = 100
+
+
+def _span(cell, name: str) -> int:
+    """colspan or rowspan of a cell. Not a number, or 0: 1."""
+    value = str(cell.get(name, "")).strip()
+    return max(1, int(value[:9])) if value.isdecimal() else 1
+
+
+def _placed_rows(rows):
+    """The cell texts of each row, with "" for each place that a joined cell takes
+    to the right of its text or in the rows below. A joined cell stays in its part
+    of the table (head or body). Places at the end of a row are left out."""
+    part, taken = None, {}  # column -> rows, from this one, that a cell above takes
+    for row in rows:
+        if row.parent is not part:
+            part, taken = row.parent, {}
+        texts, column = [], 0
+        below = {c: n - 1 for c, n in taken.items() if n > 1}
+        for cell in row.find_all(["th", "td"]):
+            while column in taken:
+                column += 1
+            texts += [""] * (column - len(texts)) + [_WS.sub(" ", cell.get_text()).strip()]
+            end = max(column + 1, min(column + _span(cell, "colspan"), _MAX_COLUMNS))
+            height = _span(cell, "rowspan")
+            if height > 1 and column < _MAX_COLUMNS:
+                below.update(dict.fromkeys(range(column, end), height - 1))
+            column = end
+        taken = below
+        yield texts
+
+
 def table_flat_text(html: str, caption) -> str:
     """Linearize a table's HTML (+ optional caption) into plain text.
 
     First line (if caption is truthy) is the caption; one line per <tr>
     follows, with th/td cell texts joined by " | ", all whitespace
-    normalized (collapsed internal runs, stripped).
+    normalized (collapsed internal runs, stripped). A joined cell keeps its
+    places, so that each value stands under its heading.
     """
     lines = []
     if caption:
         lines.append(_WS.sub(" ", caption).strip())
-
-    soup = BeautifulSoup(html, "html.parser")
-    for row in soup.find_all("tr"):
-        cells = row.find_all(["th", "td"])
-        cell_texts = [_WS.sub(" ", cell.get_text()).strip() for cell in cells]
-        lines.append(" | ".join(cell_texts))
-
+    lines += [" | ".join(texts) for texts in _placed_rows(BeautifulSoup(html, "html.parser").find_all("tr"))]
     return "\n".join(lines)
 
 
