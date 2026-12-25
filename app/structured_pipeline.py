@@ -1675,6 +1675,12 @@ def _use_own_text(pr: dict, text: str) -> None:
               data=cell_pages.text_page(text), page_image=True)
 
 
+def _still_short(page: dict, data: dict, added: list[dict]) -> bool:
+    """With the added lines too, the page has less than half of the file's text. A check that fails proves nothing: True."""
+    check = _compare(page, {**data, "semantic_chunks": [*(data.get("semantic_chunks") or []), *added]})
+    return check.incomplete or not check.usable
+
+
 def _first_labels(labels: list[dict]) -> list[dict]:
     room, kept = _PICTURE_TEXT_MAX_CHARS, []
     for label in labels[:_PICTURE_TEXT_MAX]:
@@ -1691,7 +1697,8 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
 
     - A page that has less than half of the text is asked for once more
       (``ask_again``), and the better answer is used. When it is still incomplete,
-      it is named in ``incomplete_pages`` and with the fallback pages.
+      it is named with the fallback pages. ``incomplete_pages`` names it only when
+      it has less than half of the text after the lines are added, too.
     - A failed page of a PDF with good text gets that text, but not when a picture
       covers the page: a stamp on a scan must not stand for the page.
     - A block of a text file that stays incomplete gets the text of the file.
@@ -1767,6 +1774,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     missing: list[dict] = []
     labels = [{"page": n, "text": text} for n, check in checks.items() for text in check.labels]
     chunks: list[dict] = []
+    short: list[int] = []
     for pr in page_results:
         n, check = pr["page"], checks.get(pr["page"])
         if check is None:
@@ -1776,13 +1784,19 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
             # The block is exact and in order: better than a short answer with lines after it.
             pr.update(status="file_text", source="file_text", model_status="incomplete",
                       data=cell_pages.text_page(pr["block"]))
+            if _still_short(source[n], pr["data"], []):
+                short.append(n)
             continue
         if is_text:
+            if check.incomplete:
+                short.append(n)
             continue                        # its text comes from the file (exact_text): nothing is missing
         sure = [line["text"] for line in check.lines if line["sure"]] if add else []
         if sure:
             chunks.append({"chunk_id": f"p{n}_added", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
                            "content": "\n\n".join(sure), "keywords": [], "section_type": "other"})
+        if check.incomplete and _still_short(source[n], pr["data"], chunks[-1:] if sure else []):
+            short.append(n)
         missing += [{"page": n, "text": line["text"], "added": add and line["sure"],
                      **({"numbers": line["numbers"]} if line.get("numbers") else {})} for line in check.lines]
     letters_report = {}
@@ -1812,7 +1826,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
         "missing_text_lines": len(missing),
         "picture_text": _first_labels(labels),
         "picture_text_lines": len(labels),
-        "incomplete_pages": [n for n, c in checks.items() if c.incomplete],
+        "incomplete_pages": short,
         "not_compared_pages": [n for n, c in checks.items() if not c.usable or (source.get(n) or {}).get("covered")],
     }, chunks
 

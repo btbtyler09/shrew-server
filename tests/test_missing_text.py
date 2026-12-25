@@ -105,17 +105,39 @@ def test_an_incomplete_page_is_asked_for_again_and_the_better_answer_is_used(tmp
     assert log["pages"][0]["asked_again"] is True and log["pages"][0]["model_calls"] == 2
 
 
-@pytest.mark.parametrize("lines", [BODY[:4], []])
-def test_a_page_that_stays_incomplete_is_visible_and_has_the_text(tmp_path, lines):
+@pytest.mark.parametrize("lines, short", [
+    (BODY[:4], [1]),                # the words of the other lines are in the answer too: they are named, not added
+    ([], [])])                      # all lines are added: the document has the text of the page
+def test_a_page_with_a_poor_answer_is_visible_and_named_only_while_it_is_short(tmp_path, lines, short):
     client = Client(_reply(lines))
     answer = _convert(_pdf(tmp_path / "a.pdf", [[*BODY, DATE]]), tmp_path, client)
     log = answer["processing_log"]
     assert len(client.seeds) == 2
-    assert log["incomplete_pages"] == [1] and log["fallback_page_numbers"] == [1]
+    # The model's answer was too short, so the page is no normal page. But the document has its text.
+    assert log["fallback_page_numbers"] == [1] and log["pages"][0]["incomplete"] is True
+    assert log["incomplete_pages"] == short
     assert log["not_compared_pages"] == [] and log["failed_pages"] == 0
     assert DATE in answer["markdown"]
     named = {m["text"] for m in log["missing_text"]}
     assert all(line in answer["markdown"] or line in named for line in BODY)
+
+
+def test_a_page_that_stays_short_in_the_document_is_named(tmp_path, monkeypatch):
+    turned = [" ".join(reversed(line.split())) for line in BODY]        # doubtful lines: nothing is added
+    log = _convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, Client(_reply(turned)))["processing_log"]
+    assert not any(m["added"] for m in log["missing_text"])
+    assert log["incomplete_pages"] == [1] and log["fallback_page_numbers"] == [1]
+    monkeypatch.setenv("SHREW_MISSING_TEXT", "report")                   # the lines are named, not added
+    log = _convert(_pdf(tmp_path / "b.pdf", [BODY]), tmp_path, Client(_reply(BODY[:4])))["processing_log"]
+    assert log["incomplete_pages"] == [1] and log["fallback_page_numbers"] == [1]
+
+
+def test_only_the_short_page_of_two_is_named(tmp_path):
+    turned = [" ".join(reversed(line.split())) for line in BODY]
+    client = Client(_reply([]), _reply(turned), _reply([]), _reply(turned))
+    log = _convert(_pdf(tmp_path / "a.pdf", [BODY, BODY]), tmp_path, client)["processing_log"]
+    assert {m["page"] for m in log["missing_text"] if m["added"]} == {1}
+    assert log["fallback_page_numbers"] == [1, 2] and log["incomplete_pages"] == [2]
 
 
 def test_a_failed_page_gets_the_text_of_the_pdf(tmp_path):
@@ -276,7 +298,7 @@ def test_a_text_block_that_stays_incomplete_gets_the_text_of_the_file(tmp_path):
     client = TextClient(_reply(BODY[:4]))
     answer = _convert(_text_file(tmp_path, BODY), tmp_path, client)
     log = answer["processing_log"]
-    assert log["incomplete_pages"] == [1] and log["fallback_page_numbers"] == [1]
+    assert log["incomplete_pages"] == [] and log["fallback_page_numbers"] == [1]
     assert log["pages"][0]["asked_again"] is True and log["pages"][0]["model_status"] == "incomplete"
     # The file's own text is exact and in order, so it takes the place of the short answer.
     assert "\n".join(BODY) in answer["markdown"] and log["missing_text"] == []

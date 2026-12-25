@@ -834,9 +834,11 @@ Notes on the shape:
     before them, in the chunk for added lines. That page is an estimate: the entry in
     `missing_text` then has `"page_estimated": true`. Install the font, and the text
     stands in its place. Signs (✓, 😀) are not checked.
-  - `incomplete_pages`: the file's text is good, and the answer has less than
-    half of it. The model was asked a second time, and the better answer is
-    used. These pages are also in `fallback_page_numbers`. A block of a text
+  - `incomplete_pages`: the file's text is good, and the finished page has less than
+    half of it. The model was asked a second time, the better answer is used, and the
+    lines that are surely missing are added. A page that has its text after that is not
+    in this list, but it is in `fallback_page_numbers`, and `pages[].incomplete` is true:
+    the added lines stand at its end, not in their place or table. A block of a text
     file that stays incomplete gets the file's own text (`model_status`
     `incomplete`).
   - `not_compared_pages`: there is nothing to compare with, or not for all of the
