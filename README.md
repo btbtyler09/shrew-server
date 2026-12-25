@@ -179,8 +179,9 @@ RUN apk add --no-cache python3 py3-pip py3-opencv libstdc++ libgcc \
         libreoffice-writer libreoffice-calc libreoffice-impress ttf-liberation \
         font-noto-cjk font-noto-arabic font-noto-thai font-noto-devanagari \
  && cp docker/59-shrew-fonts.conf /etc/fonts/conf.d/ && fc-cache -f
-# Shrew needs no media player.
-RUN cd /usr/lib/libreoffice/program && rm -f libavmediagst.so libavmediagtk.so libavmediaqt6.so
+# Shrew needs no media player, and no plugins of GStreamer.
+RUN cd /usr/lib/libreoffice/program && rm -f libavmediagst.so libavmediagtk.so libavmediaqt6.so \
+ && rm -rf /usr/lib/gstreamer-1.0 /usr/libexec/gstreamer-1.0
 
 # --system-site-packages: the environment must see the OpenCV of the system.
 # --no-deps for the server itself: pip must not look for opencv-python-headless.
@@ -220,6 +221,7 @@ docker run -d --name shrew -p 8080:8080 \
 curl -s localhost:8080/health          # "server_version": "0.6.4" and "status": "ok"
 docker exec shrew apk info -e -v glib  # glib-2.88.4-r1 or newer: CVE-2026-58016 is repaired there
 docker exec shrew sh -c 'for l in ja zh-cn ko ar th hi; do echo $l $(fc-list :lang=$l | wc -l); done'   # no 0
+docker exec shrew sh -c 'find / -name "libavmedia*" ! -name libavmedialo.so; find /usr -path "*/gstreamer-1.0/*.so"' 2>/dev/null   # nothing
 docker exec shrew /venv/bin/pip check  # one line is right: opencv-python-headless is not installed
 grype shrew-server:0.6.4-alpine --only-fixed --fail-on critical   # no glib finding
 trivy image --severity HIGH,CRITICAL shrew-server:0.6.4-alpine     # the same with Trivy

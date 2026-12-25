@@ -30,9 +30,11 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get upgrade -
     libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
     fonts-liberation fonts-noto-cjk fonts-noto-core \
     && rm -f /usr/lib/libreoffice/program/libavmediagst.so \
+    && rm -rf /usr/lib/x86_64-linux-gnu/gstreamer-1.0 /usr/lib/x86_64-linux-gnu/gstreamer1.0 \
     && rm -rf /var/lib/apt/lists/* /usr/bin/pebble
-# Deleted: pebble, a service manager of the base image, and the media player part of
-# LibreOffice. Shrew needs no media player: a video on a slide is shown as a symbol.
+# Deleted: pebble, a service manager of the base image, the media player part of
+# LibreOffice and the plugins of GStreamer. Shrew needs no media player: a video on a
+# slide is shown as a symbol.
 COPY docker/59-shrew-fonts.conf /etc/fonts/conf.d/
 RUN fc-cache -f   # warm at build: LibreOffice otherwise writes font caches to the rootfs at runtime
 
