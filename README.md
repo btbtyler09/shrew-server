@@ -152,10 +152,10 @@ the Python wheels.
 **The OpenCV wheel of PyPI has parts with known vulnerabilities.** `pip install` brings
 `opencv-python-headless` with its own FFmpeg (CVE-2026-135736 and CVE-2026-135743,
 critical, repaired in FFmpeg 9.1) and its own OpenSSL 1.1.1, which has no support any more.
-The newest wheel on 2026-12-25, 5.1.0.95, has them too. The server uses only `core` and
-`imgproc` and opens no video. Our Docker image has a small OpenCV without these parts. To
-have it without Docker, make the wheel (cmake, ninja, a C++ compiler and the header files of
-Python and zlib are needed) and install it before the server:
+The newest wheel on 2026-12-25, 5.1.0.95, has them too. Only `core` and
+`imgproc` are used, and no video is opened. Our Docker image has a small OpenCV without
+these parts. To have it without Docker, make the wheel (cmake, ninja, a C++ compiler and the
+header files of Python and zlib are needed) and install it before the server:
 
 ```bash
 pip install -c docker/requirements.lock numpy wheel
@@ -167,7 +167,10 @@ pip install -c docker/requirements.lock .[server]
 ### Alpine / musl
 
 Every dependency has a musl wheel or is pure Python except
-`opencv-python-headless`. Alpine's own OpenCV or your own build takes its place.
+`opencv-python-headless`. The recipe below builds a small OpenCV with
+`docker/build_opencv.sh` (some minutes) and does not install Alpine's `py3-opencv`. An image
+must have only one OpenCV: if you have your own build, or want Alpine's package, see
+"Another OpenCV" below.
 
 **1. Get the source of the release.** All commands below run in this folder.
 
@@ -179,33 +182,40 @@ cd shrew-server
 **2. Write `Dockerfile.alpine`** (complete, with a user without rights):
 
 ```dockerfile
-FROM alpine:3.24
+# OpenCV with only what the server needs, without FFmpeg.
+FROM alpine:3.25 AS opencv
+WORKDIR /src
+COPY docker/requirements.lock docker/build_opencv.sh ./
+RUN apk add --no-cache python3-dev py3-pip cmake samurai g++ linux-headers zlib-dev \
+ && python3 -m venv /build && . /build/bin/activate \
+ && pip install --no-cache-dir -c requirements.lock numpy wheel && sh build_opencv.sh /wheels
+
+# The server. pip is only in this stage: the finished image does not need it.
+FROM alpine:3.25 AS server
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
-COPY docker/requirements.lock docker/59-shrew-fonts.conf docker/
+COPY docker/requirements.lock docker/
 COPY app/ app/
+COPY --from=opencv /wheels /wheels
+RUN apk add --no-cache python3 py3-pip libstdc++ && python3 -m venv /venv \
+ && /venv/bin/pip install --no-cache-dir -c docker/requirements.lock /wheels/*.whl \
+ && /venv/bin/pip install --no-cache-dir -c docker/requirements.lock ".[server]" \
+ && /venv/bin/pip check && /venv/bin/pip uninstall -y pip
 
-RUN apk upgrade --no-cache
-
-# Your own OpenCV build: leave out py3-opencv here and see "Your own OpenCV" below.
+FROM alpine:3.25
+COPY docker/59-shrew-fonts.conf /etc/fonts/conf.d/
 # The font-noto packages: without them, text in Chinese, Japanese, Korean, Arabic, Thai
 # and Hindi is lost from office files. For other scripts see `apk search font-noto`.
-RUN apk add --no-cache python3 py3-pip py3-opencv libstdc++ libgcc \
+RUN apk upgrade --no-cache \
+ && apk add --no-cache python3 libstdc++ libgcc \
         libreoffice-writer libreoffice-calc libreoffice-impress ttf-liberation \
         font-noto-cjk font-noto-arabic font-noto-thai font-noto-devanagari \
- && cp docker/59-shrew-fonts.conf /etc/fonts/conf.d/ && fc-cache -f
-# Shrew needs no media player, and no plugins of GStreamer.
-RUN cd /usr/lib/libreoffice/program && rm -f libavmediagst.so libavmediagtk.so libavmediaqt6.so \
+ && fc-cache -f \
+ && cd /usr/lib/libreoffice/program && rm -f libavmediagst.so libavmediagtk.so libavmediaqt6.so \
  && rm -rf /usr/lib/gstreamer-1.0 /usr/libexec/gstreamer-1.0
-
-# --system-site-packages: the environment must see the OpenCV of the system.
-# --no-deps for the server itself: pip must not look for opencv-python-headless.
-RUN python3 -m venv --system-site-packages /venv \
- && /venv/bin/pip install --no-cache-dir pip==26.3 \
- && /venv/bin/pip install --no-cache-dir -c docker/requirements.lock \
-        requests Pillow "pypdfium2>=5.6,<6" beautifulsoup4 markdownify olefile openpyxl \
-        numpy tokenizers fastapi "uvicorn[standard]" python-multipart sse-starlette \
- && /venv/bin/pip install --no-cache-dir --no-deps .
+# Deleted: the media player parts of LibreOffice and the plugins of GStreamer. Shrew
+# needs no media player.
+COPY --from=server /venv /venv
 
 ENV SHREW_SCRATCH_DIR=/scratch/shrew
 USER 10001:10001
@@ -234,11 +244,11 @@ docker run -d --name shrew -p 8080:8080 \
 
 ```bash
 curl -s localhost:8080/health          # "server_version": "0.6.4" and "status": "ok"
-docker exec shrew apk info -e -v glib  # glib-2.88.4-r1 or newer: CVE-2026-58016 is repaired there
+docker exec shrew apk info -e -v glib gstreamer  # glib-2.88.4-r1, gstreamer-1.28.9-r0 or newer: CVE-2026-58016 and CVE-2026-111183 are repaired there
 docker exec shrew sh -c 'for l in ja zh-cn ko ar th hi; do echo $l $(fc-list :lang=$l | wc -l); done'   # no 0
 docker exec shrew sh -c 'find / -name "libavmedia*" ! -name libavmedialo.so; find /usr -path "*/gstreamer-1.0/*.so"' 2>/dev/null   # nothing
-docker exec shrew /venv/bin/pip check  # one line is right: opencv-python-headless is not installed
-grype shrew-server:0.6.4-alpine --only-fixed --fail-on critical   # no glib finding
+docker exec shrew find / -name 'libavcodec*' 2>/dev/null   # nothing: no FFmpeg
+grype shrew-server:0.6.4-alpine --only-fixed --fail-on critical
 trivy image --severity HIGH,CRITICAL shrew-server:0.6.4-alpine     # the same with Trivy
 ```
 
@@ -263,25 +273,34 @@ EOF
 Another value shows that the pages for the model differ from the tested pages. The
 server works, but compare its results with the release image before you trust them.
 
-**Your own OpenCV.** The server needs only the modules `core` and `imgproc` and the
-Python binding; no image formats, no GUI, no video. Put `cv2` into the
-site-packages of the system Python (`/usr/lib/python3.14/site-packages` on Alpine
-3.24). Build it against numpy 2, the version line in `docker/requirements.lock`.
-This was tested with OpenCV 4.12.0:
+**Another OpenCV.** Alpine's package saves the build, but it brings FFmpeg and more libraries
+into the image. For it, or for an OpenCV of your own, change the Dockerfile in three places:
 
-```bash
-cmake -S opencv -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
-  -DBUILD_LIST=core,imgproc,python3 -DBUILD_SHARED_LIBS=OFF -DWITH_IPP=OFF \
-  -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_opencv_apps=OFF \
-  -DOPENCV_PYTHON3_INSTALL_PATH=/usr/lib/python3.14/site-packages
+- Leave out the stage `opencv` and the line that copies `/wheels`.
+- Add `py3-opencv` to the last `apk add`, or copy your `cv2` into the site-packages of the
+  system Python (`/usr/lib/python3.14/site-packages`).
+- Replace the `RUN` that makes `/venv` by the one below. The environment must see the OpenCV
+  of the system, and pip must not look for `opencv-python-headless`:
+
+```dockerfile
+RUN apk add --no-cache python3 py3-pip libstdc++ && python3 -m venv --system-site-packages /venv \
+ && /venv/bin/pip install --no-cache-dir -c docker/requirements.lock \
+        requests Pillow "pypdfium2>=5.6,<6" beautifulsoup4 markdownify olefile openpyxl \
+        numpy tokenizers fastapi "uvicorn[standard]" python-multipart sse-starlette \
+ && /venv/bin/pip install --no-cache-dir --no-deps . && /venv/bin/pip uninstall -y pip
 ```
 
-**What was tested on Alpine 3.24** (Python 3.14, 12-2026): the test suite; and 10
-files (PDF, scan, picture, Word, PowerPoint) with Alpine's OpenCV 4.12.0. For 9 of
-them each request to the model is the same, byte for byte, as from the release
-image. The tenth is a PDF with a symbol font that is not in the file: brackets and
-equals signs look a little different there, because the PDF library takes another
-font. With the small OpenCV build above, the same 9 files were the same too.
+An OpenCV of your own needs only the modules `core` and `imgproc` and the
+Python binding; no image formats, no GUI, no video. Build it against numpy 2, the version
+line in `docker/requirements.lock`.
+
+**What was tested** (12-2026, Python 3.14): 37 files (PDF, scan, picture, Word, PowerPoint,
+Excel, OpenDocument, mail, text; slides with video and sound). With the recipe above on
+Alpine 3.25 and on 3.24, and with Alpine's own OpenCV 4.13.0 on 3.25, each request to the
+model is the same, byte for byte. For 35 of the files it is also the same as from the release
+image. The other two are slides with a video or a sound; Alpine has another LibreOffice
+version. For Alpine 3.24, write 3.24 in the
+three lines with `FROM`; it has no repair for CVE-2026-111183 in GStreamer.
 
 Document bytes (uploads, per-request work files) go only to the RAM-only
 `SHREW_SCRATCH_DIR`; `shrew-concurrency/` and `shrew-telemetry/` (no document content) go to
