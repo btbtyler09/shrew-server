@@ -726,6 +726,14 @@ def _upright(x: float, y: float, turn: int) -> tuple[float, float]:
     return {0: (x, y), 90: (y, -x), 180: (-x, -y), 270: (-y, x)}[turn]
 
 
+def _bounds_on_page(obj) -> tuple[float, float, float, float]:
+    """Bounds of an object on the page. pdfium gives them in the units of the block (form) that it stands in."""
+    bounds, block = obj.get_bounds(), obj.container
+    while block is not None:
+        bounds, block = block.get_matrix().on_rect(*bounds), block.container
+    return bounds
+
+
 # A map can have a million paths. After so many, the search for tags stops: 1 to 3 seconds.
 _MOST_OBJECTS = 300_000
 
@@ -898,10 +906,11 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                 width, height, turn = (right - left) or 1, (top - bottom) or 1, page.get_rotation()
                 picture, drawn, over = False, {}, []
                 for turn_no, obj in enumerate(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE, raw.FPDF_PAGEOBJ_TEXT])):
-                    x0, y0, x1, y1 = obj.get_bounds()
                     if obj.type == raw.FPDF_PAGEOBJ_TEXT:
                         drawn[cast(obj.raw, c_void_p).value] = turn_no
-                    elif (x1 - x0) * (y1 - y0) > width * height / 2:
+                        continue
+                    x0, y0, x1, y1 = _bounds_on_page(obj)
+                    if (x1 - x0) * (y1 - y0) > width * height / 2:
                         picture = True
                         over.append((turn_no, x0, y0, x1, y1))
 

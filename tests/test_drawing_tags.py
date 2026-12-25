@@ -125,6 +125,19 @@ def test_a_page_with_very_many_objects_ends_the_search_without_an_error(tmp_path
     assert _tags(path) == ["XV-2207", "XV-2208"]
 
 
+PICTURE = "q {} cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID E0> EI Q\n"
+
+
+@pytest.mark.parametrize("place, size, scan", [
+    ("0.02 0 0 0.02 20 20", "2480 0 0 3508 0 0", False),            # a logo at the foot of the page
+    ("612 0 0 792 0 0", "1 0 0 1 0 0", True)])                      # a picture over the whole page
+def test_a_picture_in_a_scaled_block_counts_as_large_as_it_is_shown(tmp_path, place, size, scan):
+    text = "".join(_text(300, 650 - 20 * i, f"Line {i} of the page with some words") for i in range(10))
+    page = rasterizer.extract_pdf_lines(str(_drawing(tmp_path / "a.pdf", f"{text}q {place} cm /X Do Q\n", form=PICTURE.format(size))), [1])[1]
+    assert (page["picture"], page["covered"], page["scan"]) == (scan, scan, scan)
+    assert {line["kind"] for line in page["lines"]} == ({"hidden"} if scan else {"body"})
+
+
 def _page(figure, *text):
     return json.dumps({"metadata": {"title": "Brine loop", "authors": [], "organization": None, "year": None, "doc_type": "drawing"},
                        "summary": "A drawing.", "tables": [], "semantic_chunks": [
