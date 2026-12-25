@@ -61,8 +61,9 @@ def _span(cell, name: str) -> int:
 
 def _placed_rows(rows):
     """The cell texts of each row, with "" for each place that a joined cell takes
-    to the right of its text or in the rows below. A joined cell stays in its part
-    of the table (head or body). Places at the end of a row are left out."""
+    to the right of its text or in the rows below, and the width of the row. A joined
+    cell stays in its part of the table (head or body). Places at the end of a row
+    are left out of the texts, and counted in the width."""
     part, taken = None, {}  # column -> rows, from this one, that a cell above takes
     for row in rows:
         if row.parent is not part:
@@ -78,8 +79,9 @@ def _placed_rows(rows):
             if height > 1 and column < _MAX_COLUMNS:
                 below.update(dict.fromkeys(range(column, end), height - 1))
             column = end
+        width = max([column, *(c + 1 for c in taken)])
         taken = below
-        yield texts
+        yield texts, width
 
 
 def table_flat_text(html: str, caption) -> str:
@@ -93,7 +95,7 @@ def table_flat_text(html: str, caption) -> str:
     lines = []
     if caption:
         lines.append(_WS.sub(" ", caption).strip())
-    lines += [" | ".join(texts) for texts in _placed_rows(BeautifulSoup(html, "html.parser").find_all("tr"))]
+    lines += [" | ".join(texts) for texts, _ in _placed_rows(BeautifulSoup(html, "html.parser").find_all("tr"))]
     return "\n".join(lines)
 
 
@@ -206,8 +208,33 @@ def should_stitch_tables(prev: dict, nxt: dict) -> bool:
 _STITCH_MAX_PAGES = 3
 
 
+def _cut_rowspans(rows, more: int = 0) -> None:
+    """In place: no cell of these rows, one part of a table, reaches further than
+    `more` rows below them."""
+    for left, row in zip(range(len(rows) + more, 0, -1), rows):
+        for cell in row.find_all(["th", "td"], rowspan=True):
+            if left == 1:
+                del cell["rowspan"]
+            elif _span(cell, "rowspan") > left:
+                cell["rowspan"] = str(left)
+
+
+def _head_rows(rows) -> list:
+    """Copies of the first row and of the head rows that joined cells reach from it.
+    No copied cell reaches further than the copied rows."""
+    head, reach = [], 1
+    for i, row in enumerate(rows):
+        if i >= reach or i and (row.parent is not rows[0].parent or not row.find("th") or row.find("td")):
+            break
+        head.append(BeautifulSoup(str(row), "html.parser").find("tr"))
+        reach = max(reach, i + max(_span(cell, "rowspan") for cell in row.find_all(["th", "td"])))
+    _cut_rowspans(head)
+    return head
+
+
 def _inject_header_row(prev: dict, nxt: dict) -> None:
-    """Copy prev's header row to the top of nxt's html, in place.
+    """Copy prev's header row to the top of nxt's html, in place. With it come the
+    head rows that its joined cells reach.
 
     Used when a continuation is declined for SIZE (we know it is the same
     table — the gates passed): the new segment would otherwise be a headerless
@@ -222,10 +249,26 @@ def _inject_header_row(prev: dict, nxt: dict) -> None:
         return
     if _norm_row_text(nrows[0]) == _norm_row_text(prows[0]):
         return  # already repeats the header
-    header_copy = BeautifulSoup(str(prows[0]), "html.parser").find("tr")
-    nrows[0].insert_before(header_copy)
+    for row in _head_rows(prows):
+        nrows[0].insert_before(row)
     nxt["html"] = str(nsoup)
     nxt["flat_text"] = table_flat_text(nxt["html"], nxt.get("caption"))
+
+
+def _rows_that_go_on(rows, nrows, width: int) -> int:
+    """How many of nrows, the first rows of the next page, belong to the joined cells
+    at the end of rows: those that lack exactly the places that these cells fill.
+    The model reads each page alone, so a number of rows that is too large is a
+    mistake more often than a cell that goes on."""
+    over = [(_span(cell, "rowspan") - left, min(_span(cell, "colspan"), _MAX_COLUMNS))
+            for left, row in zip(range(len(rows), 0, -1), rows) for cell in row.find_all(["th", "td"], rowspan=True)]
+    widths = [w for _, w in _placed_rows(nrows)]
+    more = 0
+    while more < len(widths) and widths[more] < width and (
+            width - widths[more] == sum(columns for n, columns in over if n > more)):
+        more += 1
+    # A page where also the other rows are narrower has another reason for it.
+    return more if more == len(widths) or max(widths[more:]) >= width else 0
 
 
 def _rowappend_html(prev: dict, nxt: dict) -> str:
@@ -249,6 +292,11 @@ def _rowappend_html(prev: dict, nxt: dict) -> str:
 
     # Append into the same section the last row lives in (tbody if present).
     anchor = ptable.find("tbody") or ptable
+    if nrows:
+        # A joined cell that reaches over the end of the page would move the rows of the next one.
+        last = [row for row in prows if row.parent is anchor]
+        _cut_rowspans(last, _rows_that_go_on(last, nrows, max(w for _, w in _placed_rows(prows))))
+        _cut_rowspans([row for row in nrows if row.parent is not nrows[-1].parent])
     for row in nrows:
         anchor.append(row.extract())
     return str(psoup)

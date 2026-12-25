@@ -279,6 +279,81 @@ def test_joined_cell_at_the_page_break_keeps_its_places():
     assert out[0]["flat_text"].split("\n") == ["Code | Name | Qty", "Subtotal |  | 5", "Total |  | 9"]
 
 
+# ── a joined cell at the end of a piece does not move the rows of the next page ──
+
+def _joined(first, second, sections=False):
+    """The rows of two pieces, joined by the server: (html, lines of flat_text)."""
+    head = "<tr><th>Group</th><th>Part</th><th>Flow</th></tr>"
+    one = f"<thead>{head}</thead><tbody>{first}</tbody>" if sections else head + first
+    out = stitch_tables([_tbl(1, html=f"<table>{one}</table>"), _tbl(2, html=f"<table>{second}</table>")])
+    assert len(out) == 1
+    return out[0]["html"], out[0]["flat_text"].split("\n")[1:]
+
+
+def _tr(*cells):
+    return "<tr>" + "".join(c if c.startswith("<") else f"<td>{c}</td>" for c in cells) + "</tr>"
+
+
+def _over(rows, text="A", columns=1):
+    return f'<td rowspan="{rows}"' + (f' colspan="{columns}"' if columns > 1 else "") + f">{text}</td>"
+
+
+@pytest.mark.parametrize("sections", [False, True])
+@pytest.mark.parametrize("rows", ["3", "4", "99999999"])
+def test_cell_that_reaches_over_the_end_is_cut_before_the_joining(rows, sections):
+    html, lines = _joined(_tr(_over(rows), "P1", "1") + _tr("P2", "2"), _tr("B", "P3", "3") + _tr("B", "P4", "4"), sections)
+    assert lines == ["A | P1 | 1", " | P2 | 2", "B | P3 | 3", "B | P4 | 4"]
+    assert '<td rowspan="2">A</td>' in html
+
+
+def test_cell_of_the_last_row_is_cut_to_one_row():
+    html, lines = _joined(_tr(_over(2), "P1", "1"), _tr("B", "P3", "3"))
+    assert lines == ["A | P1 | 1", "B | P3 | 3"] and "rowspan" not in html
+
+
+def test_cell_that_really_goes_on_keeps_its_rows():
+    html, lines = _joined(_tr(_over(4), "P1", "1") + _tr("P2", "2"), _tr("P3", "3") + _tr("P4", "4") + _tr("B", "P5", "5"))
+    assert lines == ["A | P1 | 1", " | P2 | 2", " | P3 | 3", " | P4 | 4", "B | P5 | 5"]
+    assert '<td rowspan="4">A</td>' in html
+
+
+def test_cell_that_goes_on_is_cut_at_the_first_complete_row():
+    html, lines = _joined(_tr(_over(9), "P1", "1"), _tr("P2", "2") + _tr("B", "P3", "3") + _tr("B", "P4", "4"))
+    assert lines == ["A | P1 | 1", " | P2 | 2", "B | P3 | 3", "B | P4 | 4"]
+    assert '<td rowspan="2">A</td>' in html
+
+
+def test_cell_over_two_columns_goes_on_only_where_two_places_are_missing():
+    first = _tr(_over(3, columns=2), "1")
+    assert _joined(first, _tr("2") + _tr("B", "P3", "3"))[1] == ["A |  | 1", " |  | 2", "B | P3 | 3"]
+    assert _joined(first, _tr("P2", "2") + _tr("B", "P3", "3"))[1] == ["A |  | 1", "P2 | 2", "B | P3 | 3"]
+
+
+def test_page_with_one_column_less_everywhere_is_not_moved_in_its_first_row_only():
+    assert _joined(_tr(_over(2), "P1", "1"), _tr("P2", "2") + _tr("P3", "3") + _tr("P4", "4"))[1] == [
+        "A | P1 | 1", "P2 | 2", "P3 | 3", "P4 | 4"]
+
+
+def test_whole_page_below_a_cell_that_goes_on():
+    assert _joined(_tr(_over(3), "P1", "1"), _tr("P2", "2") + _tr("P3", "3"))[1] == [
+        "A | P1 | 1", " | P2 | 2", " | P3 | 3"]
+
+
+def test_joined_cell_inside_a_piece_stays_as_it_is():
+    first = _tr(_over(2), "P1", "1") + _tr("P2", "2")
+    html, lines = _joined(first, _tr(_over(2, "B"), "P3", "3") + _tr("P4", "4"))
+    assert lines == ["A | P1 | 1", " | P2 | 2", "B | P3 | 3", " | P4 | 4"] and html.count('rowspan="2"') == 2
+
+
+def test_cut_holds_over_three_pages():
+    page = [_tbl(1, html="<table><tr><th>Group</th><th>Part</th></tr>" + _tr(_over(5), "P1") + "</table>"),
+            _tbl(2, html="<table>" + _tr("B", "P2") + _tr(_over(7, "C"), "P3") + "</table>"),
+            _tbl(3, html="<table>" + _tr("D", "P4") + _tr("D", "P5") + "</table>")]
+    out = stitch_tables(page)
+    assert len(out) == 1 and "rowspan" not in out[0]["html"]
+    assert out[0]["flat_text"].split("\n")[1:] == ["A | P1", "B | P2", "C | P3", "D | P4", "D | P5"]
+
+
 def test_repeated_header_row_is_dropped():
     prev = _tbl(1, y1=1000)
     nxt = _tbl(2, y0=0, html=H2)  # same header + same data row
@@ -437,6 +512,40 @@ def test_segment_without_repeated_header_gets_one_injected():
     _inject_header_row(t1, t2)
     assert t2["html"].count("<th>Col1</th>") == 1
     assert t2["flat_text"].startswith("Col1 | Col2")
+
+
+TWO_ROW_HEAD = ('<tr><th rowspan="2">Part</th><th colspan="2">Flow</th></tr>', "<tr><th>min</th><th>max</th></tr>")
+
+
+@pytest.mark.parametrize("table", ["<table>{0}{1}{2}</table>", "<table><thead>{0}{1}</thead><tbody>{2}</tbody></table>",
+                                   "<table>{0}{1}</table>"])
+def test_injected_head_brings_the_rows_that_its_joined_cells_reach(table):
+    from app.assembly import _inject_header_row
+    t1 = {"html": table.format(*TWO_ROW_HEAD, "<tr><td>P1</td><td>3</td><td>4</td></tr>"), "caption": None}
+    t2 = {"html": "<table><tr><td>P9</td><td>7</td><td>8</td></tr></table>", "caption": None}
+    _inject_header_row(t1, t2)
+    assert t2["html"] == "<table>" + "".join(TWO_ROW_HEAD) + "<tr><td>P9</td><td>7</td><td>8</td></tr></table>"
+    assert t2["flat_text"].split("\n") == ["Part | Flow", " | min | max", "P9 | 7 | 8"]
+
+
+@pytest.mark.parametrize("number", ["2", "3", "99999999"])
+def test_injected_head_does_not_reach_into_the_data(number):
+    from app.assembly import _inject_header_row
+    t1 = {"html": f'<table><tr><th rowspan="{number}">Part</th><th>Qty</th></tr><tr><td>bolt</td><td>4</td></tr></table>',
+          "caption": None}
+    t2 = {"html": "<table><tr><td>nut</td><td>9</td></tr></table>", "caption": None}
+    _inject_header_row(t1, t2)
+    assert t2["html"] == "<table><tr><th>Part</th><th>Qty</th></tr><tr><td>nut</td><td>9</td></tr></table>"
+    assert "bolt" not in t2["flat_text"]
+
+
+def test_injected_head_follows_a_joined_cell_of_its_second_row():
+    from app.assembly import _inject_header_row
+    head = ('<tr><th rowspan="2">Part</th><th colspan="2">Flow</th></tr>'
+            '<tr><th rowspan="2">min</th><th>max</th></tr><tr><th>No.</th><th>l/s</th></tr>')
+    t2 = {"html": "<table><tr><td>P9</td><td>7</td><td>8</td></tr></table>", "caption": None}
+    _inject_header_row({"html": f"<table>{head}<tr><td>P1</td><td>3</td><td>4</td></tr></table>", "caption": None}, t2)
+    assert t2["html"] == f"<table>{head}<tr><td>P9</td><td>7</td><td>8</td></tr></table>"
 
 
 def test_header_not_duplicated_when_continuation_already_repeats_it():
