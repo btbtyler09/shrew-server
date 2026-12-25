@@ -10,7 +10,6 @@ import asyncio
 import ctypes
 import json
 import logging
-import math
 import os
 import queue
 import shutil
@@ -44,6 +43,7 @@ from . import telemetry as _tel
 from .cli import parse_page_range
 from .models import PipelineConfig, PipelineResult
 from .pipeline import CancelledException, run_pipeline
+from . import rasterizer
 from .rasterizer import (
     CSV_EXTENSION,
     IMAGE_EXTENSIONS,
@@ -186,12 +186,11 @@ _LOOK_S = 0.1       # how often a waiting document looks if it is its turn
 _served_max_model_len: Optional[int] = None
 
 
-def _join_line(path: str) -> _leases.Ticket:
+def _is_small(path: str) -> bool:
     try:
-        size = os.path.getsize(path)
+        return SMALL_FILE_MB > 0 and os.path.getsize(path) <= SMALL_FILE_MB * 1024 * 1024
     except OSError:
-        size = math.inf
-    return _waiting_line.join(small=SMALL_FILE_MB > 0 and size <= SMALL_FILE_MB * 1024 * 1024)
+        return False
 
 
 def _take_place(ticket: _leases.Ticket) -> Optional[threading.Semaphore]:
@@ -975,7 +974,7 @@ async def convert(
         loop. Returns None if cancelled while queued. The wait must not hold a
         thread: with more waiting documents than threads in the common pool, the
         document whose turn it is found no thread, and the server stood still."""
-        ticket = _join_line(tmp_path)
+        ticket = _waiting_line.join(small)
         try:
             while not (gate := _take_place(ticket)):
                 if progress.is_cancelled():
@@ -988,7 +987,7 @@ async def convert(
     # The watcher covers the QUEUED phase too: a disconnect or deadline while
     # waiting for capacity must release the slot, not hold it.
     watcher = asyncio.ensure_future(_watch_cancel())
-    place = None
+    place, small = None, _is_small(tmp_path)
     try:
         place = await _acquire_place()
         if not place:
@@ -1035,6 +1034,7 @@ async def convert(
             # server state + failure evidence. A NullTrace stands in if disabled.
             # Written in this thread only: each line waits for the disk.
             lease.mark_running()
+            rasterizer.RASTERIZE_LOCK.this_thread_has_a_small_file(small)
             trace = _tel.new_trace(_run_id(tmp_path), sample_interval_s=_tel_sample_s())
             status = "failed"
             try:
@@ -1170,7 +1170,9 @@ async def convert_stream(
     progress = ProgressReporter()
     kept: list[str] = []
     def run_in_thread():
-        ticket = _join_line(tmp_path)
+        small = _is_small(tmp_path)
+        rasterizer.RASTERIZE_LOCK.this_thread_has_a_small_file(small)
+        ticket = _waiting_line.join(small)
         try:
             while not (place := _take_place(ticket)) and not progress.is_cancelled():
                 time.sleep(_LOOK_S)

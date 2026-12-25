@@ -846,3 +846,37 @@ def test_a_call_that_is_stopped_does_not_hold_the_line(tmp_path, monkeypatch):
         held.release()
         second.result(timeout=5).release()
     assert concurrency.vlm_in_flight() == 0
+
+
+@pytest.mark.parametrize("route", [_C, _S])
+def test_a_small_file_does_not_wait_until_a_long_document_is_drawn(api_client, monkeypatch, route):
+    from app import rasterizer
+    monkeypatch.setattr(server_module, "_pipeline_gate", threading.Semaphore(3))
+    monkeypatch.setattr(server_module, "SMALL_FILE_MB", 1.0)
+    order, go, now, most, lock = [], threading.Event(), [0], [0], threading.Lock()
+
+    def fake(tmp_path, output_dir, config, progress=None, **kwargs):
+        with Image.open(tmp_path) as picture:
+            number = picture.width - 400
+        with rasterizer.RASTERIZE_LOCK, rasterizer.RASTERIZE_LOCK:      # prepare_pages takes it once more
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            order.append(number)
+            assert number >= 10 or go.wait(60)
+            time.sleep(0.05)
+            with lock:
+                now[0] -= 1
+        return PipelineResult("# ok", {}, {"total_pages": 1})
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def ask(client):
+        long_ones = [asyncio.ensure_future(client.post(_C, files=_big(n))) for n in range(2)]
+        await _until(lambda: order)
+        small = [asyncio.ensure_future(client.post(route, files=_numbered(n))) for n in (10, 11, 12)]
+        done = await _until(lambda: all(s.done() for s in small))
+        go.set()
+        return done, await asyncio.gather(*long_ones, *small)
+    ((done, answers),), _ = _ask_together([ask])
+    assert done and [a.status_code for a in answers] == [200] * 5
+    assert most[0] == 2         # one long document and one small file, never more

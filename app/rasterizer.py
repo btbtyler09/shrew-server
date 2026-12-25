@@ -44,7 +44,36 @@ logger = logging.getLogger("shrew.rasterizer")
 # requests). The lock survives as a resource throttle — one document
 # rasterizes at a time, bounding peak memory/disk pressure. RLock because
 # pipeline call sites already hold it when they reach prepare_pages.
-RASTERIZE_LOCK = threading.RLock()
+
+
+class _DrawingLock:
+    """One document at a time, and beside it one small file: it does not wait until a
+    book is drawn. The thread of a document says once which of the two it has."""
+
+    def __init__(self):
+        self._documents, self._small_files = threading.RLock(), threading.RLock()
+        self._thread = threading.local()
+
+    def this_thread_has_a_small_file(self, small: bool) -> None:
+        self._thread.small = small
+
+    def _lock(self):
+        return self._small_files if getattr(self._thread, "small", False) else self._documents
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self._lock().acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock().release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+RASTERIZE_LOCK = _DrawingLock()
 
 _MP_CTX = multiprocessing.get_context("spawn")
 
