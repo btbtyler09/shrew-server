@@ -645,3 +645,14 @@ def test_a_tag_on_a_scanned_page_of_a_pdf_with_text_is_not_rewritten():
                       {"chunk_id": "p2", "title": "T", "content": "Valve PMP-107 is closed."}], "tables": [], "figures": []}
     assert apply_corrections(doc, check_document(doc, "Valve PMP-101 is open.")) == 0
     assert doc["chunks"][1]["content"] == "Valve PMP-107 is closed."
+
+
+def test_the_nearest_of_two_equally_near_numbers_is_the_same_in_each_run():
+    """The order of a set changes from process to process."""
+    import subprocess
+    import sys
+    code = ("from app.fidelity import check_output\n"
+            "print([f['closest'] for f in check_output('The value is 0.8 here.', {'0.28', '70.8', '60.8', '0.87', '4.8'})])")
+    seen = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                           env={"PYTHONHASHSEED": str(seed), "PATH": ""}).stdout for seed in range(8)}
+    assert len(seen) == 1 and "8" in seen.pop()

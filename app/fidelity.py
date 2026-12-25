@@ -161,7 +161,7 @@ def _closest(token: str, vocab_by_class: dict[str, list[str]],
 
 def _vocab_by_class(vocab: set[str]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
-    for v in vocab:
+    for v in sorted(vocab):     # so that a tie has the same answer in each run
         cls = _classify(v)
         if cls:
             out.setdefault(cls, []).append(v)
