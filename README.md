@@ -149,6 +149,21 @@ must not be empty; the same holds for `zh-cn`, `ko`, `ar`, `th` and `hi`. Copy
 change the pages of English documents. PDF rendering (pdfium) and OpenCV come from
 the Python wheels.
 
+**The OpenCV wheel of PyPI has parts with known vulnerabilities.** `pip install` brings
+`opencv-python-headless` with its own FFmpeg (CVE-2026-135736 and CVE-2026-135743,
+critical, repaired in FFmpeg 9.1) and its own OpenSSL 1.1.1, which has no support any more.
+The newest wheel on 2026-12-25, 5.1.0.95, has them too. The server uses only `core` and
+`imgproc` and opens no video. Our Docker image has a small OpenCV without these parts. To
+have it without Docker, make the wheel (cmake, ninja, a C++ compiler and the header files of
+Python and zlib are needed) and install it before the server:
+
+```bash
+pip install -c docker/requirements.lock numpy wheel
+sh docker/build_opencv.sh wheels
+pip install -c docker/requirements.lock wheels/*.whl
+pip install -c docker/requirements.lock .[server]
+```
+
 ### Alpine / musl
 
 Every dependency has a musl wheel or is pure Python except

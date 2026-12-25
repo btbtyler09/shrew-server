@@ -130,3 +130,15 @@ def test_the_image_has_a_font_for_each_script():
         assert package in image and package in readme
     for package in ("ttf-liberation", "font-noto-cjk", "font-noto-arabic", "font-noto-thai", "font-noto-devanagari"):
         assert package in readme
+
+
+def test_the_image_builds_its_own_small_opencv():
+    """The OpenCV wheel of PyPI brings its own FFmpeg and OpenSSL. They must not come back."""
+    root = pathlib.Path(__file__).parents[1]
+    image, script = (root / "docker/Dockerfile.server").read_text(), (root / "docker/build_opencv.sh").read_text()
+    lock = (root / "docker/requirements.lock").read_text()
+    version = next(line.split("==")[1] for line in lock.splitlines() if line.startswith("opencv-python-headless=="))
+    assert f"\nVERSION={version}\n" in script and "sha256sum -c" in script and "BUILD_LIST=core,imgproc,python3" in script
+    # Its wheel is installed before the server, so pip does not get the one from PyPI.
+    assert 0 < image.index("build_opencv.sh /wheels") < image.index("/wheels/*.whl") < image.index("pip install -c requirements.lock .[")
+    assert "libavcodec" in image and "opencv*.libs" in image        # the build stops when they are there
