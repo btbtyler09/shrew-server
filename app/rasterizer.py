@@ -876,7 +876,14 @@ def _drawing_tags(page, textpage, is_shown) -> list[str]:
                 and max(abs(ax - x), abs(bx - x)) < 0.35 * radius
                 and radius < 1.6 * (ay - by + (a_height + b_height) / 2)):
             tags.append((-y, x, f"{letters}-{number}"))
-    return list(dict.fromkeys(tag for _, _, tag in sorted(tags)))
+    places: dict[str, list] = {}
+    for y, x, tag in sorted(tags):
+        # A circle can be drawn twice at one place, as bold lines are.
+        if all(math.dist(place, (x, y)) > 3 for place in places.setdefault(tag, [])):
+            places[tag].append((x, y))
+    # An instrument stands in one circle, sometimes in two. Three and more are a kind
+    # with a size: four vessels "VGAC 3000" on a site plan.
+    return [tag for tag, spots in places.items() if len(spots) < 3]
 
 
 def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:

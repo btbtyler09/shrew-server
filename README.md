@@ -815,7 +815,8 @@ Notes on the shape:
     **Tags in circles:** in a piping drawing the letters often stand above the number in one circle, "XV" above
     "2207". Such a tag has one more entry, `XV-2207`, after the labels of its page. The two pieces stay as they are.
     Only 2 to 5 capital letters above 2 to 5 digits (one letter can follow: `306A`) in a closed circle without
-    other text are joined. In a diamond, a square, or with a third line, the pieces are not joined.
+    other text are joined. In a diamond, a square, or with a third line, the pieces are not joined. The same two
+    words in three or more circles of a page are not joined: they name a kind and a size, not one instrument.
     On a page with more than 300,000 objects (a large map), the search for tags ends early, without an error.
     **A table that the model gives as a picture** keeps its rows: when the text in the box of a figure stands like a
     table (three rows or more with the same left edge, each with two words or numbers), its rows are added to the

@@ -117,6 +117,15 @@ def test_what_is_not_surely_a_tag_is_not_joined(tmp_path, ops):
     assert _tags(_drawing(tmp_path / "a.pdf", ops)) == []
 
 
+def test_the_same_words_in_three_circles_are_a_kind_and_a_size(tmp_path):
+    # Seen on a site plan: four filter vessels, each with "VGAC" above "3000".
+    vessels = "".join(_tag(100 + 60 * i, 300, "VGAC", "3000", r=24) for i in range(3))
+    twice = _tag(100, 500, "LT", "100") + _tag(300, 500, "LT", "100")       # one instrument, drawn at two places
+    # Drawn three times at the same place, as bold lines are: still one circle.
+    bold = 3 * _curve(450, 500, 19) + _tag(450, 500, "XV", "2207")
+    assert _tags(_drawing(tmp_path / "a.pdf", vessels + twice + bold)) == ["LT-100", "XV-2207"]
+
+
 def test_a_page_with_very_many_objects_ends_the_search_without_an_error(tmp_path, monkeypatch):
     path = _drawing(tmp_path / "a.pdf", _tag(100, 500, "XV", "2207") + "10 10 m 20 20 l S\n" * 50 + _tag(200, 500, "XV", "2208"))
     monkeypatch.setattr(rasterizer, "_MOST_OBJECTS", 40)
