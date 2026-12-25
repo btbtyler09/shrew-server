@@ -30,9 +30,15 @@ def _rows(table: dict) -> list[str]:
     return [_row_text(row) for row in _ROW.findall(source)] or [_row_text(source)]
 
 
+def _is_a_line(chunk: dict) -> bool:
+    title = words(chunk.get("title") or "")
+    return any(words(line) == title for line in (chunk.get("content") or "").splitlines())
+
+
 def _without_own_titles(data: dict) -> dict:
-    """The model gives a title to a part that has none: such a title is no text of the document."""
-    chunks = [chunk if chunk.get("title_source") == "document" else {**chunk, "title": None}
+    """The model gives a title to a part that has none: such a title is no text of the document.
+    A title that the text of its part has as a line too counts once."""
+    chunks = [chunk if chunk.get("title_source") == "document" and not _is_a_line(chunk) else {**chunk, "title": None}
               for chunk in data.get("semantic_chunks") or []]
     return {**data, "semantic_chunks": chunks}
 
