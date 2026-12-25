@@ -46,18 +46,21 @@ def _tag(x, y, *words, shape=_curve, r=19, mode=0):
     return shape(x, y, r) + "".join(_text(x, top - 13 * i, word, mode=mode) for i, word in enumerate(words))
 
 
-def _drawing(path, ops, turn=0):
+def _drawing(path, ops, turn=0, form="", matrix="1 0 0 1 0 0"):
+    """One page; /Do of the name X draws ``form``, a block as a CAD program exports it."""
     ops = _text(300, 740, "BRINE LOOP, PIPING AND INSTRUMENTS OF THE PUMP HOUSE", 12) + ops
     objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Count 1/Kids[5 0 R]>>",
                "<</Type/Font/Subtype/Type1/BaseFont/Courier>>", f"<</Length {len(ops)}>>stream\n{ops}endstream",
-               f"<</Type/Page/Parent 2 0 R/Rotate {turn}/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 3 0 R>>>>>>"]
+               f"<</Type/Page/Parent 2 0 R/Rotate {turn}/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 3 0 R>>/XObject<</X 6 0 R>>>>>>",
+               f"<</Type/XObject/Subtype/Form/BBox[-9999 -9999 9999 9999]/Matrix[{matrix}]/Resources<</Font<</F1 3 0 R>>>>"
+               f"/Length {len(form)}>>stream\n{form}endstream"]
     out, offsets = b"%PDF-1.4\n", []
     for i, body in enumerate(objects, 1):
         offsets.append(len(out))
         out += f"{i} 0 obj{body}endobj\n".encode()
     start = len(out)
-    out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
-    path.write_bytes(out + f"trailer<</Size 6/Root 1 0 R>>\nstartxref\n{start}\n%%EOF".encode())
+    out += b"xref\n0 7\n0000000000 65535 f \n" + b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    path.write_bytes(out + f"trailer<</Size 7/Root 1 0 R>>\nstartxref\n{start}\n%%EOF".encode())
     return path
 
 
@@ -82,6 +85,22 @@ def test_a_page_that_is_shown_turned_has_its_tags(tmp_path):
     assert _tags(_drawing(tmp_path / "a.pdf", turned, turn=90)) == ["XV-2207"]
 
 
+@pytest.mark.parametrize("place, matrix", [
+    ("1 0 0 1 0 0", "1 0 0 1 0 0"), ("1 0 0 1 150 -200", "1 0 0 1 0 0"), ("0.5 0 0 0.5 200 100", "1 0 0 1 0 0"),
+    ("0.02 0 0 0.02 200 100", "50 0 0 50 0 0"), ("2 0 0 2 -50 -400", "1 0 0 1 30 40")])
+def test_a_block_that_is_moved_or_scaled_has_its_tags(tmp_path, place, matrix):
+    form = _tag(100, 400, "XV", "2207") + _tag(200, 400, "TIC", "306A", shape=_halves)
+    path = _drawing(tmp_path / "a.pdf", f"q {place} cm /X Do Q\n", form=form, matrix=matrix)
+    assert _tags(path) == ["XV-2207", "TIC-306A"]
+
+
+def test_a_circle_counts_only_where_the_reader_sees_it(tmp_path):
+    # In the units of the block the circle is at 100, 500, where two other words stand on the page.
+    words = _tag(100, 500, "XV", "2207", shape=_nothing)
+    assert _tags(_drawing(tmp_path / "a.pdf", words + "q 1 0 0 1 300 0 cm /X Do Q\n", form=_curve(100, 500, 19))) == []
+    assert _tags(_drawing(tmp_path / "b.pdf", words + "q 1 0 0 1 300 0 cm /X Do Q\n", form=_curve(-200, 500, 19))) == ["XV-2207"]
+
+
 @pytest.mark.parametrize("ops", [
     _tag(100, 500, "XV", "2207", shape=_nothing),       # near each other, no circle
     _tag(100, 500, "CED", "2020", shape=_box),          # the cell of a table
@@ -96,6 +115,14 @@ def test_a_page_that_is_shown_turned_has_its_tags(tmp_path):
 ], ids=["no circle", "square", "number first", "one letter", "one digit", "three lines", "large", "hidden", "side", "outside"])
 def test_what_is_not_surely_a_tag_is_not_joined(tmp_path, ops):
     assert _tags(_drawing(tmp_path / "a.pdf", ops)) == []
+
+
+def test_a_page_with_very_many_objects_ends_the_search_without_an_error(tmp_path, monkeypatch):
+    path = _drawing(tmp_path / "a.pdf", _tag(100, 500, "XV", "2207") + "10 10 m 20 20 l S\n" * 50 + _tag(200, 500, "XV", "2208"))
+    monkeypatch.setattr(rasterizer, "_MOST_OBJECTS", 40)
+    assert _tags(path) == ["XV-2207"]
+    monkeypatch.setattr(rasterizer, "_MOST_OBJECTS", 200)
+    assert _tags(path) == ["XV-2207", "XV-2208"]
 
 
 def _page(figure, *text):

@@ -726,21 +726,75 @@ def _upright(x: float, y: float, turn: int) -> tuple[float, float]:
     return {0: (x, y), 90: (y, -x), 180: (-x, -y), 270: (-y, x)}[turn]
 
 
+# A map can have a million paths. After so many, the search for tags stops: 1 to 3 seconds.
+_MOST_OBJECTS = 300_000
+
+
+def _round_paths(parent, left: list[int], place=None, depth=0):
+    """(path, matrix to the page) of each path of 8 to 150 points that can be a circle or a half circle.
+
+    An object in a block (form) has its place in the units of the block, so the places
+    of all blocks around it count. ``left``: how many objects are looked at, for all blocks together."""
+    from ctypes import byref, c_float
+    raw = pypdfium2.raw
+    count, get = ((raw.FPDFFormObj_CountObjects, raw.FPDFFormObj_GetObject) if depth else
+                  (raw.FPDFPage_CountObjects, raw.FPDFPage_GetObject))
+    box = [c_float() for _ in range(4)]
+    refs = [byref(v) for v in box]
+
+    def matrix(obj):
+        own = raw.FS_MATRIX()
+        raw.FPDFPageObj_GetMatrix(obj, own)
+        own = pypdfium2.PdfMatrix.from_raw(own)
+        return own.multiply(place) if place else own
+
+    for n in range(count(parent)):
+        left[0] -= 1
+        if left[0] < 0:
+            return
+        obj = get(parent, n)
+        kind = raw.FPDFPageObj_GetType(obj)
+        if kind == raw.FPDF_PAGEOBJ_FORM and depth < 8:
+            yield from _round_paths(obj, left, matrix(obj), depth + 1)
+        if kind != raw.FPDF_PAGEOBJ_PATH or not raw.FPDFPageObj_GetBounds(obj, *refs):
+            continue
+        x0, y0, x1, y1 = (v.value for v in box)
+        if place:
+            x0, y0, x1, y1 = place.on_rect(x0, y0, x1, y1)
+        small, large = sorted((x1 - x0, y1 - y0))
+        points = raw.FPDFPath_CountSegments(obj)
+        if not 8 < large < 150 or not 3 < points < 200:
+            continue
+        x, y, radius = (x0 + x1) / 2, (y0 + y1) / 2, large / 2
+        if small > 0.85 * large:
+            middles = [(x, y)]
+        elif 0.4 * large < small < 0.7 * large:             # half a circle: the middle lies on one of the long sides
+            middles = [(x, y0), (x, y1)] if x1 - x0 > y1 - y0 else [(x0, y), (x1, y)]
+        else:
+            continue
+        # Most shapes of a map end here: one of three points is far from the circle. The bounds include
+        # the width of the line, and a point that only bends a curve lies up to 14 % outside.
+        to_page = matrix(obj)
+        for at in (0, points // 3, 2 * points // 3):
+            raw.FPDFPathSegment_GetPoint(raw.FPDFPath_GetPathSegment(obj, at), refs[0], refs[1])
+            point = to_page.on_point(box[0].value, box[1].value)
+            middles = [m for m in middles if 0.9 * radius - 2 < math.dist(point, m) < 1.16 * radius + 2]
+            if not middles:
+                break
+        else:
+            yield obj, to_page
+
+
 def _circles(page) -> list[tuple[float, float, float]]:
-    """(x, y, radius) of each closed circle of 8 to 150 points: one curve, two half circles or many short lines."""
+    """(x, y, radius) of each closed circle on the page: one curve, two half circles or many short lines."""
     from ctypes import c_float
     raw, turn = pypdfium2.raw, page.get_rotation()
     angles: dict[tuple, list[float]] = {}               # circle or half circle -> where its points lie on it
     near: dict[tuple, list[tuple]] = {}                 # the same circles by place, 20 points wide
-    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH]):
-        x0, y0, x1, y1 = obj.get_bounds()
-        small, large = sorted((x1 - x0, y1 - y0))
-        count = raw.FPDFPath_CountSegments(obj.raw)
-        if not 8 < large < 150 or small < 0.4 * large or not 3 < count < 200:
-            continue
-        matrix, points, longest, curve = obj.get_matrix(), [], 0.0, 0
-        for n in range(count):
-            segment, x, y = raw.FPDFPath_GetPathSegment(obj.raw, n), c_float(), c_float()
+    for obj, matrix in _round_paths(page, [_MOST_OBJECTS]):
+        points, longest, curve = [], 0.0, 0
+        for n in range(raw.FPDFPath_CountSegments(obj)):
+            segment, x, y = raw.FPDFPath_GetPathSegment(obj, n), c_float(), c_float()
             kind = raw.FPDFPathSegment_GetType(segment)
             curve += kind == raw.FPDF_SEGMENT_BEZIERTO
             if kind == raw.FPDF_SEGMENT_BEZIERTO and curve % 3:
