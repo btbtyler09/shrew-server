@@ -171,12 +171,6 @@ COPY docker/requirements.lock docker/59-shrew-fonts.conf docker/
 COPY app/ app/
 
 RUN apk upgrade --no-cache
-# glib: Alpine 3.24 ships 2.88.4, which has CVE-2026-58016 (critical; fixed upstream
-# in 2.90, never backported). LibreOffice and py3-opencv need glib, so take the fixed
-# one from Alpine v3.25 main. Nothing else comes from there. On Alpine 3.25 or later,
-# leave out this step.
-RUN echo '@v325 https://dl-cdn.alpinelinux.org/alpine/v3.25/main' >> /etc/apk/repositories \
- && apk add --no-cache 'glib@v325>=2.90'
 
 # Your own OpenCV build: leave out py3-opencv here and see "Your own OpenCV" below.
 # The font-noto packages: without them, text in Chinese, Japanese, Korean, Arabic, Thai
@@ -185,6 +179,8 @@ RUN apk add --no-cache python3 py3-pip py3-opencv libstdc++ libgcc \
         libreoffice-writer libreoffice-calc libreoffice-impress ttf-liberation \
         font-noto-cjk font-noto-arabic font-noto-thai font-noto-devanagari \
  && cp docker/59-shrew-fonts.conf /etc/fonts/conf.d/ && fc-cache -f
+# Shrew needs no media player.
+RUN cd /usr/lib/libreoffice/program && rm -f libavmediagst.so libavmediagtk.so libavmediaqt6.so
 
 # --system-site-packages: the environment must see the OpenCV of the system.
 # --no-deps for the server itself: pip must not look for opencv-python-headless.
@@ -222,10 +218,11 @@ docker run -d --name shrew -p 8080:8080 \
 
 ```bash
 curl -s localhost:8080/health          # "server_version": "0.6.4" and "status": "ok"
-docker exec shrew apk info -e -v glib  # glib-2.90 or newer
+docker exec shrew apk info -e -v glib  # glib-2.88.4-r1 or newer: CVE-2026-58016 is repaired there
 docker exec shrew sh -c 'for l in ja zh-cn ko ar th hi; do echo $l $(fc-list :lang=$l | wc -l); done'   # no 0
 docker exec shrew /venv/bin/pip check  # one line is right: opencv-python-headless is not installed
 grype shrew-server:0.6.4-alpine --only-fixed --fail-on critical   # no glib finding
+trivy image --severity HIGH,CRITICAL shrew-server:0.6.4-alpine     # the same with Trivy
 ```
 
 The OpenCV build prepares the page for the model, so it must give the same
@@ -826,6 +823,8 @@ Notes on the shape:
     **A page that is only a picture**, for example a drawing, is different: all
     its visible text in the file is added, so that a search finds the drawing by
     its number.
+    **Limit:** in a scanned drawing, or in a drawing whose letters are lines, the tags in the drawing are not in
+    the text, and no message says so.
   - `lost_in_document` (all files, also scans; only when it happens): text of a page that a later step lost,
     for example when a table over a page break is joined. All words of the pages are counted once more in the
     finished document. `"added": true`: the text is at the end of its page, in the chunk for added lines.

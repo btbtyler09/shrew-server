@@ -19,6 +19,9 @@
 - **A page that has its text is not called incomplete.** `incomplete_pages` was decided before the missing lines were added, so it also named pages whose text was whole after that. Now the finished page is counted. The page stays in `fallback_page_numbers`, because the added lines stand at its end.
 - **First come, first served.** When all places (`PIPELINE_CONCURRENCY`) were taken, the next free place went to a waiting document by chance, in v0.6.1 too. So a small file could be overtaken again and again and wait for minutes. Now the document that waits longest is next, for `/v1/convert` and `/v1/convert/stream` together. This holds for each worker process.
 - **The progress events of `/v1/convert/stream`** have two new fields while pages are read: `pages_done` and `total_pages`.
+- **No media player in the image.** Shrew needs none. The media player parts of LibreOffice are deleted, in our image and in the Alpine recipe. A video on a slide is shown as a symbol, as before.
+- **README, Alpine: no special step for `glib` any more.** Alpine 3.24 has repaired CVE-2026-58016 itself, in `glib` 2.88.4-r1. If your Dockerfile has the two lines for `glib` from Alpine 3.25, delete them.
+- **Known limit:** in a scanned drawing, or in a drawing whose letters are lines, the tags in the drawing are not in the text, and no message says so. The versions before have it too.
 
 ## v0.6.3 — not released
 

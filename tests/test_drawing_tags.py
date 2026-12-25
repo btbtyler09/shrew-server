@@ -138,6 +138,15 @@ def test_a_picture_in_a_scaled_block_counts_as_large_as_it_is_shown(tmp_path, pl
     assert {line["kind"] for line in page["lines"]} == ({"hidden"} if scan else {"body"})
 
 
+def test_a_picture_in_a_block_behind_the_text_is_a_background(tmp_path):
+    text = "".join(_text(300, 650 - 20 * i, f"Line {i} of the page with some words") for i in range(10))
+    page = rasterizer.extract_pdf_lines(str(_drawing(tmp_path / "a.pdf", f"q 612 0 0 792 0 0 cm /X Do Q\n{text}",
+                                                     form=PICTURE.format("1 0 0 1 0 0"))), [1])[1]
+    assert page["picture"] and not page["scan"]
+    # _drawing writes its title before the picture, so only the title is covered.
+    assert [line["kind"] for line in page["lines"]] == ["hidden"] + ["body"] * 10
+
+
 def _page(figure, *text):
     return json.dumps({"metadata": {"title": "Brine loop", "authors": [], "organization": None, "year": None, "doc_type": "drawing"},
                        "summary": "A drawing.", "tables": [], "semantic_chunks": [
