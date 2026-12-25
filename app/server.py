@@ -10,6 +10,7 @@ import asyncio
 import ctypes
 import json
 import logging
+import math
 import os
 import queue
 import shutil
@@ -175,14 +176,31 @@ async def _is_ready(vlm, wait_s: float | None = None) -> bool:
 _pipeline_gate: Optional[threading.Semaphore] = None
 # First come, first served: only the first document in this line may take a place.
 _waiting_line = _leases.WaitingLine()
+# One place more in each worker, only for a file up to this size: it does not wait for
+# minutes behind long documents. The number of model calls at once stays the same. 0: no such place.
+SMALL_FILE_MB = float(os.environ.get("SHREW_SMALL_FILE_MB", "1") or 0)
+_small_gate = threading.Semaphore(1)
 _LOOK_S = 0.1       # how often a waiting document looks if it is its turn
 # Context length the VLM is actually serving, read from /v1/models at startup.
 # None means the probe failed; the configured constant is used as a fallback.
 _served_max_model_len: Optional[int] = None
 
 
-def _take_place(ticket: object) -> bool:
-    return _waiting_line.is_first(ticket) and _pipeline_gate.acquire(blocking=False)
+def _join_line(path: str) -> _leases.Ticket:
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = math.inf
+    return _waiting_line.join(small=SMALL_FILE_MB > 0 and size <= SMALL_FILE_MB * 1024 * 1024)
+
+
+def _take_place(ticket: _leases.Ticket) -> Optional[threading.Semaphore]:
+    """The gate that gave the document a place, or None. Who gets it must release it."""
+    if _waiting_line.is_first(ticket) and _pipeline_gate.acquire(blocking=False):
+        return _pipeline_gate
+    if ticket.small and _waiting_line.is_first_small(ticket) and _small_gate.acquire(blocking=False):
+        return _small_gate
+    return None
 
 
 # ── Lifespan ─────────────────────────────────────────────────────────────────
@@ -521,7 +539,8 @@ async def _concurrency_health() -> dict:
         for r in live]}
     return {
         "workers": workers,
-        "pipeline": {"per_worker_limit": pl, "effective_limit": workers * pl},
+        "pipeline": {"per_worker_limit": pl, "effective_limit": workers * pl,
+                     "small_file_places": workers if SMALL_FILE_MB > 0 else 0},
         "vlm": {"limit": vl, "cross_process": True, "in_flight": in_flight},
         "conversions": conversions,
         **({"no_answer_from": late} if late else {}),
@@ -951,28 +970,28 @@ async def convert(
         except asyncio.CancelledError:
             return
 
-    async def _acquire_pipeline_gate() -> bool:
-        """Wait for this worker's pipeline gate WITHOUT blocking the event
-        loop. Returns False if cancelled while queued. The wait must not hold a
+    async def _acquire_place() -> Optional[threading.Semaphore]:
+        """Wait for a place in this worker WITHOUT blocking the event
+        loop. Returns None if cancelled while queued. The wait must not hold a
         thread: with more waiting documents than threads in the common pool, the
         document whose turn it is found no thread, and the server stood still."""
-        ticket = _waiting_line.join()
+        ticket = _join_line(tmp_path)
         try:
-            while not _take_place(ticket):
+            while not (gate := _take_place(ticket)):
                 if progress.is_cancelled():
-                    return False
+                    return None
                 await asyncio.sleep(_LOOK_S)
-            return True
+            return gate
         finally:
             _waiting_line.leave(ticket)
 
     # The watcher covers the QUEUED phase too: a disconnect or deadline while
     # waiting for capacity must release the slot, not hold it.
     watcher = asyncio.ensure_future(_watch_cancel())
-    acquired = False
+    place = None
     try:
-        acquired = await _acquire_pipeline_gate()
-        if not acquired:
+        place = await _acquire_place()
+        if not place:
             raise CancelledException()
         loop = asyncio.get_running_loop()
         config = PipelineConfig(
@@ -1084,8 +1103,8 @@ async def convert(
         )
     finally:
         watcher.cancel()
-        if acquired:
-            _pipeline_gate.release()
+        if place:
+            place.release()
         # A folder that stands still does not hold back a finished answer for long.
         await asyncio.wait([asyncio.get_running_loop().run_in_executor(
             _file_pool, _remove, tmp_path, output_dir, lease)], timeout=1.0)
@@ -1151,13 +1170,13 @@ async def convert_stream(
     progress = ProgressReporter()
     kept: list[str] = []
     def run_in_thread():
-        ticket = _waiting_line.join()
+        ticket = _join_line(tmp_path)
         try:
-            while not (has_place := _take_place(ticket)) and not progress.is_cancelled():
+            while not (place := _take_place(ticket)) and not progress.is_cancelled():
                 time.sleep(_LOOK_S)
         finally:
             _waiting_line.leave(ticket)
-        if not has_place:                   # the client left before its turn
+        if not place:                       # the client left before its turn
             _remove(tmp_path, output_dir, lease)
             progress.sentinel()
             return
@@ -1228,7 +1247,7 @@ async def convert_stream(
                 progress.emit_error(str(e))
             trace.died(trace.current_phase, e)  # phase + category, never content
         finally:
-            _pipeline_gate.release()
+            place.release()
             try:
                 _remove(tmp_path, output_dir, lease)
             finally:

@@ -6,6 +6,7 @@ endpoints tracked, shared per-worker gate, release on completion / error /
 cancellation, no live inference from /health.
 """
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -76,6 +77,7 @@ def api_client(monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "_shrew_lora_format", "none")
     monkeypatch.setattr(server_module, "_vlm_pool", ThreadPoolExecutor(max_workers=2))
     monkeypatch.setattr(server_module, "_pipeline_gate", threading.Semaphore(1))
+    monkeypatch.setattr(server_module, "SMALL_FILE_MB", 0.0)     # these tests need the one place for all
 
     return TestClient(app)
 
@@ -129,7 +131,7 @@ def test_health_reports_capacity_and_effective_limits(api_client):
     body = api_client.get("/health").json()
     conc = body["concurrency"]
     assert conc["workers"] == 2
-    assert conc["pipeline"] == {"per_worker_limit": 1, "effective_limit": 2}
+    assert conc["pipeline"] == {"per_worker_limit": 1, "effective_limit": 2, "small_file_places": 0}
     assert conc["vlm"] == {"limit": 4, "cross_process": True, "in_flight": 0}
     assert {k: conc["conversions"][k] for k in ("running", "queued")} == {"running": 0, "queued": 0}
 
@@ -695,3 +697,152 @@ def test_a_document_whose_files_cannot_be_deleted_does_not_hold_the_line(api_cli
         return order
     (order,), _ = _ask_together([ask])
     assert order == [0, 2]
+
+
+# ── a small file does not wait behind long documents ───────────────────────
+
+
+def _big(number):
+    name, data, kind = _numbered(number)["file"]
+    return {"file": (name, data + b"\0" * 2_000_000, kind)}
+
+
+async def _until(what, seconds=15):
+    for _ in range(int(seconds / 0.02)):
+        if what():
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+@pytest.mark.parametrize("route", [_C, _S])
+def test_a_small_file_has_a_place_of_its_own(api_client, monkeypatch, route):
+    monkeypatch.setattr(server_module, "_pipeline_gate", threading.Semaphore(1))
+    monkeypatch.setattr(server_module, "SMALL_FILE_MB", 1.0)
+    fake = _InTurn()
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def ask(client):
+        long_ones = []
+        for number in range(3):             # one works, two wait
+            long_ones.append(asyncio.ensure_future(client.post(_C, files=_big(number))))
+            await _until(lambda: fake.order)
+            await asyncio.sleep(0.15)
+        small = [asyncio.ensure_future(client.post(route, files=_numbered(n))) for n in (10, 11)]
+        done = await _until(lambda: all(s.done() for s in small))
+        before = list(fake.order)
+        fake.go.set()
+        return done, before, await asyncio.gather(*long_ones, *small)
+    ((done, before, answers),), _ = _ask_together([ask])
+    assert done and before[0] == 0 and sorted(before[1:]) == [10, 11]
+    assert fake.order[3:] == [1, 2]                         # the long ones keep their order
+    assert [a.status_code for a in answers] == [200] * 5
+    # Both places are free again.
+    assert server_module._pipeline_gate.acquire(blocking=False) and server_module._small_gate.acquire(blocking=False)
+    server_module._small_gate.release()
+
+
+def test_only_one_small_file_more_and_a_failure_gives_its_place_back(api_client, monkeypatch):
+    monkeypatch.setattr(server_module, "_pipeline_gate", threading.Semaphore(1))
+    monkeypatch.setattr(server_module, "SMALL_FILE_MB", 1.0)
+    now, most, lock, go, order = [0], [0], threading.Lock(), threading.Event(), []
+
+    def fake(tmp_path, output_dir, config, progress=None, **kwargs):
+        with Image.open(tmp_path) as picture:
+            number = picture.width - 400
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        order.append(number)
+        try:
+            if number == 0:
+                assert go.wait(60)
+            time.sleep(0.05)
+            if number % 2:
+                raise ValueError("this document fails")
+        finally:
+            with lock:
+                now[0] -= 1
+        return PipelineResult("# ok", {}, {"total_pages": 1})
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def ask(client):
+        first = asyncio.ensure_future(client.post(_C, files=_big(0)))
+        await _until(lambda: order)
+        small = [asyncio.ensure_future(client.post((_C, _S)[n // 3 % 2], files=_numbered(n))) for n in range(1, 9)]
+        done = await _until(lambda: all(s.done() for s in small), 30)
+        go.set()
+        await asyncio.gather(first, *small)
+        return done
+    (done,), _ = _ask_together([ask])
+    assert done and most[0] == 2 and len(order) == 9
+
+
+def test_the_place_for_small_files_can_be_switched_off(api_client, monkeypatch):
+    monkeypatch.setattr(server_module, "_pipeline_gate", threading.Semaphore(1))
+    fake = _InTurn()
+    monkeypatch.setattr(server_module, "run_structured_pipeline", fake)
+
+    async def ask(client):
+        long_one = asyncio.ensure_future(client.post(_C, files=_big(0)))
+        await _until(lambda: fake.order)
+        small = asyncio.ensure_future(client.post(_C, files=_numbered(10)))
+        early = await _until(small.done, 1)
+        health = (await client.get("/health")).json()["concurrency"]["pipeline"]
+        fake.go.set()
+        await asyncio.gather(long_one, small)
+        return early, health
+    ((early, health),), _ = _ask_together([ask])
+    assert not early and fake.order == [0, 10] and health["small_file_places"] == 0
+
+
+# ── the calls to the model have their turn too ────────────────────────────
+
+
+def test_a_waiting_call_is_not_overtaken_by_calls_that_come_later(tmp_path, monkeypatch):
+    """The threads of a long document gave a slot back and took it again at once. Seen: 255 calls
+    of long documents went before one call of a small file."""
+    from app import concurrency
+    monkeypatch.setenv("SHREW_CONCURRENCY_DIR", str(tmp_path / "leases"))
+    turns, stop = [], threading.Event()
+
+    def long_document():
+        while not stop.is_set():
+            with concurrency.acquire_vlm_slot(2, stopped=stop.is_set) or contextlib.nullcontext():
+                time.sleep(0.02)
+            turns.append(1)
+    threads = [threading.Thread(target=long_document) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    before = []
+    try:
+        for _ in range(10):
+            time.sleep(0.05)
+            n, start = len(turns), time.time()
+            slot = concurrency.acquire_vlm_slot(2, stopped=lambda: time.time() - start > 10)
+            before.append(len(turns) - n)
+            assert slot is not None
+            slot.release()
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(10)
+    assert max(before) <= 12, before        # 6 others wait at most, some calls are on their way
+    assert concurrency.vlm_in_flight() == 0
+
+
+def test_a_call_that_is_stopped_does_not_hold_the_line(tmp_path, monkeypatch):
+    from app import concurrency
+    monkeypatch.setenv("SHREW_CONCURRENCY_DIR", str(tmp_path / "leases"))
+    held, stopped = concurrency.acquire_vlm_slot(1), threading.Event()
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(concurrency.acquire_vlm_slot, 1, stopped=stopped.is_set)
+        time.sleep(0.1)
+        second = pool.submit(concurrency.acquire_vlm_slot, 1)
+        time.sleep(0.1)
+        stopped.set()
+        assert first.result(timeout=5) is None and not second.done()
+        assert concurrency.acquire_vlm_slot(1, block=False) is None
+        held.release()
+        second.result(timeout=5).release()
+    assert concurrency.vlm_in_flight() == 0

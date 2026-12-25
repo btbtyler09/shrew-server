@@ -223,28 +223,40 @@ def prune_stale() -> None:
     snapshot(prune=True)
 
 
+class Ticket:
+    """One waiting document. ``small``: it may also take the place for small files."""
+
+    def __init__(self, small: bool = False):
+        self.small = small
+
+
 class WaitingLine:
     """The documents of this worker that wait for a place, in the order of arrival.
 
-    Only the first in line may take a place, so nobody is overtaken. A place is
+    Only the first in line may take a place, so nobody is overtaken. The place for small
+    files goes to the first small one: it takes no turn away from a document before it. A place is
     never handed to a waiting document: one that is gone cannot keep it. Who joins
     must leave in a ``finally``, else all documents behind it wait for ever."""
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._line: list[object] = []
+        self._line: list[Ticket] = []
 
-    def join(self) -> object:
-        ticket = object()
+    def join(self, small: bool = False) -> Ticket:
+        ticket = Ticket(small)
         with self._lock:
             self._line.append(ticket)
         return ticket
 
-    def is_first(self, ticket: object) -> bool:
+    def is_first(self, ticket: Ticket) -> bool:
         with self._lock:
             return bool(self._line) and self._line[0] is ticket
 
-    def leave(self, ticket: object) -> None:
+    def is_first_small(self, ticket: Ticket) -> bool:
+        with self._lock:
+            return next((t for t in self._line if t.small), None) is ticket
+
+    def leave(self, ticket: Ticket) -> None:
         with self._lock:
             if ticket in self._line:
                 self._line.remove(ticket)
@@ -349,10 +361,31 @@ def acquire_vlm_slot(limit: int, block: bool = True,
     The folder is looked up again in each round: a clean-up of /tmp can delete
     it. When it cannot be used at all (disk full, no rights), the limit holds
     for this process only. A call never waits for a folder.
+
+    The calls of this process that wait stand in one line, and only the first may
+    take a slot. Else the threads of a long document take each slot again at once,
+    and one call of a small file waits for minutes.
     """
-    global _folder_fault
     if limit <= 0:
         return None
+    if not block:
+        return _take_slot(limit, False, poll_s, stopped)
+    ticket = _slot_line.join()
+    try:
+        while not _slot_line.is_first(ticket):
+            if stopped():
+                return None
+            time.sleep(poll_s)
+        return _take_slot(limit, True, poll_s, stopped)
+    finally:
+        _slot_line.leave(ticket)
+
+
+_slot_line = WaitingLine()
+
+
+def _take_slot(limit: int, block: bool, poll_s: float, stopped) -> VlmSlot | None:
+    global _folder_fault
     waiting_logged, gone = False, 0
     while not stopped():
         try:

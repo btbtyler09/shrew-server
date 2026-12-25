@@ -373,6 +373,7 @@ Configure in `docker/.env` or pass with `-e`:
 | `VLM_API_KEY` | API key for the VLM server (necessary for OpenRouter) | — |
 | `VLM_CONCURRENCY` | Max in-flight VLM calls **across all uvicorn workers combined** (cross-process flock gate) | `4` |
 | `PIPELINE_CONCURRENCY` | Max concurrent document pipelines **per uvicorn worker** (one gate shared by `/v1/convert` and `/v1/convert/stream`). The documents that wait get their turn in the order of arrival | `3` |
+| `SHREW_SMALL_FILE_MB` | One more place **per uvicorn worker**, only for a file up to this size in MB. So a small file does not wait for minutes behind long documents. The number of model calls at once does not change. `0` = no such place | `1` |
 | `SHREW_VLLM_URL` | URL of Doc Processing model (set automatically by compose) | — |
 | `SHREW_ASYNC_STAGE3` | Run extraction tasks in parallel (set automatically by compose) | — |
 | `VLM_TIMEOUT_MARGIN` | Multiplier for adaptive timeout threshold (for example `1.5` = 50% above observed max) | `1.5` |
@@ -632,6 +633,7 @@ Scaling is linear: the 449 MB scan used 5.0× the scratch of the 89 MB one for 5
 ```
 scratch ≈ PIPELINE_CONCURRENCY × SHREW_WORKERS × peak_per_doc
         + waiting_uploads × 2 × MAX_UPLOAD_MB
+        + SHREW_WORKERS × 0.4 GB         the place for small files (a text PDF of 1 MB, about 300 pages)
 peak_per_doc ≈ k × MAX_UPLOAD_MB      k = 9.8 scanned PDF, 9.4 DOCX, 2.0 XLSX
              ≈ 1.3 MB × pages         born-digital PDF (bytes say little about its pages)
 ```
@@ -806,7 +808,9 @@ Notes on the shape:
     took one decimal point out of good answers, 1,154 times: 957 were named. The number stood once on the page:
     567 of 567. The same number stood on the page again: 390 of 587, because the line is not always found as a
     whole (a formula in it is written in another way) or stands there twice. A scan has no text to compare
-    with. Addresses of links do not count as text.
+    with: a line that the model leaves out there is not named. Seen on 1 of 8 made-up scanned pages: the end of
+    a sentence from the page before, at the top of the page above the first heading, was not in the answer.
+    Addresses of links do not count as text.
   - `picture_text` names the labels inside a figure that the answer does not
     have, for example the tags on a drawing or the numbers on the axis of a plot
     (at most 20,000 labels and 2 million characters; `picture_text_lines` is the full count). 20,000 labels make
@@ -964,7 +968,7 @@ activity aggregated across all uvicorn workers:
 {
   "concurrency": {
     "workers": 2,
-    "pipeline": {"per_worker_limit": 3, "effective_limit": 6},
+    "pipeline": {"per_worker_limit": 3, "effective_limit": 6, "small_file_places": 2},
     "vlm": {"limit": 4, "cross_process": true, "in_flight": 2},
     "conversions": {"running": 2, "queued": 1}
   }
