@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import os
+import re
 import queue
 import threading
 import time
@@ -279,6 +280,25 @@ class _StreamingSectioner:
 
 
 # ── Per-page helpers ────────────────────────────────────────────────────────
+
+
+def number_images(markdown: str, count: int, offset: int) -> str:
+    """Change the picture numbers of a page (0 to count - 1) to those of the document, each one once."""
+    return re.sub(r"\(img:(\d+)\)", lambda m: f"(img:{int(m[1]) + offset})" if int(m[1]) < count else m[0], markdown)
+
+
+def without_wrapper(answer: str) -> str:
+    """The answer without the ``` lines that the model put around all of it. A code block of the page stays."""
+    text = answer.strip()
+    lines = text.split("\n")
+    if not re.fullmatch(r"```(?:markdown|md)?\s*", lines[0], re.I):
+        return text
+    fences = [i for i, line in enumerate(lines) if line.lstrip().startswith("```")]
+    if len(fences) % 2:                     # the wrapper has no end
+        return "\n".join(lines[1:]).strip()
+    if fences[-1] != len(lines) - 1 or len(fences) > 2 and lines[0].strip() == "```" and lines[fences[1]].strip() == "```":
+        return text                         # the page begins with a code block
+    return "\n".join(lines[1:-1]).strip()
 
 
 def _vlm_transcribe_one_page(
@@ -955,11 +975,7 @@ def run_pipeline(
                             cancel_event.set()
                             return
                         if page_imgs:
-                            for local_idx in range(len(page_imgs)):
-                                md = md.replace(
-                                    f"(img:{local_idx})",
-                                    f"(img:{global_img_offset_local + local_idx})",
-                                )
+                            md = number_images(md, len(page_imgs), global_img_offset_local)
                             global_img_offset_local += len(page_imgs)
                         page_text = f"<page {pno}>\n{md}\n</page {pno}>\n\n"
                         for section in sectioner.add_text(page_text):
@@ -1177,9 +1193,9 @@ def run_pipeline(
             md, page_imgs = entry[0], entry[1]
 
             if page_imgs:
+                md = number_images(md, len(page_imgs), global_img_offset)
                 for local_idx, img_info in enumerate(page_imgs):
                     global_idx = global_img_offset + local_idx
-                    md = md.replace(f"(img:{local_idx})", f"(img:{global_idx})")
                     all_images.append({
                         "index": global_idx,
                         "data": img_info["data"],
