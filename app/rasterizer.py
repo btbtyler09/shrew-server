@@ -26,7 +26,7 @@ import zipfile
 from pathlib import Path
 
 import pypdfium2
-from PIL import Image
+from PIL import Image, ImageStat
 
 from . import scratch as _scratch
 from . import undrawn
@@ -503,16 +503,47 @@ def check_picture_size(mode: str, width: int, height: int, kind: str = "TIFF") -
             "for example 200 dots per inch, then convert the new file.")
 
 
+# The EXIF number for how the camera was held, and what makes the picture upright.
+_UPRIGHT = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
+            5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+            8: Image.Transpose.ROTATE_90}
+
+
+def _on_paper(img) -> Image.Image:
+    """The picture in RGB. What is transparent becomes white, and black under a light text."""
+    if not (img.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in img.info):
+        return img if img.mode == "RGB" else img.convert("RGB")
+    if img.mode not in ("RGBA", "LA"):
+        img = img.convert("RGBA")
+    if img.getextrema()[-1][0] == 255:
+        return img.convert("RGB")
+    small = img.reduce(max(1, max(img.size) // 1000))       # enough to see if the text is light
+    alpha = small.getchannel("A")
+    light = alpha.getbbox() and ImageStat.Stat(small.convert("L"), mask=alpha).mean[0] > 200
+    paper = Image.new("RGB", img.size, "black" if light else "white")
+    paper.paste(img, mask=img)
+    return paper
+
+
 def _page_picture(img) -> Image.Image:
+    """The picture as a viewer shows it, in RGB, at most MAX_IMAGE_DIM long."""
+    page = _smaller_picture(img)
+    turn = _UPRIGHT.get(img.getexif().get(0x0112))      # after the reading: a TIFF is upright then, without this number
+    return page.transpose(turn) if turn is not None else page
+
+
+def _smaller_picture(img) -> Image.Image:
     """The picture in RGB, at most MAX_IMAGE_DIM long. A picture in black, white and grey
     gets its three colours after it is made smaller: the points are the same, the memory is not."""
+    img.load()
     w, h = img.size
     if max(w, h) <= MAX_IMAGE_DIM:
-        return img.convert("RGB")
+        page = _on_paper(img)
+        return page.copy() if page is img else page     # the caller closes the file
     if img.mode in ("1", "L") and "transparency" not in img.info:
         source = img.convert("L") if img.mode == "1" else img
     else:
-        source = img if img.mode == "RGB" else img.convert("RGB")
+        source = _on_paper(img)
     if w * h > _PILLOW_MAX_PIXELS:  # resize would need half of the memory of the picture once more
         source = source.reduce(max(2, max(w, h) // MAX_IMAGE_DIM))
         w, h = source.size
