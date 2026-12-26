@@ -106,6 +106,8 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
     try:
         result = globals()[fn_name](*args)
         conn.send(("ok", result))
+    except PictureTooLarge as e:
+        conn.send(("refused", str(e)))
     except Exception as e:  # noqa: BLE001 — full fidelity back to the parent
         import traceback
         conn.send(("err", f"{type(e).__name__}: {e}\n{traceback.format_exc()}"))
@@ -145,6 +147,8 @@ def _run_isolated(fn_name: str, *args):
                 raise RuntimeError(
                     f"Rasterization crashed (exit code {proc.exitcode}). The document was not converted. Possibly it "
                     "is a malformed PDF. Save the PDF again from its source, then convert the new file.") from None
+            if status == "refused":
+                raise PictureTooLarge(payload)
             if status == "err":
                 raise RuntimeError(f"Rasterization failed. The document was not converted. Make sure that the file opens, "
                                    f"then convert it again. Details:\n{payload}")
@@ -472,6 +476,51 @@ def convert_office_to_pdf(office_path: str, output_dir: str) -> str:
 IMAGE_MAX_FRAMES = int(os.environ.get("IMAGE_MAX_FRAMES", "500"))
 
 
+# Pillow refuses a picture of more than 178,956,970 points, and a scan of 36 x 48 inches
+# at 400 dots per inch has 276 million. So above that number the memory decides.
+_PILLOW_MAX_PIXELS = 178956970
+IMAGE_MAX_MB = float(os.environ.get("IMAGE_MAX_MB", "1200"))
+# Bytes for each point while a picture is opened and brought to RGB.
+_POINT_BYTES = {"1": 2, "L": 1, "RGB": 4, "P": 5}
+# Other formats, such as WebP, need several copies of the whole picture to open it.
+_LEAN_FORMATS = {"TIFF", "JPEG", "PNG", "BMP"}
+
+
+class PictureTooLarge(ValueError):
+    """The text is for the user."""
+
+
+def picture_memory_mb(mode: str, width: int, height: int, kind: str = "TIFF") -> float:
+    return width * height * (_POINT_BYTES.get(mode, 8) if kind in _LEAN_FORMATS else 16) / 1e6
+
+
+def check_picture_size(mode: str, width: int, height: int, kind: str = "TIFF") -> None:
+    needed = picture_memory_mb(mode, width, height, kind)
+    if width * height > _PILLOW_MAX_PIXELS and needed > IMAGE_MAX_MB:
+        raise PictureTooLarge(
+            f"The picture is too large: {width} x {height} points need {needed:,.0f} MB of memory, and the limit is "
+            f"{IMAGE_MAX_MB:,.0f} MB. The document was not converted. Save the picture with a lower resolution, "
+            "for example 200 dots per inch, then convert the new file.")
+
+
+def _page_picture(img) -> Image.Image:
+    """The picture in RGB, at most MAX_IMAGE_DIM long. A picture in black, white and grey
+    gets its three colours after it is made smaller: the points are the same, the memory is not."""
+    w, h = img.size
+    if max(w, h) <= MAX_IMAGE_DIM:
+        return img.convert("RGB")
+    if img.mode in ("1", "L") and "transparency" not in img.info:
+        source = img.convert("L") if img.mode == "1" else img
+    else:
+        source = img if img.mode == "RGB" else img.convert("RGB")
+    if w * h > _PILLOW_MAX_PIXELS:  # resize would need half of the memory of the picture once more
+        source = source.reduce(max(2, max(w, h) // MAX_IMAGE_DIM))
+        w, h = source.size
+    scale = min(1, MAX_IMAGE_DIM / max(w, h))
+    smaller = source.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+    return smaller if smaller.mode == "RGB" else smaller.convert("RGB")
+
+
 def _image_worker(
     image_path: str,
     pages_dir: str,
@@ -488,8 +537,11 @@ def _image_worker(
     basename = os.path.basename(image_path)
     ext = os.path.splitext(image_path)[1].lower()
 
-    img = Image.open(image_path)
+    # Our own limit (check_picture_size) stands in place of the one of Pillow, only here.
+    pillow_limit, Image.MAX_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS, None
+    img = None
     try:
+        img = Image.open(image_path)
         n_frames = getattr(img, "n_frames", 1)
         is_multipage_tiff = ext in {".tiff", ".tif"} and n_frames > 1
         if ext == ".gif" and n_frames > 1:
@@ -519,15 +571,13 @@ def _image_worker(
                 img.seek(frame_idx)
 
             page_no = frame_idx + 1
-            frame = img.convert("RGB")
-
-            # Cap very large images
+            check_picture_size(img.mode, *img.size, img.format)
+            frame = _page_picture(img)
+            if frame.size != img.size:
+                logger.info(f"  Page {page_no}: resized to {frame.width}x{frame.height} (capped at {MAX_IMAGE_DIM}px)")
             w, h = frame.size
-            if max(w, h) > MAX_IMAGE_DIM:
-                scale = MAX_IMAGE_DIM / max(w, h)
-                frame = frame.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
-                w, h = frame.size
-                logger.info(f"  Page {page_no}: resized to {w}x{h} (capped at {MAX_IMAGE_DIM}px)")
+            if n_frames == 1:
+                img.close()  # its memory is not needed any more
 
             # Save hires version (original size or capped)
             hires_path = os.path.join(pages_dir, f"page_{page_no:04d}_hires.png")
@@ -551,7 +601,9 @@ def _image_worker(
         logger.info(f"Prepared {n_frames} page(s) from {basename}")
         return page_images, n_frames, page_dims
     finally:
-        img.close()
+        Image.MAX_IMAGE_PIXELS = pillow_limit
+        if img is not None:
+            img.close()
 
 
 def prepare_image_pages(
