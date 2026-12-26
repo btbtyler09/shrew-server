@@ -36,3 +36,46 @@ def test_a_table_over_three_pages_is_still_one():
 def test_a_caption_with_another_number_starts_a_new_table(before, caption, tables):
     out = asm.stitch_tables([_table(5, 500, 950, "a", before), _table(6, 80, 400, "b", caption)])
     assert len(out) == tables
+
+
+def _chunk(page, content, title="T"):
+    return {"chunk_id": f"p{page}_c1", "title": title, "title_source": "document", "content": content,
+            "keywords": [], "section_type": "other", "page": page}
+
+
+@pytest.mark.parametrize("before,after,joined", [
+    ("Approved by: J. Doe", "3. Remove the four bolts and lift the cover.", False),
+    ("Approved by: J. Doe", "4.2 Installation of the pump", False),
+    ("Approved by: J. Doe", "4.2.1 Installation", False),
+    ("The pressure must stay below", "4.2 bar at all times.", True),
+    ("The valve opens at", "3 different points.", True),
+    ("The pump of section", "3) is not in use.", True),
+    ("The list was made by the", "team in June.", True),
+])
+def test_a_numbered_section_is_not_the_end_of_the_text_before_it(before, after, joined):
+    out = asm.stitch_pages([(2, [_chunk(2, before)]), (3, [_chunk(3, after, "Installation")])])
+    assert len(out) == (1 if joined else 2)
+
+
+@pytest.mark.parametrize("before,after,other,text", [
+    ("Now replace the compo-", "nent before use.", "Each component has a tag.", "Now replace the component before use."),
+    ("Now replace the compo-", "nent before use.", "Nothing else.", "Now replace the compo-nent before use."),
+    ("This is a well-", "known fault of it.", "Nothing else.", "This is a well-known fault of it."),
+    ("The range is 4 -", "about 5 bar.", "Nothing else.", "The range is 4 - about 5 bar."),
+    ("The parts of the pump-", "2 valves are new.", "Nothing else.", "The parts of the pump- 2 valves are new."),
+])
+def test_a_word_that_is_cut_by_the_page_break_is_whole(before, after, other, text):
+    out = asm.stitch_pages([(1, [_chunk(1, other), _chunk(1, before)]), (2, [_chunk(2, after)])])
+    assert out[1]["content"] == text
+
+
+def test_the_last_look_knows_the_word_that_was_cut():
+    def page(n, *texts):
+        chunks = [{"title": None, "content": t, "keywords": [], "section_type": "other"} for t in texts]
+        return {"page": n, "ok": True, "data": {"metadata": {}, "summary": None, "semantic_chunks": chunks, "figures": [], "tables": []}}
+    pages = [page(1, "Each component has a tag.", "Now replace the compo-"), page(2, "nent before use.", "A second text here.")]
+    doc = asm.assemble_document("d", "/x.pdf", "pdf", pages)
+    assert "the component before" in doc["chunks"][1]["content"]
+    assert last_look.lost(pages, doc) == []
+    doc["chunks"][1]["content"] = "Now replace the component"          # really lost: "before use"
+    assert last_look.lost(pages, doc)

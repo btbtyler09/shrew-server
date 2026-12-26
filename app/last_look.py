@@ -11,6 +11,7 @@ import html
 import re
 from collections import Counter
 
+from .assembly import cut_word
 from .coverage import page_text, words
 
 _ROW = re.compile(r"<tr\b.*?</tr\s*>", re.I | re.S)
@@ -98,11 +99,27 @@ def lost(page_results: list[dict], doc: dict, dropped=()) -> list[dict]:
     return _lost_text(page_results, doc, dropped) + _open_titles(page_results, doc)
 
 
+def _whole_words(pages: list[tuple[int, dict]], chunks: list[dict], have: Counter) -> None:
+    """In place: "compo-" at the end of a page and "nent" on the next one are one word,
+    when the two pages are joined there and the document has it as one word."""
+    joined = {pair for chunk in chunks for pair in zip(chunk.get("pages") or [], (chunk.get("pages") or [])[1:])}
+    for (n, first), (m, second) in zip(pages, pages[1:]):
+        if (n, m) not in joined or not first["semantic_chunks"] or not second["semantic_chunks"]:
+            continue
+        end, start = first["semantic_chunks"][-1], second["semantic_chunks"][0]
+        before, after = (end.get("content") or "").rstrip(), (start.get("content") or "").lstrip()
+        halves = cut_word(before, after)
+        if halves and have[words("".join(halves))[0]] > 0:
+            first["semantic_chunks"][-1] = {**end, "content": before[:-1] + halves[1]}
+            second["semantic_chunks"][0] = {**start, "content": after[len(halves[1]):]}
+
+
 def _lost_text(page_results: list[dict], doc: dict, dropped) -> list[dict]:
     finished = _without_own_titles({"semantic_chunks": doc["chunks"], "tables": doc["tables"], "figures": doc["figures"]})
     pages = [(pr["page"], _without_own_titles(pr["data"])) for pr in page_results if pr.get("ok") and pr.get("data")]
     have = Counter(words(page_text(finished)))
     have.update(word for caption in dropped for word in words(caption or ""))
+    _whole_words(pages, doc["chunks"], have)
     need: Counter = Counter()
     for _, data in pages:
         need.update(words(page_text(data)))

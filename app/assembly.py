@@ -134,13 +134,25 @@ def rows_narrower_than_head(html) -> bool | None:
     return sum(width < last_heading for width in widths) > len(widths) / 2
 
 
+# "3. Remove the bolts", "4.2 Installation": a new step or section. "4.2 bar" and "155 MPa" are values.
+_NUMBERED_START = re.compile(r"\s*(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+[A-Z][a-z]{2}")
+_CUT_WORD_END = re.compile(r"([^\W\d_]{2,})-\s*\Z")
+_CUT_WORD_START = re.compile(r"\s*([^\W\d_]+)")
+
+
+def cut_word(before: str, after: str) -> tuple[str, str] | None:
+    """The two halves of a word that the page break cuts: "compo-" and "nent"."""
+    end, start = _CUT_WORD_END.search(before[-100:]), _CUT_WORD_START.match(after)
+    return (end[1], start[1]) if end and start and start[1].islower() else None
+
+
 def _is_prose(text: str) -> bool:
     return len(_LIST_LINE.findall(text)) < 2
 
 
 def _starts_like_continuation(text: str) -> bool:
     head = text.lstrip()[:1]
-    return bool(head) and (head.islower() or head.isdigit())
+    return bool(head) and (head.islower() or head.isdigit()) and not _NUMBERED_START.match(text)
 
 
 def stitch_pages(pages_chunks: list[tuple[int, list[dict]]]) -> list[dict]:
@@ -155,8 +167,12 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]]) -> list[dict]:
     and the next content starts lowercase/digit. A figure or table caption is
     never continued: the renderers leave captions out. Merged chunks keep the
     earlier chunk_id/title and union keywords (order-preserving).
+
+    A word that the break cuts is whole again when the document has it at another
+    place. If not, its hyphen stays: "well-known" and "compo-nent" look the same.
     """
     merged = []
+    known = None
     for page, chunks in pages_chunks:
         for i, src in enumerate(chunks):
             c = {**src, "pages": [page]}
@@ -166,7 +182,14 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]]) -> list[dict]:
                     and _is_prose(prev["content"]) and _is_prose(c["content"])
                     and not _TERMINAL_END.search(prev["content"].rstrip())
                     and _starts_like_continuation(c["content"])):
-                prev["content"] = prev["content"].rstrip() + " " + c["content"].lstrip()
+                before, gap, after = prev["content"].rstrip(), " ", c["content"].lstrip()
+                halves = cut_word(before, after)
+                if halves:
+                    if known is None:
+                        known = {word for _, all_chunks in pages_chunks for chunk in all_chunks
+                                 for word in re.findall(r"[^\W\d_]+", (chunk["content"] or "").lower())}
+                    before, gap = before[:-1] if "".join(halves).lower() in known else before, ""
+                prev["content"] = before + gap + after
                 prev["pages"].append(page)
                 prev["keywords"] = list(dict.fromkeys(prev["keywords"] + c["keywords"]))
                 continue

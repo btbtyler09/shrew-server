@@ -147,13 +147,13 @@ def test_a_title_of_a_scan_that_stands_in_the_document_is_not_named(title):
     assert len(doc["chunks"]) == 1 and last_look.lost(pages, doc) == []
 
 
-@pytest.mark.parametrize("lost_line, named", [(False, []), (True, [{"page": 2, "text": "39. Results summary"}])])
+@pytest.mark.parametrize("lost_line, named", [(False, []), (True, [{"page": 2, "text": "results in short"}])])
 def test_a_title_that_the_text_repeats_counts_once(lost_line, named):
     """The model gives the heading as the title and as the first line. The joined paragraph has it once."""
     pages = [_page(1, [("Case", "The NPSH available in winter is")]),
-             _page(2, [("39. Results summary", "39. Results summary\n\nResults are the values of each segment.")])]
+             _page(2, [("results in short", "results in short\n\nResults are the values of each segment.")])]
     doc = _document(pages)
     assert len(doc["chunks"]) == 1 and doc["chunks"][0]["title"] == "Case"
     if lost_line:
-        doc["chunks"][0]["content"] = doc["chunks"][0]["content"].replace("39. Results summary", "")
+        doc["chunks"][0]["content"] = doc["chunks"][0]["content"].replace("results in short", "")
     assert last_look.lost(pages, doc) == named
