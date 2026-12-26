@@ -28,6 +28,14 @@ FULL, SHORT = _row("P-1", "400", "GPM", "25"), _row("P-2", "400", "25")
     (_table('<tr><td colspan="4">Rented pumps</td></tr>', '<tr><td colspan="4">Own pumps</td></tr>', FULL), False),
     (_table(FULL, _row("", "", ""), _row("", ""), _row("")), False),     # rows without a value do not count
     (_table(FULL, FULL, head='<tr><th colspan="9">Pumps of the plant</th></tr>' + HEAD), False),  # a wide title
+    # A line of one cell names the rows below it, and does not count, with or without colspan.
+    (_table(_row("Part A"), FULL, _row("Part B")), False),
+    (_table('<tr><td colspan="4">Part A</td></tr>', '<tr><td colspan="4">Part B</td></tr>', SHORT), True),
+    (_table(_row("Part A"), _row("Part B")), None),
+    # The two cells above go down, so the one cell of the row is the value of its last column.
+    (_table('<tr><td rowspan="3">P-1</td><td rowspan="3">4</td><td>a</td></tr>', _row("b"), _row("c")), True),
+    # With two headings, one cell can also be a row without its value.
+    (_table(_row("P-1"), _row("P-2"), _row("P-3", "4"), head="<tr><th>Pump</th><th>Flow</th></tr>"), True),
     (_table(SHORT, SHORT, head=""), None),                               # no head
     (_table(), None),                                                    # no row under the head
     ("", None),

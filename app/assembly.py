@@ -124,10 +124,13 @@ def rows_narrower_than_head(html) -> bool | None:
     heads = 0
     while heads < len(rows) and rows[heads].find("th") and not rows[heads].find("td"):
         heads += 1
-    widths = [width for texts, width in placed[heads:] if any(texts)]
-    if not heads or not widths:
+    if not heads:
         return None
     last_heading = max(len(texts) for texts, _ in placed[:heads])
+    # One cell alone under three or more headings names the rows below it ("Part A").
+    widths = [width for texts, width in placed[heads:] if any(texts) and (len(texts) > 1 or last_heading < 3)]
+    if not widths:
+        return None
     return sum(width < last_heading for width in widths) > len(widths) / 2
 
 

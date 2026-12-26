@@ -804,6 +804,7 @@ Notes on the shape:
   cross-page table fragments.
 - `rows_narrower_than_head` of a table is `true` when more than half of its rows end before the last
   heading. Values can then stand under a wrong heading: compare the table with the page before you use it.
+  Under three or more headings, a line of one cell, such as "Part A", does not count as a row.
   `false` does not prove that a table is right. `null`: the table has no head or no values, or it comes from the
   cells of a workbook. The field is in the answers of the contracts v0.5 and v0.6. The server does not change the table.
 - In `markdown`, a table stands between the lines that are above and below it on the page, when the
