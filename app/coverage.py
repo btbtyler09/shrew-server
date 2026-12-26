@@ -194,7 +194,7 @@ _LATIN_WORD = re.compile(r"(?<![^\W_])[A-Za-z\u00c0-\u017f]{4,}(?![^\W_])")
 _VOWELS = "aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýœąęėěįųůőű"
 _NO_VOWEL_RUN = re.compile(f"[^{_VOWELS}]{{5,}}")
 _LONG_WORD = 40
-_PAGE_NUMBER = re.compile(r"\bpage\s*\d+|\b\d+\s*(?:of|/)\s*\d+\b|^\W*\d+\W*$", re.I)
+_PAGE_NUMBER = re.compile(r"\bpage\s*\d+(?:\s*(?:of|/)\s*\d+)?|\b\d+\s*(?:of|/)\s*\d+\b|^\W*\d+\W*$", re.I)
 
 
 def _has_lost_number(index: PageIndex, line: str) -> bool:
@@ -418,11 +418,14 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
 
 def _same_on_each_page(text: str, n: int) -> set[str]:
     """What a running header with this text has in common on all its pages: the text, or
-    the text without the one number that grows with the pages. Other digits are content:
-    "UC = 0.4988" and "UC = 0.5120" are two results, not one header."""
+    the text without the one number that grows with the pages, or without its page number
+    ("page 3 of 10", which can begin again in each part). Other digits are content:
+    "UC = 0.4988" and "UC = 0.5120" are two results, not one header, and a number that
+    stands alone, or "3/4", is a page number only when it grows."""
     forms = {text}
-    if _PAGE_NUMBER.search(text):
-        forms.add(re.sub(r"\d+", "#", text))
+    number = _PAGE_NUMBER.search(text)
+    if number and re.search(r"[^\W\d]", number[0]):
+        forms.add(text[:number.start()] + re.sub(r"\d+", "#", number[0]) + text[number.end():])
     for number in list(re.finditer(r"\d{1,9}", text))[:8]:
         forms.add(f"{text[:number.start()]}#{int(number[0]) - n}#{text[number.end():]}")
     return forms

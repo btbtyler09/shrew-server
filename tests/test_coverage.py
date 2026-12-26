@@ -679,3 +679,21 @@ def test_a_scrambled_row_of_a_table_in_a_picture_is_named_and_not_added():
     figure = {"bbox": [80, 190, 925, 600], "caption": None}
     check = check_page(lines, {"semantic_chunks": [{"title": None, "content": "\n".join(FILL)}], "tables": [], "figures": [figure]})
     assert [(line["text"], line["sure"]) for line in check.lines] == [*((row[0], True) for row in ROWS), ("Load 20062.12", False)]
+
+
+@pytest.mark.parametrize("texts", [
+    ["3/4 in bolt, UC = 0.4988", "3/4 in bolt, UC = 0.5120", "3/4 in bolt, UC = 0.9731"], ["450", "512", "388"],
+    ["1/2", "3/4", "5/8"], ["1998.", "2001.", "2000."]])
+def test_values_at_the_same_height_are_no_header(texts):
+    pages = {n: [_placed(text, 100, 100), _placed(f"Text of page {n}.", 100, 300)] for n, text in enumerate(texts, 4)}
+    single_margin_lines(pages)
+    assert {line["kind"] for lines in pages.values() for line in lines} == {"body"}
+
+
+@pytest.mark.parametrize("texts", [
+    ["Page 1 of 2", "Page 2 of 2", "Page 1 of 3", "Page 2 of 3"], ["4", "5", "6", "7"], ["3/10", "4/10", "5/10", "6/10"],
+    ["Manual 12 - page 1", "Manual 12 - page 2", "Manual 12 - page 1", "Manual 12 - page 2"]])
+def test_page_numbers_at_the_same_height_are_a_header(texts):
+    pages = {n: [_placed(text, 100, 100), _placed(f"Text of page {n}.", 100, 300)] for n, text in enumerate(texts, 4)}
+    single_margin_lines(pages)
+    assert [lines[0]["kind"] for lines in pages.values()] == ["margin"] * 4
