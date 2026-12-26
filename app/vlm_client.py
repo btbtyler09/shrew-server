@@ -523,6 +523,7 @@ class VLMClient:
             if self.model and self.model not in model_ids:
                 logger.warning(f"Readiness probe: model '{self.model}' not in {model_ids}")
                 self._mark_readiness(key, False)
+                self.not_served = bool(model_ids)
                 return "hard", "model not served"
 
             if do_inference:

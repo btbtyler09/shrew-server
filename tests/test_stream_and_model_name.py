@@ -1,4 +1,4 @@
-"""The stream of the model server, byte by byte."""
+"""The stream of the model server, byte by byte, and the name of the model."""
 import http.server
 import json
 import threading
@@ -6,6 +6,7 @@ import threading
 import pytest
 import requests
 
+from app import server as srv
 from app.vlm_client import PinpointMismatchError, VLMClient
 
 
@@ -70,3 +71,60 @@ def test_another_refused_stream_stays_an_http_error(serve, caplog):
     with pytest.raises(requests.HTTPError):
         VLMClient(base_url=url, model="m").chat_completion_stream([{"role": "user", "content": "x"}])
     assert "max_tokens is too large" in caplog.text
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(srv, "_served_max_model_len", None)
+
+    def make(url, model):
+        monkeypatch.setattr(srv, "_config", srv.ServerConfig(vlm_url=url, vlm_model=model))
+        return TestClient(srv.app)
+    return make
+
+
+ROUTES = ["/v1/convert", "/v1/convert/stream"]
+FILE = {"file": ("a.txt", b"text", "text/plain")}
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_the_name_of_the_model_is_asked_again(serve, client, route, monkeypatch):
+    """The model server was not there when this server started."""
+    async def stop(file):
+        raise srv.HTTPException(status_code=418, detail=srv._config.vlm_model)
+    monkeypatch.setattr(srv, "_admit", stop)
+    api = client(serve(200, "", [], models=[{"id": "found", "max_model_len": 32000}]), "")
+    answer = api.post(route, files=FILE)
+    assert (answer.status_code, answer.json()["detail"]) == (418, "found")
+    assert srv._served_max_model_len == 32000
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_no_model_name_and_no_answer_is_no_error_of_the_client(client, route):
+    answer = client("http://127.0.0.1:9", "").post(route, files=FILE)
+    assert answer.status_code == 503 and srv.MODEL_SERVER_DOWN in answer.text
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_no_model_at_all(serve, client, route):
+    answer = client(serve(200, "", [], models=[]), "").post(route, files=FILE)
+    assert answer.status_code == 400 and "No model is set" in answer.text
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_model_that_the_server_does_not_have_is_named(serve, client, route):
+    answer = client(serve(200, "", [], models=[{"id": "good"}]), "good").post(route, files=FILE, data={"model": "goood"})
+    assert answer.status_code == 503 and "does not have the model goood" in answer.text
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("mode", ["structred", "legacy"])
+def test_an_unknown_pipeline_mode_is_refused(client, route, mode):
+    answer = client("http://127.0.0.1:9", "m").post(route, files=FILE, data={"pipeline_mode": mode})
+    assert answer.status_code == 400 and mode in answer.text and "structured, raw, vlm, conventional" in answer.text
+
+
+@pytest.mark.parametrize("mode", ["Structured", " raw ", "", "vlm", "conventional"])
+def test_the_known_modes(mode):
+    assert srv._validate_mode(mode) == (mode.strip().lower() or "structured")

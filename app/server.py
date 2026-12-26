@@ -186,6 +186,39 @@ _LOOK_S = 0.1       # how often a waiting document looks if it is its turn
 _served_max_model_len: Optional[int] = None
 
 
+def _ask_for_model() -> bool:
+    """Take the model name, when none is set, and the context length from the model server.
+    False: no answer. Then the server asks again: the two can start at the same time."""
+    global _served_max_model_len
+    try:
+        headers = {"Authorization": f"Bearer {_config.api_key}"} if _config.api_key else {}
+        resp = requests.get(f"{_config.vlm_url.rstrip('/')}/v1/models", timeout=5, headers=headers)
+        resp.raise_for_status()
+        models = resp.json().get("data", [])
+    except Exception as e:
+        logger.warning(f"Failed to query VLM /v1/models: {e}")
+        return False
+    if models:
+        if not _config.vlm_model:
+            _config.vlm_model = models[0]["id"]
+            logger.info(f"Auto-detected VLM model: {_config.vlm_model}")
+        served = next((m.get("max_model_len") for m in models if m.get("id") == _config.vlm_model), None)
+        _served_max_model_len = served or models[0].get("max_model_len")
+    return True
+
+
+async def _model_name() -> None:
+    """The model server did not answer at the start of this server: ask it now."""
+    if not _config.vlm_model:
+        if not await asyncio.get_running_loop().run_in_executor(_ready_pool, _ask_for_model):
+            raise HTTPException(status_code=503, detail=MODEL_SERVER_DOWN)
+    if not _config.vlm_model:
+        raise HTTPException(
+            status_code=400,
+            detail='No model is set. Set VLM_MODEL on the server, or send the "model" field.',
+        )
+
+
 def _is_small(path: str) -> bool:
     try:
         return SMALL_FILE_MB > 0 and os.path.getsize(path) <= SMALL_FILE_MB * 1024 * 1024
@@ -264,20 +297,7 @@ async def lifespan(app: FastAPI):
     # a server started with too small a value silently truncates large-bucket
     # pages below the configured max_tokens (§3.1 — misdiagnosed as model
     # truncation twice). Check the real server, not our own constant.
-    global _served_max_model_len
-    try:
-        resp = requests.get(f"{_config.vlm_url.rstrip('/')}/v1/models", timeout=5)
-        resp.raise_for_status()
-        models = resp.json().get("data", [])
-        if models:
-            if not _config.vlm_model:
-                _config.vlm_model = models[0]["id"]
-                logger.info(f"Auto-detected VLM model: {_config.vlm_model}")
-            served = next((m.get("max_model_len") for m in models
-                           if m.get("id") == _config.vlm_model), None)
-            _served_max_model_len = served or models[0].get("max_model_len")
-    except Exception as e:
-        logger.warning(f"Failed to query VLM /v1/models: {e}")
+    _ask_for_model()
 
     _c = default_contract()
     logger.warning("=" * 72)
@@ -384,6 +404,8 @@ async def lifespan(app: FastAPI):
         loop = asyncio.get_running_loop()
         while True:
             try:
+                if not _config.vlm_model or _served_max_model_len is None and time.time() - start < 3600:
+                    await loop.run_in_executor(_ready_pool, _ask_for_model)
                 probe = VLMClient(base_url=_config.vlm_url, model=_config.vlm_model,
                                   api_key=_config.api_key)
                 await loop.run_in_executor(_ready_pool, probe.probe)
@@ -644,6 +666,7 @@ _STRUCTURED_ELIGIBLE_CLASSES = {"pdf", "image", "office",
                                 "text", "csv", "spreadsheet"}
 # "raw" is the structured pipeline rendered as flat text instead of JSON.
 _STRUCTURED_MODES = {"structured", "raw"}
+_MODES = ("structured", "raw", "vlm", "conventional")
 
 
 _figure_converter_lock = threading.Lock()
@@ -861,6 +884,20 @@ def _validate_decode_params(temperature, retry_temperature, seed_policy,
         raise HTTPException(status_code=400, detail=str(e)) from None
 
 
+def _validate_mode(mode: str) -> str:
+    mode = (mode or "").strip().lower() or "structured"
+    if mode not in _MODES:
+        raise HTTPException(status_code=400, detail=f"pipeline_mode {mode[:40]} is not valid. Use one of: {', '.join(_MODES)}.")
+    return mode
+
+
+def _why_not_ready(vlm) -> str:
+    if getattr(vlm, "not_served", False):
+        return (f"The model server does not have the model {vlm.model[:80]} at the moment. "
+                "Make sure that the model name is correct, or try again in some minutes.")
+    return MODEL_SERVER_DOWN
+
+
 def _validate_summary_params(summary_mode, summary_max_chars):
     """Per-request doc-summary overrides: same enum / limits as the env knobs
     (SHREW_DOC_SUMMARY_MODE / SHREW_DOC_SUMMARY_MAX_CHARS); None = env default.
@@ -905,14 +942,11 @@ async def convert(
     summary_mode, summary_max_chars = _validate_summary_params(summary_mode, summary_max_chars)
     decode = _validate_decode_params(temperature, retry_temperature, seed_policy, retry_enforce,
                                      contract, figure_check, heading_fix)
+    pipeline_mode = _validate_mode(pipeline_mode)
 
+    if not model:
+        await _model_name()
     vlm_url, vlm_model, api_key = _resolve_model(model)
-
-    if not vlm_model:
-        raise HTTPException(
-            status_code=400,
-            detail='No model is set. Set VLM_MODEL on the server, or send the "model" field.',
-        )
 
     page_range = None
     if pages:
@@ -927,7 +961,7 @@ async def convert(
     # Pre-flight VLM health check
     vlm = VLMClient(base_url=vlm_url, model=vlm_model, api_key=api_key)
     if not await _is_ready(vlm):
-        return JSONResponse(status_code=503, content={"error": MODEL_SERVER_DOWN})
+        return JSONResponse(status_code=503, content={"error": _why_not_ready(vlm)})
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
         if not await _is_ready(shrew_vlm):
@@ -1136,14 +1170,11 @@ async def convert_stream(
     summary_mode, summary_max_chars = _validate_summary_params(summary_mode, summary_max_chars)
     decode = _validate_decode_params(temperature, retry_temperature, seed_policy, retry_enforce,
                                      contract, figure_check, heading_fix)
+    pipeline_mode = _validate_mode(pipeline_mode)
 
+    if not model:
+        await _model_name()
     vlm_url, vlm_model, api_key = _resolve_model(model)
-
-    if not vlm_model:
-        raise HTTPException(
-            status_code=400,
-            detail='No model is set. Set VLM_MODEL on the server, or send the "model" field.',
-        )
 
     page_range = None
     if pages:
@@ -1158,7 +1189,7 @@ async def convert_stream(
     # Pre-flight VLM health check
     vlm = VLMClient(base_url=vlm_url, model=vlm_model, api_key=api_key)
     if not await _is_ready(vlm):
-        raise HTTPException(status_code=503, detail=MODEL_SERVER_DOWN)
+        raise HTTPException(status_code=503, detail=_why_not_ready(vlm))
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
         if not await _is_ready(shrew_vlm):
