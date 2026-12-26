@@ -230,6 +230,7 @@ start fails.
 docker build -f Dockerfile.alpine -t shrew-server:0.6.4-alpine .
 docker run -d --name shrew -p 8080:8080 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --memory 16g --memory-swap 16g \
   --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=1g,mode=1777 \
   -e VLM_URL=http://<model server>:8000 -e VLM_MODEL=<served name> \
   shrew-server:0.6.4-alpine
@@ -387,6 +388,7 @@ docker build -f docker/Dockerfile.server -t shrew-server:0.6.4 \
 # Build and run server only
 docker build -f docker/Dockerfile.server -t shrew-server .
 docker run -p 8080:8080 --read-only \
+  --memory 16g --memory-swap 16g \
   --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=1g,mode=1777 \
   -e SHREW_SCRATCH_DIR=/scratch/shrew \
   -e VLM_URL=http://host.docker.internal:8000 \
@@ -405,11 +407,14 @@ Configure in `docker/.env` or pass with `-e`:
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `VLM_URL` | URL of your main VLM for page transcription | `http://localhost:8000` |
-| `VLM_MODEL` | Model name at VLM_URL. If it is not set, the first model of the model server is used. For that, the model server must be up when Shrew starts; if not, each request needs the `model` field. | — |
+| `VLM_MODEL` | Model name at VLM_URL. If it is not set, the first model of the model server is used. If the model server does not answer when Shrew starts, Shrew asks it again. | — |
 | `VLM_API_KEY` | API key for the VLM server (necessary for OpenRouter) | — |
 | `VLM_CONCURRENCY` | Max in-flight VLM calls **across all uvicorn workers combined** (cross-process flock gate) | `4` |
 | `PIPELINE_CONCURRENCY` | Max concurrent document pipelines **per uvicorn worker** (one gate shared by `/v1/convert` and `/v1/convert/stream`). The documents that wait get their turn in the order of arrival | `3` |
 | `SHREW_SMALL_FILE_MB` | One more place **per uvicorn worker**, only for a file up to this size in MB. So a small file does not wait for minutes behind long documents. Its pages are drawn beside those of one long document. The number of model calls at once does not change. `0` = no such place | `1` |
+| `SHREW_RASTER_MAX_MB` | The most memory in MB that the drawing of one document may use. A document that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
+| `IMAGE_MAX_MB` | The most memory in MB that the reading of a picture file with more than 178,956,970 points may need. A larger one is refused with its size | `1200` |
+| `SHREW_MEM_LIMIT` | Docker Compose only: the memory limit of the container, with its tmpfs | `16g` |
 | `SHREW_VLLM_URL` | URL of Doc Processing model (set automatically by compose) | — |
 | `SHREW_ASYNC_STAGE3` | Run extraction tasks in parallel (set automatically by compose) | — |
 | `VLM_TIMEOUT_MARGIN` | Multiplier for adaptive timeout threshold (for example `1.5` = 50% above observed max) | `1.5` |

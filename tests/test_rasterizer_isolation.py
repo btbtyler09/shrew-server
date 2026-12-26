@@ -20,6 +20,9 @@ import os
 import pypdfium2
 import pytest
 
+from PIL import Image
+
+from app import rasterizer
 from app.rasterizer import (
     RASTERIZE_LOCK,
     get_page_count_and_dims,
@@ -227,3 +230,16 @@ def test_a_text_with_the_size_of_a_cut_one_is_good_when_two_tries_agree(tmp_path
 
 def test_a_whole_file_needs_one_try(tmp_path):
     assert _office(tmp_path, "pdf", WHOLE_PDF)() == WHOLE_PDF
+
+
+def test_a_document_that_needs_too_much_memory_is_stopped(tmp_path, monkeypatch):
+    path = tmp_path / "a.png"
+    Image.new("RGB", (100, 100), "white").save(path)
+    monkeypatch.setenv("SHREW_RASTER_TEST_MB", "900")
+    monkeypatch.setenv("SHREW_RASTER_MAX_MB", "400")
+    with pytest.raises(RuntimeError, match="more than 400 MB of memory"):
+        rasterizer.prepare_image_pages(str(path), str(tmp_path), 100, 200)
+    monkeypatch.setenv("SHREW_RASTER_MAX_MB", "0")          # no limit
+    assert rasterizer.prepare_image_pages(str(path), str(tmp_path), 100, 200)[1] == 1
+    monkeypatch.delenv("SHREW_RASTER_MAX_MB")               # the default
+    assert rasterizer.prepare_image_pages(str(path), str(tmp_path), 100, 200)[1] == 1

@@ -84,6 +84,39 @@ _MP_CTX = multiprocessing.get_context("spawn")
 RASTER_TIMEOUT_S_DEFAULT = 1800.0
 
 
+# The most memory that the process of one document may use. A small file can be made to
+# need any amount. The largest picture that is accepted needs 2,400 MB.
+RASTER_MAX_MB_DEFAULT = 4096.0
+_LOOK_AT_MEMORY_S = 0.25
+
+
+def _own_memory_mb(pid: int) -> float:
+    """The memory of a process without files and tmpfs. 0 when the system does not say it."""
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as f:
+            return next((int(line.split()[1]) / 1024 for line in f if line.startswith("RssAnon:")), 0.0)
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _wait_for_result(recv, pid: int, timeout: float) -> bool:
+    """True when the process has sent something or has ended, False after `timeout`."""
+    limit = float(os.environ.get("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT) or 0)
+    if limit <= 0:
+        return recv.poll(timeout)
+    end = time.monotonic() + timeout
+    while not recv.poll(max(0.0, min(_LOOK_AT_MEMORY_S, end - time.monotonic()))):
+        used = _own_memory_mb(pid)
+        if used > limit:
+            logger.warning("the process of a document used %.0f MB of memory; it is stopped", used)
+            raise RuntimeError(
+                f"The document needs more than {limit:,.0f} MB of memory. It was not converted. Other documents are not "
+                "affected. Save the file again from its source, or increase SHREW_RASTER_MAX_MB.")
+        if time.monotonic() >= end:
+            return False
+    return True
+
+
 def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
     """Worker-process entry: run a rasterizer function and pipe back the result.
 
@@ -103,6 +136,11 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
         os.kill(os.getpid(), signal.SIGSEGV)
     if os.environ.get("SHREW_RASTER_TEST_HANG"):
         time.sleep(float(os.environ["SHREW_RASTER_TEST_HANG"]))
+    if os.environ.get("SHREW_RASTER_TEST_MB"):
+        held = []
+        for _ in range(int(os.environ["SHREW_RASTER_TEST_MB"]) // 10):
+            held.append(b"x" * 10_000_000)
+            time.sleep(0.02)
     try:
         result = globals()[fn_name](*args)
         conn.send(("ok", result))
@@ -135,7 +173,7 @@ def _run_isolated(fn_name: str, *args):
         proc.start()
         send.close()  # parent keeps only the read end
         try:
-            if not recv.poll(timeout):
+            if not _wait_for_result(recv, proc.pid, timeout):
                 raise RuntimeError(
                     f"Rasterization timed out after {timeout:.0f}s. The document was not converted. Other documents "
                     "are not affected. Increase SHREW_RASTER_TIMEOUT_S, or split the document.")

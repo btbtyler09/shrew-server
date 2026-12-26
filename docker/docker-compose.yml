@@ -22,6 +22,7 @@ services:
       - DOCLING_DEVICE=${DOCLING_DEVICE:-auto}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-100}
+      - SHREW_RASTER_MAX_MB=${SHREW_RASTER_MAX_MB:-4096}
       # Uploaded documents and everything derived from them live ONLY here
       # (README "Data handling"); the server refuses to start if it is not tmpfs.
       - SHREW_SCRATCH_DIR=/scratch/shrew
@@ -46,10 +47,12 @@ services:
       - /tmp:size=${SHREW_TMP_SIZE:-1g},mode=1777
     volumes:
       - shrew-telemetry:/var/lib/shrew
-    # tmpfs pages can be swapped to disk. Disable swap for the container by
-    # setting both limits to the same value (or run on a host without swap):
-    # mem_limit: 16g
-    # memswap_limit: 16g
+    # The most memory of the container, with the tmpfs of above. One document that needs
+    # too much ends in its own process (SHREW_RASTER_MAX_MB, 4096); this limit protects the
+    # host. Both values are the same, so that no page of a document is swapped to disk.
+    # Increase it together with SHREW_SCRATCH_SIZE.
+    mem_limit: ${SHREW_MEM_LIMIT:-16g}
+    memswap_limit: ${SHREW_MEM_LIMIT:-16g}
 
 volumes:
   shrew-telemetry:
