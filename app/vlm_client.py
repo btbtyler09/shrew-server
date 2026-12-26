@@ -352,9 +352,11 @@ class VLMClient:
                 timeout=t,
                 stream=True,
             ) as resp:
-                if resp.status_code >= 400:
+                try:
+                    resp.raise_for_status()
+                except requests.HTTPError:
                     resp.content        # noqa: B018 - read now: the reason is gone when the stream is closed
-                resp.raise_for_status()
+                    raise
                 # Lines of bytes: a line of text would also end at U+2028 and U+0085, inside of an
                 # event. The events are UTF-8, also when the header does not say it.
                 for line in resp.iter_lines():
