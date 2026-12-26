@@ -193,6 +193,8 @@ _STITCH_Y0_MAX = 100
 # "Table 8-5.", "TABLE II:", "Tab. 3 —" — a fresh numbered caption means a new
 # table, not a continuation.
 _NEW_TABLE_CAPTION = re.compile(r"^\s*tab(?:le|\.)?\s*[A-Za-z0-9][\w.-]*\s*[.:)–—-]", re.I)
+# "Table 4 Engine limits": without a sign after the number, only another number means a new table.
+_TABLE_NUMBER = re.compile(r"^\s*tab(?:le|\.)?\s*([A-Z]{0,2}[.-]?\d+(?:[.-]\w+)*)\b", re.I)
 # "(continued)", "cont'd", "cont." — an explicit continuation marker.
 _CONTINUED_CAPTION = re.compile(r"\bcont(?:inued|'d|\.)?\b", re.I)
 
@@ -248,10 +250,11 @@ def _same_head_row(row, other) -> bool:
     return a == b
 
 
-def should_stitch_tables(prev: dict, nxt: dict, trees: _Trees | None = None) -> bool:
+def should_stitch_tables(prev: dict, nxt: dict, trees: _Trees | None = None, end=None) -> bool:
     """Is `nxt` (first table of page N+1) a continuation of `prev` (last table
-    of page N)? Pure geometry + structure + caption; no model call."""
-    pb, nb = envelope(prev.get("bbox")), envelope(nxt.get("bbox"))
+    of page N)? Pure geometry + structure + caption; no model call. `end`: the box
+    of the last part of `prev`, when it is joined from more than one page."""
+    pb, nb = envelope(end or prev.get("bbox")), envelope(nxt.get("bbox"))
     if not pb or not nb:
         return False  # text-modality/null bboxes carry no position evidence
     if pb[3] < _STITCH_Y1_MIN or nb[1] > _STITCH_Y0_MAX:
@@ -261,8 +264,12 @@ def should_stitch_tables(prev: dict, nxt: dict, trees: _Trees | None = None) -> 
     if not pc or not nc or abs(pc - nc) > 1:
         return False
     cap = nxt.get("caption")
-    if cap and not _CONTINUED_CAPTION.search(cap) and _NEW_TABLE_CAPTION.match(cap):
-        return False
+    if cap and not _CONTINUED_CAPTION.search(cap):
+        if _NEW_TABLE_CAPTION.match(cap):
+            return False
+        number, before = _TABLE_NUMBER.match(cap), _TABLE_NUMBER.match(prev.get("caption") or "")
+        if number and (not before or number[1].lower() != before[1].lower()):
+            return False
     return True
 
 
@@ -477,13 +484,14 @@ def stitch_tables(tables: list[dict], refine=None) -> list[dict]:
     merged_away: set[int] = set()
     tail = None            # last surviving table of the previous page chain
     tail_end_page = None   # page its content currently ends on
+    tail_end = None        # its box on that page
     trees = _Trees()
 
     for p in sorted(by_page):
         ts = by_page[p]
         head = ts[0]
         trees.keep_only(tail)
-        if tail is not None and tail_end_page == p - 1 and should_stitch_tables(tail, head, trees):
+        if tail is not None and tail_end_page == p - 1 and should_stitch_tables(tail, head, trees, tail_end):
             if len(tail.get("pages", [tail["page"]])) >= _STITCH_MAX_PAGES:
                 # Same table, but the segment is full. Start a new linked
                 # segment on this page boundary: it inherits the header row so
@@ -492,7 +500,7 @@ def stitch_tables(tables: list[dict], refine=None) -> list[dict]:
                 head["continues"] = tail["table_id"]
                 tail["continued_by"] = head["table_id"]
                 _inject_header_row(tail, head, trees)
-                tail, tail_end_page = ts[-1], p
+                tail, tail_end_page, tail_end = ts[-1], p, None
                 continue
             refined = None
             if refine is not None and len(tail.get("pages", [tail["page"]])) == 1:
@@ -501,11 +509,11 @@ def stitch_tables(tables: list[dict], refine=None) -> list[dict]:
             merged_away.add(id(head))
             rest = ts[1:]
             if rest:
-                tail, tail_end_page = rest[-1], p
+                tail, tail_end_page, tail_end = rest[-1], p, None
             else:
-                tail_end_page = p  # merged table keeps trailing the chain
+                tail_end_page, tail_end = p, head.get("bbox")  # merged table keeps trailing the chain
         else:
-            tail, tail_end_page = ts[-1], p
+            tail, tail_end_page, tail_end = ts[-1], p, None
 
     return [t for t in tables if id(t) not in merged_away]
 
