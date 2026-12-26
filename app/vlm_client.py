@@ -351,8 +351,12 @@ class VLMClient:
                 timeout=t,
                 stream=True,
             ) as resp:
+                if resp.status_code >= 400:
+                    resp.content        # noqa: B018 - read now: the reason is gone when the stream is closed
                 resp.raise_for_status()
-                for line in resp.iter_lines(decode_unicode=True):
+                # Lines of bytes: a line of text would also end at U+2028 and U+0085, inside of an
+                # event. The events are UTF-8, also when the header does not say it.
+                for line in resp.iter_lines():
                     if first_byte_at is None:
                         first_byte_at = time.time()
                     if (wall_clock_s is not None
@@ -366,6 +370,8 @@ class VLMClient:
                         break
                     if not line:
                         continue
+                    if isinstance(line, bytes):
+                        line = line.decode("utf-8", "replace")
                     if line.startswith("data:"):
                         line = line[5:].strip()
                     if not line or line == "[DONE]":
@@ -373,6 +379,8 @@ class VLMClient:
                     try:
                         evt = json.loads(line)
                     except json.JSONDecodeError:
+                        if line[0] in "{[":
+                            logger.warning("a part of the answer of the model server cannot be read (%d characters)", len(line))
                         continue
                     for choice in evt.get("choices") or []:
                         piece = (choice.get("delta") or {}).get("content") or ""
