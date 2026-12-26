@@ -554,6 +554,51 @@ def test_injected_head_does_not_reach_into_the_data(number):
     assert "bolt" not in t2["flat_text"]
 
 
+@pytest.mark.parametrize("cell", ["th", "td"])
+def test_repeated_head_is_left_out_when_the_next_page_has_other_space_between_the_cells(cell):
+    from app.assembly import _rowappend_html
+    head = f"<tr><{cell}>Part</{cell}><{cell}>Qty</{cell}></tr>"
+    prev = {"html": f"<table>{head}<tr><td>bolt</td><td>4</td></tr></table>"}
+    nxt = {"html": f"<table>\n{head.replace('><', '> <')}\n<tr> <td>nut</td> <td>9</td> </tr></table>"}
+    assert table_flat_text(_rowappend_html(prev, nxt), None) == "Part | Qty\nbolt | 4\nnut | 9"
+
+
+@pytest.mark.parametrize("first, again", [
+    ("<td>Legend</td><td></td>", "<td>Legend</td>"),
+    ("<td>Legend</td>", "<td>Legend</td><td></td>"),
+    ("<th></th><th>at 50 Hz</th><th>at 60 Hz</th>", "<th>at 50 Hz</th><th>at 60 Hz</th>"),
+    ("<th>at 50 Hz</th><th>at 60 Hz</th>", "<td></td><td>at 50 Hz</td><td>at 60 Hz</td>"),
+])
+def test_an_empty_cell_does_not_make_another_head(first, again):
+    from app.assembly import _rowappend_html
+    prev = {"html": f"<table><tr>{first}</tr><tr><td>bolt</td><td>4</td></tr></table>"}
+    nxt = {"html": f"<table><tr>{again}</tr><tr><td>nut</td><td>9</td></tr></table>"}
+    assert _rowappend_html(prev, nxt).count("<tr>") == 3
+
+
+def test_a_value_in_another_column_is_not_a_repeated_head():
+    from app.assembly import _rowappend_html
+    prev = {"html": "<table><tr><td>1</td><td></td><td>3</td></tr><tr><td>4</td><td>5</td><td>6</td></tr></table>"}
+    nxt = {"html": "<table><tr><td>1</td><td>3</td><td></td></tr><tr><td>7</td><td>8</td><td>9</td></tr></table>"}
+    assert _rowappend_html(prev, nxt).count("<tr>") == 4
+
+
+def test_a_row_with_the_same_letters_in_other_cells_is_not_a_repeated_head():
+    from app.assembly import _rowappend_html
+    prev = {"html": "<table><tr><td>1</td><td>23</td></tr><tr><td>4</td><td>5</td></tr></table>"}
+    nxt = {"html": "<table><tr><td>12</td><td>3</td></tr><tr><td>6</td><td>7</td></tr></table>"}
+    assert table_flat_text(_rowappend_html(prev, nxt), None) == "1 | 23\n4 | 5\n12 | 3\n6 | 7"
+
+
+@pytest.mark.parametrize("again", ["<th>Part</th> <th>Qty</th>", "<th></th><th>Part</th><th>Qty</th>"])
+def test_a_new_segment_does_not_get_a_head_that_it_has(again):
+    from app.assembly import _inject_header_row
+    html = f"<table><tr>{again}</tr><tr><td>nut</td><td>9</td></tr></table>"
+    nxt = {"html": html, "caption": None}
+    _inject_header_row({"html": "<table><tr><th>Part</th><th>Qty</th></tr></table>"}, nxt)
+    assert nxt["html"] == html
+
+
 def test_injected_head_follows_a_joined_cell_of_its_second_row():
     from app.assembly import _inject_header_row
     head = ('<tr><th rowspan="2">Part</th><th colspan="2">Flow</th></tr>'

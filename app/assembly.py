@@ -179,7 +179,16 @@ def _max_row_cells(html: str) -> int:
 
 
 def _norm_row_text(row) -> str:
-    return _WS.sub(" ", row.get_text()).strip().lower()
+    """The texts of the cells, one per line: 1 | 23 is not 12 | 3. The white space
+    between two cells is often another one on the next page and does not count, and so
+    do empty cells at the end."""
+    return "\n".join(_WS.sub(" ", cell.get_text()).strip().lower() for cell in row.find_all(["th", "td"]) or [row]).rstrip("\n")
+
+
+def _same_head_row(row, other) -> bool:
+    """The same texts in the same order? An empty cell does not make another head."""
+    a, b = ([text for text in _norm_row_text(r).split("\n") if text] for r in (row, other))
+    return a == b
 
 
 def should_stitch_tables(prev: dict, nxt: dict) -> bool:
@@ -247,7 +256,7 @@ def _inject_header_row(prev: dict, nxt: dict) -> None:
     nrows = nsoup.find_all("tr")
     if not nrows:
         return
-    if _norm_row_text(nrows[0]) == _norm_row_text(prows[0]):
+    if _same_head_row(prows[0], nrows[0]):
         return  # already repeats the header
     for row in _head_rows(prows):
         nrows[0].insert_before(row)
@@ -285,8 +294,9 @@ def _rowappend_html(prev: dict, nxt: dict) -> str:
     prows = psoup.find_all("tr")
     texts = [_norm_row_text(row) for row in [*prows, *nrows]]
     head = 0
-    while (head < min(len(prows), len(nrows)) and _norm_row_text(prows[head]) == _norm_row_text(nrows[head])
-           and (prows[head].find("th") and not prows[head].find("td") or head == 0 and texts.count(texts[0]) == 2)):
+    while (head < min(len(prows), len(nrows))
+           and (_same_head_row(prows[head], nrows[head]) if prows[head].find("th") and not prows[head].find("td")
+                else head == 0 and texts[0] == texts[len(prows)] and texts.count(texts[0]) == 2)):
         head += 1
     nrows = nrows[head:]
 
