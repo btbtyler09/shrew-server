@@ -4,6 +4,7 @@
 
 - **Long tables are joined faster.** The HTML of a table was read again for each page. Now it is read once. A table of 10,000 rows on 200 pages needed 14 s for this step, now 5.3 s. The answer is the same.
 - **A repeated table head is left out also when the model gives it with another full stop or capital letter.** Such a head stood as a row between the data. A sign or a point in front of the text still counts as another heading.
+- **New field `rows_narrower_than_head` for each table.** It is `true` when more than half of the rows end before the last heading. In drawings and equipment lists the model sometimes leaves out an empty cell, and then values stand under a wrong heading. In a count on 268 tables with a head, the field was `true` for 11 and for no good table. It does not find each wrong table: one short row in a long table, or rows wider than the head, give no sign.
 - **Known limit:** when the model reads another letter in a repeated head, for example "rnax" for "max", the head row still stands between the data.
 - **Known limit:** a table over more than 3 pages comes in parts, and each part with `continues` starts with the head of the table before it. So these rows stand there a second time. When the model took the first data row for the head (`<th>`) in a table without one, this data row stands there a second time too. Look at the first row of such a part before you add up a column.
 

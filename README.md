@@ -749,7 +749,8 @@ Convert a document to markdown + structured JSON.
       "continues": null, "continued_by": null,
       "bbox": [481.2, 680.0, 810.0, 815.0],
       "caption": "...", "html": "<table>...</table>",
-      "flat_text": "...", "format": "png", "data": "<base64 table crop>"
+      "flat_text": "...", "format": "png", "data": "<base64 table crop>",
+      "rows_narrower_than_head": false
     }
   ],
   "images": [
@@ -801,6 +802,10 @@ Notes on the shape:
   those boxes; `tables` carry both the crop and the model's `html` /
   `flat_text` transcriptions, with `continues`/`continued_by` linking
   cross-page table fragments.
+- `rows_narrower_than_head` of a table is `true` when more than half of its rows end before the last
+  heading. Values can then stand under a wrong heading: compare the table with the page before you use it.
+  `false` does not prove that a table is right. `null`: the table has no head or no values, or it comes from the
+  cells of a workbook. The field is in the answers of the contracts v0.5 and v0.6. The server does not change the table.
 - In `markdown`, a table stands between the lines that are above and below it on the page, when the
   file has text and these two lines follow one another in the answer. In all other cases (a scan, a table that goes
   over a page break, a line that the model wrote in another way), it stands at the end of its page.

@@ -42,7 +42,7 @@ from . import rasterizer
 from . import rotation
 from . import telemetry
 from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, table_place, titles, undrawn, word_text
-from .assembly import assemble_document, build_table_composite, keeps_all_words
+from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
 from .pipeline import CancelledException
@@ -545,6 +545,8 @@ def build_structured_json(doc: dict, total_pages: int, contract: str = V04) -> d
         })
         if is_v05(contract):
             tables[-1]["description"] = t.get("description")
+            # A sign for the reader; the table itself stays as the model gave it.
+            tables[-1]["rows_narrower_than_head"] = rows_narrower_than_head(t["html"]) if t.get("by_model") else None
 
     images = []
     for i, f in enumerate(doc["figures"], start=1):

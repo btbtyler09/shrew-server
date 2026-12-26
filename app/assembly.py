@@ -112,6 +112,25 @@ _CAPTION = re.compile(r"^\W*(?:fig(?:ure|\.)?|tab(?:le|\.)?|photo|image|chart|di
                       r"\d+(?:[.-]\d+)*[\s*]*[.:)–—-](?!\d)", re.I)
 
 
+def rows_narrower_than_head(html) -> bool | None:
+    """True when more than half of the rows with a value end before the last heading.
+    The model left out a cell then, or a heading has no column, and values can stand
+    under a wrong heading. None: no head, or no row with a value under it.
+
+    A joined cell counts with all of its places in a row, but not in the head: a title
+    over the table is often wider than the table."""
+    rows = _read(html).find_all("tr")
+    placed = list(_placed_rows(rows))
+    heads = 0
+    while heads < len(rows) and rows[heads].find("th") and not rows[heads].find("td"):
+        heads += 1
+    widths = [width for texts, width in placed[heads:] if any(texts)]
+    if not heads or not widths:
+        return None
+    last_heading = max(len(texts) for texts, _ in placed[:heads])
+    return sum(width < last_heading for width in widths) > len(widths) / 2
+
+
 def _is_prose(text: str) -> bool:
     return len(_LIST_LINE.findall(text)) < 2
 
@@ -585,6 +604,7 @@ def assemble_document(doc_id, file_path, source, page_results,
                 # v0.5 carries both; the v0.4 response projection ignores them.
                 "description": table.get("description"),
                 "crop_path": None,
+                "by_model": pr.get("source", "model") == "model",
                 # See table_place. An answer of the model has no tuple.
                 "between": table["between"] if isinstance(table.get("between"), tuple) else None,
             })
