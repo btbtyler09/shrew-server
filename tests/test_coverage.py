@@ -697,3 +697,28 @@ def test_page_numbers_at_the_same_height_are_a_header(texts):
     pages = {n: [_placed(text, 100, 100), _placed(f"Text of page {n}.", 100, 300)] for n, text in enumerate(texts, 4)}
     single_margin_lines(pages)
     assert [lines[0]["kind"] for lines in pages.values()] == ["margin"] * 4
+
+
+LONG = "The operator of the plant shall {}open the main valve of the cooling water line before the pump of the second unit has come to a full stop."
+
+
+@pytest.mark.parametrize("answer, missing", [("", [(LONG.format("not "), False)]), ("not ", []), ("**not** ", []), ("NOT ", [])])
+def test_a_lost_not_in_a_long_line_is_named(answer, missing):
+    assert _missing(_lines("Clean the tank.", LONG.format("not ")), _page("Clean the tank. " + LONG.format(answer))) == missing
+
+
+def test_cannot_in_two_words_is_the_same():
+    line = LONG.replace("shall {}", "cannot ")
+    assert _missing(_lines("Clean the tank.", line), _page("Clean the tank. " + line.replace("cannot", "can not"))) == []
+
+
+def test_a_line_that_is_only_the_end_of_longer_words_is_named():
+    text = "Clean the tank. Inoperable valves are closed."
+    assert _missing(_lines("Clean the tank.", "Inoperable valves are closed.", "Operable valves"), _page(text)) == [("Operable valves", False)]
+    assert _missing(_lines("Clean the tank.", "Operable valves"), _page("Clean the tank. The operable valves")) == []
+
+
+@pytest.mark.parametrize("first, second", [("Inspect the instru-", "mentation"), ("Read the docu-", "mentation set.")])
+def test_the_second_half_of_a_cut_word_is_not_lost(first, second):
+    whole = first[:-1] + second
+    assert _missing(_lines("Clean the tank.", first, second), _page("Clean the tank. " + whole)) == []

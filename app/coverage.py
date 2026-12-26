@@ -16,10 +16,13 @@ links do not.
 """
 from __future__ import annotations
 
+import bisect
 import html
+import itertools
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from . import changed_numbers
@@ -120,9 +123,16 @@ def page_text(data: dict) -> str:
     return "\n".join(p for p in parts if p)
 
 
+_NEGATIONS = frozenset("not no never without nor cannot none neither".split())
+_CUT_WORD = re.compile(r"([^\W\d_]+)[-\u00ad\u2010\u2011]\s*$")
+
+
 class PageIndex:
-    def __init__(self, text: str):
+    def __init__(self, text: str, lines: Iterable[str] = ()):
+        """``lines``: the lines of the file, for the words that are cut at the end of a line."""
+        self.cut = {m[1].casefold() for line in lines if (m := _CUT_WORD.search(line))}
         found = words(text)
+        self.starts = [0, *itertools.accumulate(map(len, found))]
         self.known = set(found)
         self.spaced = f" {' '.join(found)} "
         self.joined = "".join(found)
@@ -135,7 +145,7 @@ class PageIndex:
         if not parts or f" {' '.join(parts)} " in self.spaced:
             return PRESENT
         joined = "".join(parts)
-        if len(joined) >= _MIN_JOINED and joined in self.joined:
+        if len(joined) >= _MIN_JOINED and self._from_a_word_start(joined):
             return PRESENT              # other word breaks: "sub-task", "subtask"
         gone = [w for w in parts if w not in self.known
                 and not (len(w) >= 4 and w in self.joined)]
@@ -145,9 +155,28 @@ class PageIndex:
             return MISSING if sure else DOUBTFUL
         triples = list(zip(parts, parts[1:], parts[2:]))
         same = sum(t in self.triples for t in triples)
-        if triples and same >= _MIN_SAME_ORDER * len(triples) and self._has_numbers(parts):
+        if triples and same >= _MIN_SAME_ORDER * len(triples) and self._has_numbers(parts) and self._has_negations(parts):
             return PRESENT
         return DOUBTFUL
+
+    def _from_a_word_start(self, joined: str) -> bool:
+        """The letters stand in the page, and not only as the end of a longer word: "Operable
+        valves" is not in "Inoperable valves". The second half of a word that the file cuts is."""
+        at = self.joined.find(joined)
+        for _ in range(100):
+            if at < 0:
+                return False
+            start = self.starts[bisect.bisect_right(self.starts, at) - 1]
+            if start == at or self.joined[start:at] in self.cut:
+                return True
+            at = self.joined.find(joined, at + 1)
+        return True
+
+    def _has_negations(self, parts: list[str]) -> bool:
+        """Each "not" of the line stands in the page beside the word before or after it.
+        One lost word is little in a long line, but this one turns the meaning around."""
+        return all(before + word in self.joined or after and word + after in self.joined
+                   for before, word, after in zip(["", *parts], parts, [*parts[1:], ""]) if word in _NEGATIONS)
 
     def has_units(self, line: str) -> bool:
         """Each number of the line that has a unit has the same unit in the page."""
@@ -351,7 +380,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     # A second time with the words in brackets, for a text such as <tool_call>. The
     # markup of a table is no text: "Table 4" must not be found in it.
     opened = _open_brackets(_TABLE.sub(lambda m: _TAG.sub(" ", m[0]), answer))
-    index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer)
+    index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer, [line["text"] for line in lines])
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
     found, labels, seen, size, gone, written = [], [], set(), 0, 0, None
     in_table, lost_rows = set(), {}
