@@ -39,6 +39,9 @@ SPREADSHEET_MAX_COLS = int(os.environ.get("SPREADSHEET_MAX_COLS", "256"))
 # a zip-bomb sheet XML otherwise inflates inside load_workbook itself.
 SPREADSHEET_MAX_UNCOMPRESSED_MB = float(
     os.environ.get("SPREADSHEET_MAX_UNCOMPRESSED_MB", "512"))
+# openpyxl needs up to 20 times the size of this part. Excel allows 65,490 cell formats
+# (about 14 MB), so with as many named styles a real workbook stays below the limit.
+WORKBOOK_MAX_STYLES_MB = 40
 # Merged areas and charts of a workbook repeat the text of cells. A few
 # KB can ask for that without end, so each has room for this many characters.
 _REPEAT_MAX_CHARS = 50_000_000
@@ -171,6 +174,12 @@ def check_workbook_zip_size(path: str) -> None:
     except (zipfile.BadZipFile, OSError):
         return
     _check_unpacked(total)
+    styles = max((size for name, size in sizes.items() if name.lower() == "xl/styles.xml"), default=0)
+    if styles > WORKBOOK_MAX_STYLES_MB * 1024 * 1024:
+        raise ValueError(
+            f"The list of cell formats in the workbook is {styles / 1e6:.0f} MB when unpacked, and the limit is "
+            f"{WORKBOOK_MAX_STYLES_MB:.0f} MB. The workbook was not converted. Copy the cells into a new workbook, "
+            "then convert the new file.")
 
 
 def _check_unpacked(total: int) -> None:
