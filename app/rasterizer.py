@@ -574,10 +574,11 @@ def _image_worker(
     try:
         img = Image.open(image_path)
         n_frames = getattr(img, "n_frames", 1)
-        is_multipage_tiff = ext in {".tiff", ".tif"} and n_frames > 1
-        if ext == ".gif" and n_frames > 1:
-            logger.warning(f"Animated GIF ({n_frames} frames) — using first frame only")
+        is_multipage_tiff = img.format == "TIFF" and n_frames > 1
+        if n_frames > 1 and not is_multipage_tiff:       # an animation, or a photo with a preview
+            logger.warning(f"{img.format} with {n_frames} frames: the first one is the page")
             n_frames = 1
+        in_file = n_frames
         if n_frames > IMAGE_MAX_FRAMES:
             logger.warning(
                 f"{basename}: {n_frames} frames exceeds IMAGE_MAX_FRAMES="
@@ -604,7 +605,7 @@ def _image_worker(
             page_no = frame_idx + 1
             check_picture_size(img.mode, *img.size, img.format)
             frame = _page_picture(img)
-            if frame.size != img.size:
+            if max(img.size) > MAX_IMAGE_DIM:
                 logger.info(f"  Page {page_no}: resized to {frame.width}x{frame.height} (capped at {MAX_IMAGE_DIM}px)")
             w, h = frame.size
             if n_frames == 1:
@@ -630,7 +631,7 @@ def _image_worker(
                 logger.info(f"  Prepared page {page_no}/{n_frames}")
 
         logger.info(f"Prepared {n_frames} page(s) from {basename}")
-        return page_images, n_frames, page_dims
+        return page_images, in_file, page_dims
     finally:
         Image.MAX_IMAGE_PIXELS = pillow_limit
         if img is not None:
@@ -645,8 +646,8 @@ def prepare_image_pages(
 ) -> tuple[dict[int, tuple[Path, Path]], int, dict[int, tuple[float, float]]]:
     """Create display+hires page PNGs from an image file (crash-isolated).
 
-    Multi-page TIFFs produce one page per frame (capped at IMAGE_MAX_FRAMES).
-    GIFs use first frame only.
+    Multi-page TIFFs produce one page per frame (capped at IMAGE_MAX_FRAMES; the
+    total is the number in the file). Other formats use the first frame only.
 
     Returns:
         (page_images, total_pages, page_dims) matching the rasterize_pages contract.

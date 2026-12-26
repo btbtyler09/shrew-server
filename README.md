@@ -936,7 +936,7 @@ Notes on the shape:
   `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000; with 12 columns, 10,000 rows give
   5 MB in 9 s, 50,000 rows 27 MB in 19 s, 100,000 rows 52 MB in 40 s), `columns`
   (`SPREADSHEET_MAX_COLS`, 256), `images` (20 in a workbook, and pictures that
-  cannot be read), `formula_values`, `pivot_data` (pivot tables whose hidden
+  cannot be read), `pages` (of a TIFF, limit `IMAGE_MAX_FRAMES`, 500), `formula_values`, `pivot_data` (pivot tables whose hidden
   copy of data is in no sheet), `text_boxes`,
   `speaker_notes` of a presentation, or `changes_and_comments` of a Word file
   (they cannot be read). The text of the sheet has the same information.

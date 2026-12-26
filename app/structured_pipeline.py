@@ -502,6 +502,12 @@ def _validate_document(doc: dict) -> None:
         seen.add(fid)
 
 
+def cut_pages(page_images: dict, total: int) -> list[dict]:
+    """The entry of `content_cut` for a TIFF with more pages than IMAGE_MAX_FRAMES."""
+    kept = len(page_images)
+    return [{"sheet": None, "what": "pages", "kept": kept, "total": total}] if kept < total else []
+
+
 def build_structured_json(doc: dict, total_pages: int, contract: str = V04) -> dict:
     """Build the back-compat structured.json shape (plus a new `tables` key)
     from a doc record produced by assemble_document.
@@ -1290,6 +1296,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
 
         page_numbers = sorted(page_images.keys())
         n_pages = len(page_numbers)
+        if input_class == "image":
+            cuts = cut_pages(page_images, total_pages)
 
         if progress is not None:
             progress.emit(5, f"Extracting pages (0/{n_pages})...", pages_done=0, total_pages=n_pages)
@@ -1451,6 +1459,12 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         chunk["title_source"] = titles.ADDED
         _insert_chunk(doc["chunks"], chunk)
     for cut in cuts:
+        if cut["what"] == "pages" and page_results:
+            first = min(pr["page"] for pr in page_results)
+            _insert_chunk(doc["chunks"], {
+                "chunk_id": f"p{first}_pages", "pages": [first], "page": first, "title": None,
+                "content": f"Only the first {cut['kept']} of {cut['total']} pages of this file are in this answer.",
+                "keywords": [], "section_type": "other", "title_source": None})
         if cut["what"] == "images" and page_results:
             first = min(pr["page"] for pr in page_results)
             _insert_chunk(doc["chunks"], {

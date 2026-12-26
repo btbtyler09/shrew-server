@@ -116,7 +116,7 @@ def test_tiff_frame_cap(tmp_path, monkeypatch):
     monkeypatch.setenv("IMAGE_MAX_FRAMES", "2")
     path = _multiframe_tiff(tmp_path, 5)
     page_images, total, _ = prepare_image_pages(path, str(tmp_path / "out"))
-    assert total == 2 and set(page_images) == {1, 2}
+    assert total == 5 and set(page_images) == {1, 2}     # the caller sees that pages are missing
 
 
 def test_image_decoder_crash_is_contained(tmp_path, monkeypatch):

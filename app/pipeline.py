@@ -825,7 +825,7 @@ def run_pipeline(
         start_p, end_p = config.page_range
     else:
         start_p, end_p = 1, total_pages
-    page_numbers = list(range(start_p, min(end_p, total_pages) + 1))
+    page_numbers = [n for n in range(start_p, min(end_p, total_pages) + 1) if n in page_images]
     if not page_numbers:
         raise ValueError(f"Page range {start_p}-{end_p} is outside the document, which has {total_pages} pages. "
                          "Enter pages that the document has.")

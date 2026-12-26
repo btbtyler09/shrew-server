@@ -3,6 +3,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from app import rasterizer as ra
+from app import structured_pipeline as sp
 
 
 def _page(tmp_path, path, n=1):
@@ -44,3 +45,24 @@ def test_white_text_on_a_transparent_background_stays_readable(tmp_path):
     image.save(tmp_path / "a.png")
     page, *_ = _page(tmp_path, tmp_path / "a.png")
     assert max(page.getpixel((10, 10))) < 10 and page.getpixel((150, 100)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize("name", ["a.webp", "a.gif", "a.png", "a.jpg"])
+def test_only_a_tiff_has_pages(tmp_path, name):
+    """The other formats have several pictures for an animation or a preview."""
+    frames = [Image.new("RGB", (100, 80), (i * 60, 0, 0)) for i in range(3)]
+    more = {"format": "MPO"} if name == "a.jpg" else {}
+    frames[0].save(tmp_path / name, save_all=True, append_images=frames[1:], **more)
+    with Image.open(tmp_path / name) as image:
+        assert image.n_frames == 3
+    assert _page(tmp_path, tmp_path / name)[1] == 1
+
+
+def test_the_answer_names_the_pages_that_a_long_tiff_loses(tmp_path, monkeypatch):
+    monkeypatch.setattr(ra, "IMAGE_MAX_FRAMES", 2)
+    frames = [Image.new("RGB", (100, 80), (i * 20, 0, 0)) for i in range(5)]
+    frames[0].save(tmp_path / "a.tiff", save_all=True, append_images=frames[1:])
+    _, total, _, pages = _page(tmp_path, tmp_path / "a.tiff")
+    assert (total, sorted(pages)) == (5, [1, 2])
+    assert sp.cut_pages(pages, total) == [{"sheet": None, "what": "pages", "kept": 2, "total": 5}]
+    assert sp.cut_pages(pages, 2) == []
