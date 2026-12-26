@@ -84,6 +84,10 @@ def _placed_rows(rows):
         yield texts, width
 
 
+def _read(html) -> BeautifulSoup:
+    return BeautifulSoup(html or "", "html.parser")
+
+
 def table_flat_text(html: str, caption) -> str:
     """Linearize a table's HTML (+ optional caption) into plain text.
 
@@ -92,10 +96,14 @@ def table_flat_text(html: str, caption) -> str:
     normalized (collapsed internal runs, stripped). A joined cell keeps its
     places, so that each value stands under its heading.
     """
+    return _flat_text(_read(html), caption)
+
+
+def _flat_text(tree, caption) -> str:
     lines = []
     if caption:
         lines.append(_WS.sub(" ", caption).strip())
-    lines += [" | ".join(texts) for texts, _ in _placed_rows(BeautifulSoup(html, "html.parser").find_all("tr"))]
+    lines += [" | ".join(texts) for texts, _ in _placed_rows(tree.find_all("tr"))]
     return "\n".join(lines)
 
 
@@ -167,13 +175,38 @@ _NEW_TABLE_CAPTION = re.compile(r"^\s*tab(?:le|\.)?\s*[A-Za-z0-9][\w.-]*\s*[.:)�
 _CONTINUED_CAPTION = re.compile(r"\bcont(?:inued|'d|\.)?\b", re.I)
 
 
-def _max_row_cells(html: str) -> int:
+class _Trees:
+    """The tables of two neighbouring pages, each read once. To join a long table, its
+    HTML was read five times for each page, and that was most of the time."""
+
+    def __init__(self):
+        self._trees = {}
+
+    def get(self, table: dict):
+        html = table.get("html") or ""
+        known = self._trees.get(id(table))
+        if known is None or known[0] != html:
+            known = self._trees[id(table)] = (html, _read(html))
+        return known[1]
+
+    def write(self, table: dict) -> None:
+        """html and flat_text of a table whose tree was changed."""
+        tree = self.get(table)
+        table["html"] = str(tree)
+        table["flat_text"] = _flat_text(tree, table.get("caption"))
+        self._trees[id(table)] = (table["html"], tree)
+
+    def keep_only(self, table) -> None:
+        """A tree needs much more memory than its HTML."""
+        self._trees = {k: v for k, v in self._trees.items() if k == id(table)}
+
+
+def _max_row_cells(tree) -> int:
     """Widest row, in cells. The modal count is unreliable here — one verified
     GT continuation is dominated by single-cell colspan section rows — and the
     model's known ragged-row artifact means exact equality is too strict."""
     widest = 0
-    soup = BeautifulSoup(html or "", "html.parser")
-    for row in soup.find_all("tr"):
+    for row in tree.find_all("tr"):
         widest = max(widest, len(row.find_all(["th", "td"])))
     return widest
 
@@ -191,7 +224,7 @@ def _same_head_row(row, other) -> bool:
     return a == b
 
 
-def should_stitch_tables(prev: dict, nxt: dict) -> bool:
+def should_stitch_tables(prev: dict, nxt: dict, trees: _Trees | None = None) -> bool:
     """Is `nxt` (first table of page N+1) a continuation of `prev` (last table
     of page N)? Pure geometry + structure + caption; no model call."""
     pb, nb = envelope(prev.get("bbox")), envelope(nxt.get("bbox"))
@@ -199,7 +232,8 @@ def should_stitch_tables(prev: dict, nxt: dict) -> bool:
         return False  # text-modality/null bboxes carry no position evidence
     if pb[3] < _STITCH_Y1_MIN or nb[1] > _STITCH_Y0_MAX:
         return False
-    pc, nc = _max_row_cells(prev.get("html", "")), _max_row_cells(nxt.get("html", ""))
+    trees = trees or _Trees()
+    pc, nc = _max_row_cells(trees.get(prev)), _max_row_cells(trees.get(nxt))
     if not pc or not nc or abs(pc - nc) > 1:
         return False
     cap = nxt.get("caption")
@@ -241,27 +275,25 @@ def _head_rows(rows) -> list:
     return head
 
 
-def _inject_header_row(prev: dict, nxt: dict) -> None:
+def _inject_header_row(prev: dict, nxt: dict, trees: _Trees | None = None) -> None:
     """Copy prev's header row to the top of nxt's html, in place. With it come the
     head rows that its joined cells reach.
 
     Used when a continuation is declined for SIZE (we know it is the same
     table — the gates passed): the new segment would otherwise be a headerless
     orphan whose rows carry no column semantics for retrieval."""
-    psoup = BeautifulSoup(prev.get("html", ""), "html.parser")
-    prows = psoup.find_all("tr")
+    trees = trees or _Trees()
+    prows = trees.get(prev).find_all("tr")
     if not prows or not prows[0].find("th"):
         return  # no header row to carry
-    nsoup = BeautifulSoup(nxt.get("html", ""), "html.parser")
-    nrows = nsoup.find_all("tr")
+    nrows = trees.get(nxt).find_all("tr")
     if not nrows:
         return
     if _same_head_row(prows[0], nrows[0]):
         return  # already repeats the header
     for row in _head_rows(prows):
         nrows[0].insert_before(row)
-    nxt["html"] = str(nsoup)
-    nxt["flat_text"] = table_flat_text(nxt["html"], nxt.get("caption"))
+    trees.write(nxt)
 
 
 def _rows_that_go_on(rows, nrows, width: int) -> int:
@@ -281,17 +313,22 @@ def _rows_that_go_on(rows, nrows, width: int) -> int:
 
 
 def _rowappend_html(prev: dict, nxt: dict) -> str:
+    """The HTML of prev's table with nxt's rows. Both tables stay as they are."""
+    ptree = _read(prev.get("html"))
+    return str(ptree) if _append_rows(ptree, _read(nxt.get("html"))) else prev.get("html", "")
+
+
+def _append_rows(ptree, ntree) -> bool:
     """Deterministic merge: nxt's rows appended to prev's table, without a repeated
     head (one row or more). The fallback when no model refinement is available.
-    A first row without <th> is a head only when the table has it nowhere else."""
-    psoup = BeautifulSoup(prev.get("html", ""), "html.parser")
-    nsoup = BeautifulSoup(nxt.get("html", ""), "html.parser")
-    ptable = psoup.find("table")
-    nrows = nsoup.find_all("tr")
+    A first row without <th> is a head only when the table has it nowhere else.
+    Changes both trees. False: nothing to join, nothing changed."""
+    ptable = ptree.find("table")
+    nrows = ntree.find_all("tr")
     if ptable is None or not nrows:
-        return prev.get("html", "")
+        return False
 
-    prows = psoup.find_all("tr")
+    prows = ptree.find_all("tr")
     texts = [_norm_row_text(row) for row in [*prows, *nrows]]
     head = 0
     while (head < min(len(prows), len(nrows))
@@ -309,7 +346,7 @@ def _rowappend_html(prev: dict, nxt: dict) -> str:
         _cut_rowspans([row for row in nrows if row.parent is not nrows[-1].parent])
     for row in nrows:
         anchor.append(row.extract())
-    return str(psoup)
+    return True
 
 
 def keeps_all_words(html: str, prev: dict, nxt: dict) -> bool:
@@ -319,7 +356,7 @@ def keeps_all_words(html: str, prev: dict, nxt: dict) -> bool:
     return not Counter(words(_rowappend_html(prev, nxt))) - Counter(words(html))
 
 
-def _merge_table(prev: dict, nxt: dict, refined=None) -> None:
+def _merge_table(prev: dict, nxt: dict, refined=None, trees: _Trees | None = None) -> None:
     """Fold nxt into prev in place. prev keeps its table_id and caption.
 
     `refined` is an optional (html, crop_path) from a model re-extraction of
@@ -330,9 +367,11 @@ def _merge_table(prev: dict, nxt: dict, refined=None) -> None:
         prev["html"], crop_path = refined
         if crop_path:
             prev["crop_path"] = crop_path
+        prev["flat_text"] = table_flat_text(prev["html"], prev.get("caption"))
     else:
-        prev["html"] = _rowappend_html(prev, nxt)
-    prev["flat_text"] = table_flat_text(prev["html"], prev.get("caption"))
+        trees = trees or _Trees()
+        if _append_rows(trees.get(prev), trees.get(nxt)):
+            trees.write(prev)
     prev["pages"] = prev.get("pages", [prev["page"]]) + [nxt["page"]]
 
 
@@ -413,11 +452,13 @@ def stitch_tables(tables: list[dict], refine=None) -> list[dict]:
     merged_away: set[int] = set()
     tail = None            # last surviving table of the previous page chain
     tail_end_page = None   # page its content currently ends on
+    trees = _Trees()
 
     for p in sorted(by_page):
         ts = by_page[p]
         head = ts[0]
-        if tail is not None and tail_end_page == p - 1 and should_stitch_tables(tail, head):
+        trees.keep_only(tail)
+        if tail is not None and tail_end_page == p - 1 and should_stitch_tables(tail, head, trees):
             if len(tail.get("pages", [tail["page"]])) >= _STITCH_MAX_PAGES:
                 # Same table, but the segment is full. Start a new linked
                 # segment on this page boundary: it inherits the header row so
@@ -425,13 +466,13 @@ def stitch_tables(tables: list[dict], refine=None) -> list[dict]:
                 # continues/continued_by links record the relationship.
                 head["continues"] = tail["table_id"]
                 tail["continued_by"] = head["table_id"]
-                _inject_header_row(tail, head)
+                _inject_header_row(tail, head, trees)
                 tail, tail_end_page = ts[-1], p
                 continue
             refined = None
             if refine is not None and len(tail.get("pages", [tail["page"]])) == 1:
                 refined = refine(tail, head)
-            _merge_table(tail, head, refined=refined)
+            _merge_table(tail, head, refined, trees)
             merged_away.add(id(head))
             rest = ts[1:]
             if rest:

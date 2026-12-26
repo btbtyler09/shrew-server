@@ -360,6 +360,16 @@ def test_rows_of_the_next_page_do_not_go_into_the_head():
         assert out[0]["html"].index("</thead>") < out[0]["html"].index("P1")
 
 
+def test_each_table_is_read_once_while_pages_are_joined(monkeypatch):
+    from app import assembly
+    read = []
+    real = assembly.BeautifulSoup
+    monkeypatch.setattr(assembly, "BeautifulSoup", lambda html, kind: read.append(html) or real(html, kind))
+    rows = "".join(_tr("A", f"P{i}", str(i)) for i in range(9))
+    out = stitch_tables([_tbl(p, html=f"<table>{rows}</table>") for p in range(1, 31)])
+    assert len(out) == 10 and sum("P8" in html for html in read) == 30
+
+
 def test_first_piece_without_a_row_takes_the_rows_of_the_next():
     from app.assembly import _rowappend_html
     for empty in ("<table></table>", "<table><tbody></tbody></table>", "<table><thead></thead></table>"):
