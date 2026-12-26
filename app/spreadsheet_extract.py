@@ -25,7 +25,7 @@ from typing import Any
 from openpyxl.cell.rich_text import CellRichText
 from openpyxl.styles.numbers import is_date_format
 from openpyxl.utils import column_index_from_string
-from openpyxl.utils.datetime import CALENDAR_MAC_1904, from_excel
+from openpyxl.utils.datetime import CALENDAR_MAC_1904, WINDOWS_EPOCH, from_excel
 
 from . import number_format, symbols
 
@@ -409,6 +409,8 @@ class Counts:
     size: int = 0                       # characters of cells and notes
     merged_room: int = field(default_factory=lambda: _REPEAT_MAX_CHARS)
     chart_room: int = field(default_factory=lambda: _REPEAT_MAX_CHARS)
+    chart_points: int = 0               # of the longest chart of a sheet
+    last_rows: dict = field(default_factory=dict)       # see _points
 
 
 def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None, counts: Counts | None = None) -> Sheet:
@@ -588,6 +590,29 @@ def _resolve_values(wb, ref: str) -> list[Any] | None:
     return [getattr(cells.get(place), "value", None) for place in itertools.islice(places, SPREADSHEET_MAX_ROWS)]
 
 
+def _points(wb, source, last_rows: dict[str, dict[int, int]]) -> int:
+    """The number of points of one source of a series, to the last one with a value.
+    ``last_rows``: the last row with a value in each column of a sheet, kept from chart to chart."""
+    ref = getattr(source, "numRef", None) or getattr(source, "strRef", None)
+    parsed = _parse_range(ref.f) if ref is not None and ref.f else None
+    if parsed is not None and parsed[0] in wb.sheetnames:
+        name, r1, c1, r2, c2 = parsed
+        if (r2 - r1 + 1) * (c2 - c1 + 1) <= SPREADSHEET_MAX_ROWS:
+            return 0
+        if name not in last_rows:
+            last = last_rows[name] = {}
+            for (r, c), cell in getattr(wb[name], "_cells", {}).items():
+                if cell.value is not None and r > last.get(c, 0):
+                    last[c] = r
+        return max(((min(r, r2) - r1) * (c2 - c1 + 1) + c - c1 + 1
+                    for c, r in last_rows[name].items() if c1 <= c <= c2 and r >= r1), default=0)
+    stored = [getattr(ref, "numCache", None) or getattr(ref, "strCache", None), getattr(source, "numLit", None),
+              getattr(source, "strLit", None)]
+    levels = getattr(getattr(source, "multiLvlStrRef", None), "multiLvlStrCache", None)
+    stored += getattr(levels, "lvl", None) or []
+    return max((p.idx + 1 for data in stored for p in getattr(data, "pt", None) or []), default=0)
+
+
 def _series_name(wb, series, default: str) -> str:
     try:
         tx = getattr(series, "tx", None)
@@ -615,16 +640,16 @@ def _stored_copy(data, number=lambda v: v) -> list[Any] | None:
     return [number(points[i]) if i in points else None for i in range(size)]
 
 
-def _date(value):
+def _date(value, epoch=WINDOWS_EPOCH):
     try:
-        return from_excel(value) if isinstance(value, float) else value
+        return from_excel(value, epoch) if isinstance(value, float) else value
     except (ValueError, OverflowError):         # no date that anybody can write
         return value
 
 
-def _numbers(data) -> list[Any] | None:
+def _numbers(data, epoch) -> list[Any] | None:
     code = getattr(data, "formatCode", None)
-    return _stored_copy(data, _date if code and is_date_format(code) else lambda v: v)
+    return _stored_copy(data, (lambda v: _date(v, epoch)) if code and is_date_format(code) else lambda v: v)
 
 
 class _TooLarge(Exception):
@@ -674,11 +699,13 @@ def _source_values(wb, source, room: int) -> tuple[list[Any] | None, str | None]
         if ref is not None:
             values = _resolve_values(wb, ref.f) if ref.f else None
             stored = getattr(ref, copy, None)
-            return values if values is not None else (_numbers if name == "numRef" else _stored_copy)(stored), ref.f
+            if values is None:
+                values = _numbers(stored, wb.epoch) if name == "numRef" else _stored_copy(stored)
+            return values, ref.f
     levels = getattr(source, "multiLvlStrRef", None)
     if levels is not None and levels.multiLvlStrCache is not None:
         return _names_of_levels(levels.multiLvlStrCache, room), levels.f
-    return _numbers(getattr(source, "numLit", None)) or _stored_copy(getattr(source, "strLit", None)), None
+    return _numbers(getattr(source, "numLit", None), wb.epoch) or _stored_copy(getattr(source, "strLit", None)), None
 
 
 def _series_data(wb, series, room: int) -> tuple[list[Any] | None, list[Any] | None, bool]:
@@ -789,6 +816,8 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None, again: bo
             lines += ["", "The data of this chart is too large to repeat. It is in the source of the chart."]
             return "\n".join(lines)
         counts.chart_room -= cost
+        counts.chart_points = max(counts.chart_points, *(_points(wb, getattr(s, part, None), counts.last_rows)
+                                                         for part in ("val", "yVal", "cat", "xVal")))
 
     cat_keys = [tuple(_stringify(x) for x in (cs or [])) for _, _, cs, _ in records]
     all_have_data = all(v is not None for _, v, _, _ in records)
@@ -804,8 +833,10 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None, again: bo
                                  for name, _, _, _ in records]
         lines.append("| " + " | ".join(_esc(h) for h in header) + " |")
         lines.append("| " + " | ".join(["---"] * len(header)) + " |")
-        for i, cat in enumerate(cats):
-            row = [_stringify(cat)]
+        # Excel also draws the values that have no name.
+        size = max([len(cats), *(i + 1 for _, vals, _, _ in records for i in range(len(cats), len(vals)) if vals[i] is not None)])
+        for i in range(size):
+            row = [_stringify(cats[i]) if i < len(cats) else ""]
             for _, vals, _, _ in records:
                 row.append(_stringify(vals[i]) if vals is not None and i < len(vals) else "")
             lines.append("| " + " | ".join(_esc(c) for c in row) + " |")
@@ -964,6 +995,10 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
                     cell.value = mark
             sheet = read_cells(ws, formulas.get(ws.title), counts)
             sheet.charts = [text for chart in (getattr(ws, "_charts", None) or []) for text in _render_charts(wb, chart, counts)]
+            if counts.chart_points > SPREADSHEET_MAX_ROWS:
+                logger.warning("a chart has %d points; the first %d are kept", counts.chart_points, SPREADSHEET_MAX_ROWS)
+                sheet.cut.append({"what": "chart_points", "kept": SPREADSHEET_MAX_ROWS, "total": counts.chart_points})
+            counts.chart_points = 0
             sheets.append(sheet)
     finally:
         wb.close()
@@ -1110,7 +1145,7 @@ def cut_text(sheet: Sheet) -> list[str]:
             out.append(f"{where}{c['total']} formulas have no stored value in the file. "
                        f"The cells are marked with \"no stored value\".")
         else:
-            out.append(f"{where}only the first {c['kept']} of {c['total']} {c['what']} are in this text.")
+            out.append(f"{where}only the first {c['kept']} of {c['total']} {c['what'].replace('_', ' ')} are in this text.")
     return out
 
 
