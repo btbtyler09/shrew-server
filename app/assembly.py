@@ -219,8 +219,10 @@ def _norm_row_text(row) -> str:
 
 
 def _same_head_row(row, other) -> bool:
-    """The same texts in the same order? An empty cell does not make another head."""
-    a, b = ([text for text in _norm_row_text(r).split("\n") if text] for r in (row, other))
+    """The same texts in the same order? An empty cell does not make another head, and
+    the model reads a head on the next page sometimes with another full stop or capital
+    letter. A sign or a point in front can be another heading."""
+    a, b = ([text.rstrip(" .,:;") for text in _norm_row_text(r).split("\n") if text] for r in (row, other))
     return a == b
 
 
@@ -291,7 +293,7 @@ def _inject_header_row(prev: dict, nxt: dict, trees: _Trees | None = None) -> No
         return
     if _same_head_row(prows[0], nrows[0]):
         return  # already repeats the header
-    for row in _head_rows(prows):
+    for row in _head_rows(prows):  # copies: prev's kept tree stays as it is
         nrows[0].insert_before(row)
     trees.write(nxt)
 
@@ -370,6 +372,7 @@ def _merge_table(prev: dict, nxt: dict, refined=None, trees: _Trees | None = Non
         prev["flat_text"] = table_flat_text(prev["html"], prev.get("caption"))
     else:
         trees = trees or _Trees()
+        # The rows move out of nxt's kept tree, while nxt's html stays. Do not use that tree again.
         if _append_rows(trees.get(prev), trees.get(nxt)):
             trees.write(prev)
     prev["pages"] = prev.get("pages", [prev["page"]]) + [nxt["page"]]

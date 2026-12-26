@@ -377,6 +377,18 @@ def test_first_piece_without_a_row_takes_the_rows_of_the_next():
         assert table_flat_text(html, None) == "P1 | 1"
 
 
+@pytest.mark.parametrize("second, kept", [
+    ("<tr><th>min</th><th>max.</th></tr>", False), ("<tr><th>Min:</th><th>MAX</th></tr>", False),
+    ("<tr><td>min</td><td>max.</td></tr>", False), ("<tr><th>min</th><th>mean</th></tr>", True),
+    ("<tr><th>-min</th><th>max</th></tr>", True), ("<tr><th>min max</th></tr>", True)])
+def test_repeated_second_head_row_that_is_read_with_another_full_stop(second, kept):
+    top = '<tr><th rowspan="2">Part</th><th colspan="2">Flow</th></tr>'
+    one = f"<table>{top}<tr><th>min</th><th>max</th></tr>{_tr('P1', '3', '4')}</table>"
+    lines = stitch_tables([_tbl(1, html=one), _tbl(2, html=f"<table>{top}{second}{_tr('P9', '7', '8')}</table>")])[0]["flat_text"].split("\n")
+    assert lines[:3] == ["Part | Flow", " | min | max", "P1 | 3 | 4"] and lines[-1] == "P9 | 7 | 8"
+    assert len(lines) == (5 if kept else 4)
+
+
 def test_cut_holds_over_three_pages():
     page = [_tbl(1, html="<table><tr><th>Group</th><th>Part</th></tr>" + _tr(_over(5), "P1") + "</table>"),
             _tbl(2, html="<table>" + _tr("B", "P2") + _tr(_over(7, "C"), "P3") + "</table>"),
@@ -614,6 +626,14 @@ def test_a_new_segment_does_not_get_a_head_that_it_has(again):
     nxt = {"html": html, "caption": None}
     _inject_header_row({"html": "<table><tr><th>Part</th><th>Qty</th></tr></table>"}, nxt)
     assert nxt["html"] == html
+
+
+def test_header_not_duplicated_when_it_is_read_with_another_full_stop():
+    from app.assembly import _inject_header_row
+    html = "<table><tr><th>Part.</th><th>qty</th></tr><tr><td>nut</td><td>9</td></tr></table>"
+    t2 = {"html": html, "caption": None}
+    _inject_header_row({"html": "<table><tr><th>Part</th><th>Qty</th></tr><tr><td>bolt</td><td>4</td></tr></table>"}, t2)
+    assert t2["html"] == html
 
 
 def test_injected_head_follows_a_joined_cell_of_its_second_row():

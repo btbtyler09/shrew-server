@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.5 — not released
+
+- **Long tables are joined faster.** The HTML of a table was read again for each page. Now it is read once. A table of 10,000 rows on 200 pages needed 14 s for this step, now 5.3 s. The answer is the same.
+- **A repeated table head is left out also when the model gives it with another full stop or capital letter.** Such a head stood as a row between the data. A sign or a point in front of the text still counts as another heading.
+- **Known limit:** when the model reads another letter in a repeated head, for example "rnax" for "max", the head row still stands between the data.
+
 ## v0.6.4 — not released
 
 - **After a break, a long document goes on where it stopped.** Finished pages stay in RAM for up to 6 hours. The next request for the same file, with the same model and settings, uses them, and only the other pages go to the model. The answer is the same as without the break. The pages are deleted when the answer is delivered. `SHREW_KEEP_PAGES_HOURS=0` switches this off.
