@@ -154,3 +154,22 @@ def test_the_set_that_a_mail_names(tmp_path, name, data, text):
     import base64
     head = f"Subject: t\nMIME-Version: 1.0\nContent-Type: text/plain; charset={name}\nContent-Transfer-Encoding: base64\n\n".encode()
     assert _mail(tmp_path, head + base64.b64encode(data) + b"\n").rstrip().endswith(text)
+
+
+@pytest.mark.parametrize("name, python", [
+    ("gb_2312-80", "gb18030"), ("csGB2312", "gb18030"), ("windows-31j", "cp932"), ("cn-big5", "cp950"), ("x-x-big5", "cp950"), ("ksc_5601", "cp949"),
+    ("ks_c_5601-1989", "cp949"), ("koi8-ru", "koi8-u"), ("koi8", "koi8-r"), ("mac", "mac-roman"), ("x-mac-ukrainian", "mac-cyrillic"),
+    ("iso88591", "cp1252"), ("iso88599", "cp1254"), ("iso88592", "iso8859-2"), ("iso885915", "iso8859-15"), ("csISOLatin9", "iso8859-15"),
+    ("iso885911", "cp874"), ("logical", "iso8859-8"), ("visual", "iso8859-8"), ("iso-8859-8-i", "iso8859-8"), ("iso-8859-6-i", "iso8859-6"),
+    ("sun_eu_greek", "iso8859-7"), ("unicode", None), ("ucs-2", None), ("x-user-defined", None), ("windows-9999", None), ("", None)])
+def test_the_names_of_the_standard_that_python_does_not_know(name, python):
+    assert tx._named_set(name) == python
+
+
+@pytest.mark.parametrize("name, text", [
+    ("iso-2022-kr", "\ud38c\ud504 5"), ("hz-gb-2312", "\u6c34\u6cf5 5"), ("iso-2022-jp-2", "\u30dd\u30f3\u30d7"), ("cp850", "20 \u00b0C \u00fc"),
+    ("ibm437", "20 \u00b0C \u00fc"), ("cp852", "Zesp\u00f3\u0142"), ("x-mac-ce", "20 C"), ("johab", "\ud38c\ud504")])
+def test_old_sets_that_only_mails_use(tmp_path, name, text):
+    codec = {"hz-gb-2312": "hz", "x-mac-ce": "mac_latin2"}.get(name, name)
+    head = f"Subject: t\nContent-Type: text/plain; charset={name}\nContent-Transfer-Encoding: 8bit\n\n".encode()
+    assert text in _mail(tmp_path, head + text.encode(codec) + b"\n")

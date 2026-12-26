@@ -72,20 +72,31 @@ _LARGER_SET = {"iso8859-1": "cp1252", "ascii": "cp1252", "iso8859-9": "cp1254", 
                "gb2312": "gb18030", "gbk": "gb18030", "shift_jis": "cp932", "euc_kr": "cp949", "big5": "cp950"}
 _KNOWN_SETS = {*_LARGER_SET.values(), *(f"cp{n}" for n in range(1250, 1259)), "cp866", "koi8-r", "koi8-u", "mac-roman", "mac-cyrillic",
                *(f"iso8859-{n}" for n in (2, 3, 4, 5, 6, 7, 8, 10, 13, 14, 15, 16)), "euc_jp", "iso2022_jp", "big5hkscs"}
-_OTHER_NAMES = {"sjis": "cp932", "macintosh": "mac-roman", "dos-874": "cp874", "iso-8859-8-i": "iso8859-8", "iso-8859-8-e": "iso8859-8"}
+_OTHER_NAMES = {"sjis": "cp932", "windows-31j": "cp932", "macintosh": "mac-roman", "csmacintosh": "mac-roman", "mac": "mac-roman",
+                "mac-ukrainian": "mac-cyrillic", "dos-874": "cp874", "logical": "iso8859-8", "visual": "iso8859-8", "sun_eu_greek": "iso8859-7",
+                "koi": "koi8-r", "koi8": "koi8-r", "koi8-ru": "koi8-u", "csisolatin9": "iso8859-15",
+                "gb_2312": "gb2312", "gb_2312-80": "gb2312", "csgb2312": "gb2312", "cn-big5": "big5",
+                "cseuckr": "euc_kr", "csksc56011987": "euc_kr", "iso-ir-149": "euc_kr", "ks_c_5601-1989": "euc_kr", "ksc_5601": "euc_kr",
+                "cseucpkdfmtjapanese": "euc_jp"}
+_ISO_8859 = re.compile(r"(?:cs)?iso[-_]?8859-?(\d+?)(?:-?[ei])?")       # "iso88591", "iso-8859-8-i"
+# Not for HTML files, but mails have them, and Python reads them.
+_MAIL_SETS = {"utf-7", "hz", "johab", "iso2022_kr", "mac-latin2", "mac-greek", "mac-turkish", "mac-iceland", "koi8-t", "cp437", "cp720", "cp737",
+              "cp775", *(f"cp{n}" for n in (850, 852, 855, 856, 857, 858, 860, 861, 862, 863, 864, 865, 869)),
+              *(f"iso2022_jp_{n}" for n in (1, 2, 3, 2004, "ext"))}
 
 
-def _named_set(name: str) -> str | None:
+def _named_set(name: str, mail: bool = False) -> str | None:
     """The Python name of a character set that a file names. None for a name that says nothing:
     UTF-8 and UTF-16 show in the bytes, and Python also knows names that are no character sets."""
-    name = name.strip().lower().removeprefix("x-")
-    name = re.sub(r"^windows-(?=\d)", "cp", _OTHER_NAMES.get(name, name))
+    name = name.strip().lower().removeprefix("x-").removeprefix("x-")
+    iso = _ISO_8859.fullmatch(name)
+    name = f"iso8859-{iso[1]}" if iso else re.sub(r"^windows-(?=\d)", "cp", _OTHER_NAMES.get(name, name))
     try:
         name = codecs.lookup(name).name
     except (LookupError, ValueError):
         return None
     name = _LARGER_SET.get(name, name)
-    return name if name in _KNOWN_SETS else None
+    return name if name in _KNOWN_SETS or mail and name in _MAIL_SETS else None
 
 
 def decode_bytes(data: bytes, is_html: bool = False) -> str:
@@ -306,9 +317,7 @@ def _with_other_text(body: str, others: list[str]) -> str:
 
 def _part_text(part) -> str:
     data, said = part.get_payload(decode=True) or b"", part.get_content_charset() or ""
-    named = _named_set(said) if said not in ("us-ascii", "ascii") else None     # ascii: nothing said, or said wrongly
-    if said in ("utf-7", "unicode-1-1-utf-7"):          # not for HTML files, but old mail programs use it
-        named = "utf-7"
+    named = _named_set(said, mail=True) if said not in ("us-ascii", "ascii") else None      # ascii: nothing said, or said wrongly
     if said in ("utf-16", "utf-16le", "utf-16be") and b"\0" in data:
         named = said
     return data.decode(named, "replace") if named else decode_bytes(data, part.get_content_type() == "text/html")
