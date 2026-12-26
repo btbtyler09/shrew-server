@@ -4,6 +4,7 @@ Reads txt/md/rtf/html/csv/eml/msg/xlsx/xlsm/xls/ods into a markdown string for
 the Stage 3 pipeline, bypassing rasterization and VLM transcription.
 """
 
+import codecs
 import csv
 import logging
 import os
@@ -61,14 +62,49 @@ def check_text_size(path: str) -> None:
             f"MAX_TEXT_MB={MAX_TEXT_MB:.0f} MB. Split the file, or increase MAX_TEXT_MB.")
 
 
-def extract_txt(path: str) -> str:
+_BYTE_ORDER_MARKS = ((codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"),
+                     (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"))
+_HTML_CHARSET = re.compile(rb"<meta\b[^<>]{0,300}?charset\s*=\s*[\"']?\s*([\w.:-]{1,40})", re.I)
+
+
+def decode_bytes(data: bytes, is_html: bool = False) -> str:
+    """The text of a file that does not say its character set, or says it in its first bytes.
+    What is good UTF-8 is UTF-8. Other text is what an HTML file names, or Windows-1252,
+    which Excel and old programs write in Western Europe and America."""
+    for mark, codec in _BYTE_ORDER_MARKS:
+        if data.startswith(mark):
+            return data[len(mark):].decode(codec, "replace")
+    start = data[:4000]
+    if len(start) >= 4 and start.count(0) >= 0.3 * len(start):       # UTF-16 without a mark: "H\0e\0"
+        return data.decode("utf-16-le" if start[1::2].count(0) > start[::2].count(0) else "utf-16-be", "replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    named = _HTML_CHARSET.search(data[:4096]) if is_html else None
+    if named:
+        try:
+            return data.decode(named[1].decode(), "replace")
+        except (LookupError, ValueError):
+            pass
+    text = data.decode("utf-8", "replace")
+    if sum(c > "\x7f" for c in text) > 2 * text.count("\ufffd"):
+        return text                     # UTF-8 with a broken place
+    logger.warning("a text is not UTF-8 and does not say its character set; it is read as Windows-1252")
+    return data.decode("cp1252", "replace")
+
+
+def _read_text(path: str, is_html: bool = False) -> str:
     check_text_size(path)
-    return Path(path).read_text(encoding="utf-8", errors="replace")
+    return decode_bytes(Path(path).read_bytes(), is_html).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def extract_txt(path: str) -> str:
+    return _read_text(path)
 
 
 def extract_md(path: str) -> str:
-    check_text_size(path)
-    return Path(path).read_text(encoding="utf-8", errors="replace")
+    return _read_text(path)
 
 
 def extract_rtf(path: str, output_dir: str) -> str:
@@ -92,16 +128,66 @@ def extract_rtf(path: str, output_dir: str) -> str:
 
 def extract_html(path: str) -> str:
     """Parse HTML, strip scripts/styles, convert to markdown."""
-    check_text_size(path)
-    return _to_markdown(Path(path).read_text(encoding="utf-8", errors="replace"))
+    return _to_markdown(_read_text(path, is_html=True))
+
+
+# The largest cell is the largest file. Python's own limit of 131,072 characters stops the whole file.
+csv.field_size_limit(2**31 - 1)
+_MAX_OPEN_QUOTES = 50
+
+
+def _csv_sign(text: str) -> tuple[str, str]:
+    """The sign between the columns, and the text without a line "sep=;". A comma, but
+    another sign when it gives the same number of columns in the first rows and the
+    comma does not, or stands only inside of numbers ("3,5")."""
+    named = re.match(r"sep=([,;|\t])\r?\n", text, re.I)
+    if named:
+        return named[1], text[named.end():]
+    lines = [line for line in text[:200000].splitlines()[:200] if line.strip()][:100]
+
+    def columns(sign: str) -> int:
+        widths = [len(row) for row in csv.reader(lines, delimiter=sign) if row]
+        most = max(set(widths), key=widths.count, default=1)
+        return most if len(widths) > 1 and widths.count(most) >= 0.9 * len(widths) else 1
+
+    commas = columns(",")
+    for sign in (";", "\t"):
+        if columns(sign) > 1 and (commas == 1 or not re.search(r"(?<!\d),|,(?!\d)", "\n".join(lines))):
+            return sign, text
+    return ",", text
+
+
+def _csv_rows(text: str) -> list[list[str]]:
+    """The rows. A quote that is opened and not closed takes no other rows into its cell:
+    then the signs of this line count as they stand there."""
+    sign, text = _csv_sign(text)
+    lines = re.findall(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+", text)      # not splitlines: it also cuts at other signs
+    rows, at, broken = [], 0, 0
+    while at < len(lines):
+        reader = csv.reader(lines[at:], delimiter=sign)
+        start = 0
+        for row in reader:
+            end = reader.line_num
+            if end - start > 1 and broken < _MAX_OPEN_QUOTES:
+                try:
+                    list(csv.reader(lines[at + start:at + end], delimiter=sign, strict=True))
+                except csv.Error:
+                    broken += 1
+                    rows += csv.reader([lines[at + start]], delimiter=sign, quoting=csv.QUOTE_NONE)
+                    at += start + 1
+                    break
+            rows.append(row)
+            start = end
+        else:
+            break
+    return rows
 
 
 def read_csv(path: str):
     """Read a CSV as one sheet without a name. The first row is the heading."""
     from .spreadsheet_extract import Sheet, cut_grid
     check_text_size(path)
-    with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
-        rows = [row for row in csv.reader(f) if any(cell.strip() for cell in row)]
+    rows = [row for row in _csv_rows(decode_bytes(Path(path).read_bytes())) if any(cell.strip() for cell in row)]
     width = max((len(r) for r in rows), default=0)
     kept_rows, kept_cols, cut = cut_grid(list(range(len(rows))), list(range(width)))
     for c in cut:
@@ -198,6 +284,8 @@ def _with_other_text(body: str, others: list[str]) -> str:
 
 
 def _part_text(part) -> str:
+    if (part.get_content_charset() or "us-ascii") in ("us-ascii", "ascii"):     # nothing said, or said wrongly
+        return decode_bytes(part.get_payload(decode=True) or b"", part.get_content_type() == "text/html")
     try:
         return part.get_content()
     except LookupError:   # a character set that nobody knows
@@ -216,7 +304,7 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: lis
     `choices` counts the alternatives around this part: each compares all the text
     inside it, so after some of them all versions are kept without a choice."""
     kind, name = part.get_content_type(), part.get_filename()
-    if kind == "message/rfc822":
+    if kind in ("message/rfc822", "message/global"):
         inner = part.get_payload(0) if part.is_multipart() else None
         if inner is None or depth >= MAX_MAIL_DEPTH:
             title = (inner.get("subject") if inner is not None else None) or name or "mail without a subject"
@@ -224,9 +312,11 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: lis
         else:
             mails.append(_attached_mail(_convert_mail(inner, depth + 1)))
         return []
+    if part.is_multipart() and part.get_content_maintype() == "message":     # why a mail came back
+        return [("\n\n".join(decode_bytes(p.as_bytes()).strip() for p in part.get_payload()), False)]
     if part.is_multipart():
         choice = kind == "multipart/alternative" and choices < MAX_MAIL_DEPTH
-        branches = [_walk_mail(p, depth, names, mails, others, choices + choice) for p in part.iter_parts()] if part.get_content_maintype() == "multipart" else []
+        branches = [_walk_mail(p, depth, names, mails, others, choices + choice) for p in part.iter_parts()]
         if not choice:
             return [text for branch in branches for text in branch]
         branches = [b for b in branches if any(text.strip() for text, _ in b)]
