@@ -389,6 +389,7 @@ async def lifespan(app: FastAPI):
                     f"found among {list(_shrew_lora_map.keys())} — falling back to main VLM"
                 )
                 _shrew_lora_map = None
+                _config.shrew_vllm_url = None       # as the log says: all requests go to the main VLM
         else:
             logger.warning(f"Doc Processing model: {_config.shrew_vllm_url} — no adapters found")
 

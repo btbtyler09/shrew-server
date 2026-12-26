@@ -188,6 +188,7 @@ class VLMClient:
         self.model = model
         self.api_key = api_key
         self.default_timeout = default_timeout
+        self.last_finish_reason: Optional[str] = None       # of simple_completion
         # The ProgressReporter of the document that this client works for. Its
         # cancel() ends a call that runs or waits for a slot.
         self.progress = None
@@ -459,6 +460,7 @@ class VLMClient:
         choices = result.get("choices") or []
         if not choices:
             raise ValueError(f"VLM returned empty choices: {json.dumps(result)[:200]}")
+        self.last_finish_reason = choices[0].get("finish_reason")
         msg = choices[0]["message"]
         content = msg.get("content") or ""
 
@@ -466,6 +468,8 @@ class VLMClient:
         # reasoning if content is truly empty (not just thinking output).
         if not content.strip():
             reasoning = msg.get("reasoning", "")
+            if reasoning and self.last_finish_reason == "length":
+                raise ValueError(f"The model used all of its max_tokens ({max_tokens}) before the answer began.")
             if reasoning:
                 content = reasoning
 

@@ -449,7 +449,7 @@ def chunk_one_section(
       2. Retry primary once on JSON parse failure
       3. If fallback_vlm_client is set, one call against the main VLM
 
-    If all attempts fail, returns ([], next_chunk_id, last_chunk_content).
+    If all attempts fail, the section is one chunk with its own text, so that no text is lost.
     """
     if pipeline is None:
         pipeline = _load_pipeline("semantic_chunk")
@@ -521,6 +521,10 @@ def chunk_one_section(
                 logger.error(f"Fallback also failed for {label}: {e3}")
                 chunks = []
 
+    own_text = re.sub(r"</?page \d+>\n?", "", content).strip()
+    if not chunks and own_text:
+        logger.warning(f"  {label} is one chunk with its own text")
+        chunks = [{"title": None, "content": own_text, "keywords": [], "section_type": "technical_content"}]
     if chunks:
         for chunk in chunks:
             chunk["chunk_id"] = str(next_chunk_id)

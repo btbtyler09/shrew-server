@@ -308,6 +308,7 @@ def _vlm_transcribe_one_page(
     config: PipelineConfig,
     timeout: int | None = None,
     max_tokens: int = 24576,
+    notes: dict | None = None,
 ) -> tuple[str, float]:
     """Transcribe one page directly from its image via VLM.
 
@@ -335,14 +336,12 @@ def _vlm_transcribe_one_page(
             timeout=timeout,
             **params,
         )
-        # Strip markdown fences if the VLM wrapped its output
-        text = result.strip()
-        if text.startswith("```markdown"):
-            text = text[len("```markdown"):].strip()
-        if text.startswith("```"):
-            text = text[3:].strip()
-        if text.endswith("```"):
-            text = text[:-3].strip()
+        text = without_wrapper(result)
+        if notes is not None:
+            notes.pop(page_no, None)
+            if vlm.last_finish_reason == "length":
+                logger.warning(f"VLM transcribe: page {page_no} is cut at {max_tokens} tokens")
+                notes[page_no] = "cut_at_max_tokens"
 
         elapsed = time.time() - start
         logger.info(f"VLM transcribe: page {page_no} -> {len(text)} chars in {elapsed:.1f}s")
@@ -488,8 +487,10 @@ def _process_one_page(
     output_dir: str,
     metrics: PageMetrics | None = None,
     orientation_log: dict | None = None,
+    notes: dict | None = None,
 ) -> tuple[int, str, list[dict]]:
     """Process a single page: parallel VLM transcription + figure detection.
+    ``notes`` gets the pages whose text is perhaps not complete.
 
     Returns (page_no, markdown, images_list).
     """
@@ -497,6 +498,7 @@ def _process_one_page(
     RETRY_BACKOFF = 2.0  # seconds
     OUTLIER_CONFIRM_RATIO = 0.7  # retry >= 70% of original = confirmed valid
 
+    more = {} if notes is None else {"notes": notes}
     figures = []
     markdown = ""
     elapsed = 0.0
@@ -514,7 +516,7 @@ def _process_one_page(
     with ThreadPoolExecutor(max_workers=2) as mini_pool:
         vlm_future = mini_pool.submit(
             _vlm_transcribe_one_page, page_no, vlm_path,
-            total_pages, config, timeout=timeout,
+            total_pages, config, timeout=timeout, **more,
         )
 
         if figure_converter is not None:
@@ -536,11 +538,14 @@ def _process_one_page(
                 figures = []
 
     # ── Error retry (timeout / bad response / etc) ────────────────────────
+    needed_retry = False
     if error_type is not None:
         for attempt in range(1, MAX_ERROR_RETRIES + 1):
             time.sleep(RETRY_BACKOFF * attempt)
             retry_margin = 2.0 * attempt  # attempt 1 → 2x, attempt 2 → 4x
             retry_timeout = int(timeout * retry_margin) if timeout else None
+            if retry_timeout and attempt == MAX_ERROR_RETRIES:      # the learned limit must not lock out a dense page
+                retry_timeout = max(retry_timeout, int(PageMetrics.INITIAL_TIMEOUT))
             logger.info(
                 f"Page {page_no}: error retry {attempt}/{MAX_ERROR_RETRIES} "
                 f"(reason: {error_type})"
@@ -548,9 +553,10 @@ def _process_one_page(
             try:
                 markdown, elapsed = _vlm_transcribe_one_page(
                     page_no, vlm_path, total_pages, config,
-                    timeout=retry_timeout,
+                    timeout=retry_timeout, **more,
                 )
                 error_type = None
+                needed_retry = True
                 break
             except VLMTranscriptionError as e:
                 markdown, elapsed = "", e.elapsed
@@ -564,7 +570,7 @@ def _process_one_page(
     # ── Repetition loop / outlier detection and retry ─────────────────────
     is_loop = _has_repetition_loop(markdown)
     is_outlier = metrics.is_outlier(len(markdown)) if metrics else False
-    is_slow = metrics.is_time_outlier(elapsed) if metrics else False
+    is_slow = metrics.is_time_outlier(elapsed) if metrics and not needed_retry else False
 
     if markdown and (is_loop or is_outlier or is_slow):
         reason = (
@@ -576,15 +582,24 @@ def _process_one_page(
             f"Page {page_no}: {reason} detected "
             f"({len(markdown)} chars, {elapsed:.1f}s). Retrying..."
         )
+        first, note = markdown, (notes or {}).get(page_no)
         try:
             retry_text, retry_elapsed = _vlm_transcribe_one_page(
                 page_no, vlm_path, total_pages, config,
-                timeout=timeout, max_tokens=24576,
+                timeout=timeout, max_tokens=24576, **more,
             )
         except VLMTranscriptionError as e:
             logger.warning(f"Page {page_no}: outlier retry failed: {e}")
             retry_text, retry_elapsed = "", e.elapsed
-        if retry_text and len(retry_text) < len(markdown):
+        if is_loop and (not retry_text or _has_repetition_loop(retry_text)):
+            # Two bad answers prove nothing about the page. The shorter one stays, and the page is named.
+            logger.warning(f"Page {page_no}: the text repeats itself in both answers")
+            markdown = min(filter(None, (markdown, retry_text)), key=len)
+            if notes is not None:
+                notes[page_no] = "repeated_text"
+        elif is_loop:
+            markdown, elapsed = retry_text, retry_elapsed
+        elif retry_text and len(retry_text) < len(markdown):
             if len(retry_text) >= len(markdown) * OUTLIER_CONFIRM_RATIO:
                 # Retry is similar length — page is genuinely dense, not a glitch
                 logger.info(
@@ -605,6 +620,9 @@ def _process_one_page(
             logger.info(
                 f"Page {page_no}: keeping original ({len(markdown)} chars)"
             )
+        if notes is not None and not is_loop and markdown is first:     # the note is about the answer that stays
+            notes.pop(page_no, None)
+            notes.update({page_no: note} if note else {})
         # Don't record outlier stats unless confirmed valid (handled above)
     elif metrics and error_type is None:
         metrics.record_page(elapsed, len(markdown))
@@ -880,6 +898,7 @@ def run_pipeline(
             vlm_pool = _local_pool
         process_start = time.time()
         orientation_log: dict[int, dict] = {}
+        page_notes: dict[int, str] = {}          # pages whose text is perhaps not complete
 
         page_results: dict[int, tuple[str, list[dict], bool]] = {}
         n_pages = len(page_numbers)
@@ -1068,7 +1087,7 @@ def run_pipeline(
             fut = vlm_pool.submit(
                 _process_one_page, pno, display_path, hires_path, dims,
                 total_pages, config, figure_converter, output_dir, metrics,
-                orientation_log,
+                orientation_log, page_notes,
             )
             futures[fut] = pno
 
@@ -1412,6 +1431,7 @@ def run_pipeline(
                 "vlm_concurrency": config.vlm_concurrency,
             },
             "orientation": {str(k): v for k, v in sorted(orientation_log.items())},
+            "unsure_pages": [{"page": k, "reason": v} for k, v in sorted(page_notes.items())],
         }
 
         log_path = os.path.join(output_dir, "processing_log.json")
