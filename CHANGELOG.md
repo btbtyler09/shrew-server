@@ -5,7 +5,7 @@
 - **Long tables are joined faster.** The HTML of a table was read again for each page. Now it is read once. A table of 10,000 rows on 200 pages needed 14 s for this step, now 5.3 s. The answer is the same.
 - **A repeated table head is left out also when the model gives it with another full stop or capital letter.** Such a head stood as a row between the data. A sign or a point in front of the text still counts as another heading.
 - **Known limit:** when the model reads another letter in a repeated head, for example "rnax" for "max", the head row still stands between the data.
-- **Known limit:** a table over more than 3 pages comes in parts, and each part with `continues` starts with the first row of the table before it. So this row stands there a second time. It can be a data row, when the model took it for the head of a table without one. Look at the first row of such a part before you add up a column.
+- **Known limit:** a table over more than 3 pages comes in parts, and each part with `continues` starts with the head of the table before it. So these rows stand there a second time. When the model took the first data row for the head (`<th>`) in a table without one, this data row stands there a second time too. Look at the first row of such a part before you add up a column.
 
 ## v0.6.4 — not released
 
