@@ -105,3 +105,52 @@ Status: 5.1.1
 """)
     assert "Your mail was not delivered." in text
     assert "sam@example.com" in text and "Status: 5.1.1" in text and "Reporting-MTA" in text
+
+
+WORDS = "Plant report, 20 \u00b0C"
+
+
+def _html(tmp_path, name, data):
+    path = tmp_path / "a.html"
+    path.write_bytes(b'<html><head><meta charset="' + name.encode() + b'"></head><body><p>' + data + b"</p></body></html>")
+    return tx.extract_html(str(path)).strip()
+
+
+@pytest.mark.parametrize("name", ["utf-16", "UTF-16LE", "utf-16be", "utf-32", "utf-8", "unicode", "utf-7", "unicode_escape", "raw_unicode_escape",
+                                  "punycode", "idna", "rot13", "hex", "base64", "zlib", "cp037", "mbcs", "undefined", "utf_8_sig", "no-such-set"])
+def test_a_wrong_set_in_an_html_file_does_not_change_the_text(tmp_path, name):
+    assert _html(tmp_path, name, WORDS.encode("cp1252")) == WORDS
+    assert _html(tmp_path, name, WORDS.encode()) == WORDS
+    text = _html(tmp_path, name, rb"C:\new\table +ADw-script+AD4- " + "\u00b0".encode("cp1252"))
+    assert "+ADw-script+AD4-" in text and "\n" not in text and "\t" not in text and "table" in text and text.endswith("\u00b0")
+
+
+@pytest.mark.parametrize("name", ["iso-8859-1", "ISO_8859-1", "latin1", "latin-1", "l1", "cp819", "us-ascii", "ascii", "windows-1252", "x-cp1252"])
+def test_latin_1_means_windows_1252(tmp_path, name):
+    said = "He said \u201cyes\u201d \u2013 5 \u20ac"
+    assert _html(tmp_path, name, said.encode("cp1252")) == said
+    head = f"Subject: t\nContent-Type: text/plain; charset={name}\nContent-Transfer-Encoding: 8bit\n\n".encode()
+    assert said in _mail(tmp_path, head + said.encode("cp1252") + b"\n")
+
+
+@pytest.mark.parametrize("name, codec, text", [
+    ("windows-1251", "cp1251", "\u041d\u0430\u0441\u043e\u0441 5 \u0431\u0430\u0440"), ("koi8-r", "koi8-r", "\u041d\u0430\u0441\u043e\u0441"),
+    ("iso-8859-2", "iso8859-2", "Zesp\u00f3\u0142 pomp"), ("iso-8859-9", "cp1254", "Bas\u0131n\u00e7 \u201c5\u201d"), ("windows-874", "cp874", "\u0e1b\u0e31\u0e4a\u0e21"),
+    ("shift_jis", "cp932", "\u30dd\u30f3\u30d7 \u2460"), ("x-sjis", "cp932", "\u30dd\u30f3\u30d7"), ("euc-jp", "euc_jp", "\u30dd\u30f3\u30d7"),
+    ("iso-2022-jp", "iso2022_jp", "\u30dd\u30f3\u30d7"), ("gb2312", "gb18030", "\u6c34\u6cf5 \u9555"), ("big5", "big5", "\u6c34\u6cf5"),
+    ("ks_c_5601-1987", "cp949", "\ud38c\ud504 \ub620"), ("euc-kr", "cp949", "\ud38c\ud504"), ("macintosh", "mac_roman", "20 \u00b0C \u201cok\u201d")])
+def test_the_sets_that_a_browser_knows(tmp_path, name, codec, text):
+    assert _html(tmp_path, name, text.encode(codec)) == text
+    head = f"Subject: t\nContent-Type: text/plain; charset={name}\nContent-Transfer-Encoding: 8bit\n\n".encode()
+    assert text in _mail(tmp_path, head + text.encode(codec) + b"\n")
+
+
+@pytest.mark.parametrize("name, data, text", [
+    ("unicode_escape", rb"C:\new\table", r"C:\new\table"), ("punycode", b"plant-report", "plant-report"), ("utf-16", b"plant report", "plant report"),
+    ("utf-16", "Limit 40 \u00b0C".encode("utf-16"), "Limit 40 \u00b0C"), ("utf-7", b"Limit 40 +ALA-C", "Limit 40 \u00b0C"),
+    ("utf-16le", "\u6c34\u6cf5\u538b\u529b 5".encode("utf-16-le"), "\u6c34\u6cf5\u538b\u529b 5"),
+    ("no-such-set", "Limit 40 \u00b0C".encode("cp1252"), "Limit 40 \u00b0C"), ("utf-8", "Limit 40 \u00b0C".encode("cp1252"), "Limit 40 \u00b0C")])
+def test_the_set_that_a_mail_names(tmp_path, name, data, text):
+    import base64
+    head = f"Subject: t\nMIME-Version: 1.0\nContent-Type: text/plain; charset={name}\nContent-Transfer-Encoding: base64\n\n".encode()
+    assert _mail(tmp_path, head + base64.b64encode(data) + b"\n").rstrip().endswith(text)

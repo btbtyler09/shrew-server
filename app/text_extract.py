@@ -66,6 +66,27 @@ _BYTE_ORDER_MARKS = ((codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF32_LE, "utf-32-l
                      (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"))
 _HTML_CHARSET = re.compile(rb"<meta\b[^<>]{0,300}?charset\s*=\s*[\"']?\s*([\w.:-]{1,40})", re.I)
 
+# The character sets that a browser takes from a file (WHATWG Encoding Standard), by their Python name.
+# Many files say "iso-8859-1" or "ascii" and are Windows-1252; the smaller Asian sets have a larger one too.
+_LARGER_SET = {"iso8859-1": "cp1252", "ascii": "cp1252", "iso8859-9": "cp1254", "iso8859-11": "cp874", "tis-620": "cp874",
+               "gb2312": "gb18030", "gbk": "gb18030", "shift_jis": "cp932", "euc_kr": "cp949", "big5": "cp950"}
+_KNOWN_SETS = {*_LARGER_SET.values(), *(f"cp{n}" for n in range(1250, 1259)), "cp866", "koi8-r", "koi8-u", "mac-roman", "mac-cyrillic",
+               *(f"iso8859-{n}" for n in (2, 3, 4, 5, 6, 7, 8, 10, 13, 14, 15, 16)), "euc_jp", "iso2022_jp", "big5hkscs"}
+_OTHER_NAMES = {"sjis": "cp932", "macintosh": "mac-roman", "dos-874": "cp874", "iso-8859-8-i": "iso8859-8", "iso-8859-8-e": "iso8859-8"}
+
+
+def _named_set(name: str) -> str | None:
+    """The Python name of a character set that a file names. None for a name that says nothing:
+    UTF-8 and UTF-16 show in the bytes, and Python also knows names that are no character sets."""
+    name = name.strip().lower().removeprefix("x-")
+    name = re.sub(r"^windows-(?=\d)", "cp", _OTHER_NAMES.get(name, name))
+    try:
+        name = codecs.lookup(name).name
+    except (LookupError, ValueError):
+        return None
+    name = _LARGER_SET.get(name, name)
+    return name if name in _KNOWN_SETS else None
+
 
 def decode_bytes(data: bytes, is_html: bool = False) -> str:
     """The text of a file that does not say its character set, or says it in its first bytes.
@@ -77,16 +98,16 @@ def decode_bytes(data: bytes, is_html: bool = False) -> str:
     start = data[:4000]
     if len(start) >= 4 and start.count(0) >= 0.3 * len(start):       # UTF-16 without a mark: "H\0e\0"
         return data.decode("utf-16-le" if start[1::2].count(0) > start[::2].count(0) else "utf-16-be", "replace")
+    said = _HTML_CHARSET.search(data[:4096]) if is_html else None
+    named = _named_set(said[1].decode("ascii", "replace")) if said else None
+    if named == "iso2022_jp" and b"\x1b" in data:       # its bytes are good UTF-8 too
+        return data.decode(named, "replace")
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         pass
-    named = _HTML_CHARSET.search(data[:4096]) if is_html else None
     if named:
-        try:
-            return data.decode(named[1].decode(), "replace")
-        except (LookupError, ValueError):
-            pass
+        return data.decode(named, "replace")
     text = data.decode("utf-8", "replace")
     if sum(c > "\x7f" for c in text) > 2 * text.count("\ufffd"):
         return text                     # UTF-8 with a broken place
@@ -284,12 +305,13 @@ def _with_other_text(body: str, others: list[str]) -> str:
 
 
 def _part_text(part) -> str:
-    if (part.get_content_charset() or "us-ascii") in ("us-ascii", "ascii"):     # nothing said, or said wrongly
-        return decode_bytes(part.get_payload(decode=True) or b"", part.get_content_type() == "text/html")
-    try:
-        return part.get_content()
-    except LookupError:   # a character set that nobody knows
-        return part.get_payload(decode=True).decode("utf-8", "replace")
+    data, said = part.get_payload(decode=True) or b"", part.get_content_charset() or ""
+    named = _named_set(said) if said not in ("us-ascii", "ascii") else None     # ascii: nothing said, or said wrongly
+    if said in ("utf-7", "unicode-1-1-utf-7"):          # not for HTML files, but old mail programs use it
+        named = "utf-7"
+    if said in ("utf-16", "utf-16le", "utf-16be") and b"\0" in data:
+        named = said
+    return data.decode(named, "replace") if named else decode_bytes(data, part.get_content_type() == "text/html")
 
 
 def _as_markdown(texts: list[tuple[str, bool]]) -> str:
