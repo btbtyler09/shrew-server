@@ -73,7 +73,7 @@ def _select_best_resolution(h: int, w: int, pins) -> tuple[int, int]:
     best, max_eff, min_waste = None, 0, float("inf")
     for ph, pw in pins:
         scale = min(pw / w, ph / h)
-        dw, dh = int(w * scale), int(h * scale)
+        dw, dh = max(1, int(w * scale)), max(1, int(h * scale))
         eff = min(dw * dh, w * h)
         waste = pw * ph - eff
         if eff > max_eff or (eff == max_eff and waste < min_waste):

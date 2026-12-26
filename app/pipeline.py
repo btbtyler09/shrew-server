@@ -599,7 +599,7 @@ def _process_one_page(
                 notes[page_no] = "repeated_text"
         elif is_loop:
             markdown, elapsed = retry_text, retry_elapsed
-        elif retry_text and len(retry_text) < len(markdown):
+        elif retry_text and len(retry_text) < len(markdown) and not _has_repetition_loop(retry_text):
             if len(retry_text) >= len(markdown) * OUTLIER_CONFIRM_RATIO:
                 # Retry is similar length — page is genuinely dense, not a glitch
                 logger.info(
@@ -1206,6 +1206,11 @@ def run_pipeline(
         all_images: list[dict] = []
         global_img_offset = 0
         parts = []
+        # A TIFF with more pages than IMAGE_MAX_FRAMES. A page range is for PDF files only.
+        cut = classify_file(input_path) == "image" and len(page_images) < total_pages
+        content_cut = [{"sheet": None, "what": "pages", "kept": len(page_images), "total": total_pages}] if cut else []
+        if cut:
+            parts += [f"Only the first {len(page_images)} of {total_pages} pages of this file are in this answer.", ""]
 
         for pno in page_numbers:
             entry = page_results.get(pno, ("", [], False))
@@ -1432,6 +1437,7 @@ def run_pipeline(
             },
             "orientation": {str(k): v for k, v in sorted(orientation_log.items())},
             "unsure_pages": [{"page": k, "reason": v} for k, v in sorted(page_notes.items())],
+            "content_cut": content_cut,
         }
 
         log_path = os.path.join(output_dir, "processing_log.json")

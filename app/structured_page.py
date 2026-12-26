@@ -1518,7 +1518,7 @@ def page_ink(img) -> float:
     w, h = im.size
     s = min(1.0, 2600 / max(w, h))
     if s < 1.0:
-        im = im.resize((int(w * s), int(h * s)), _Image.BOX)
+        im = im.resize((max(1, int(w * s)), max(1, int(h * s))), _Image.BOX)
     g = _cv.adaptiveThreshold(_np.asarray(im), 255, _cv.ADAPTIVE_THRESH_GAUSSIAN_C,
                               _cv.THRESH_BINARY_INV, 31, 10)
     return float(_np.count_nonzero(g)) / g.size

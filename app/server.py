@@ -200,7 +200,7 @@ def _ask_for_model() -> bool:
         return False
     if models:
         if not _config.vlm_model:
-            _config.vlm_model = models[0]["id"]
+            _config.vlm_model = models[0].get("id")
             logger.info(f"Auto-detected VLM model: {_config.vlm_model}")
         served = next((m.get("max_model_len") for m in models if m.get("id") == _config.vlm_model), None)
         _served_max_model_len = served or models[0].get("max_model_len")

@@ -66,3 +66,22 @@ def test_the_answer_names_the_pages_that_a_long_tiff_loses(tmp_path, monkeypatch
     assert (total, sorted(pages)) == (5, [1, 2])
     assert sp.cut_pages(pages, total) == [{"sheet": None, "what": "pages", "kept": 2, "total": 5}]
     assert sp.cut_pages(pages, 2) == []
+
+
+@pytest.mark.parametrize("size", [(1, 9000), (9000, 1), (3, 30000)])
+def test_a_picture_that_is_only_a_line_is_read(tmp_path, size):
+    Image.new("RGB", size, "black").save(tmp_path / "line.png")
+    pages, total, _ = ra.prepare_pages(str(tmp_path / "line.png"), str(tmp_path / "out"))
+    assert total == len(pages) == 1
+    for path in pages[1]:
+        assert min(Image.open(path).size) >= 1
+
+
+@pytest.mark.parametrize("size", [(1, 9000), (9000, 1), (1, 1)])
+def test_a_line_goes_through_the_steps_before_the_model(size):
+    from app import contract, preprocess
+    from app.structured_page import page_ink
+    line = Image.new("RGB", size, "black")
+    preprocess.prepare_image_bucketed(line)
+    page_ink(line)
+    assert contract._select_best_resolution(size[1], size[0], contract.V05_PINPOINTS)

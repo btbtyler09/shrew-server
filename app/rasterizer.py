@@ -586,7 +586,7 @@ def _smaller_picture(img) -> Image.Image:
         source = source.reduce(max(2, max(w, h) // MAX_IMAGE_DIM))
         w, h = source.size
     scale = min(1, MAX_IMAGE_DIM / max(w, h))
-    smaller = source.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+    smaller = source.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
     return smaller if smaller.mode == "RGB" else smaller.convert("RGB")
 
 
@@ -654,7 +654,7 @@ def _image_worker(
             frame.save(hires_path)
 
             # Save display version (scaled down)
-            dw, dh = int(w * display_scale), int(h * display_scale)
+            dw, dh = max(1, int(w * display_scale)), max(1, int(h * display_scale))
             display = frame.resize((dw, dh), Image.LANCZOS)
             display_path = os.path.join(pages_dir, f"page_{page_no:04d}_display.png")
             display.save(display_path)

@@ -125,3 +125,29 @@ def test_an_empty_section_gives_no_chunk(monkeypatch):
     monkeypatch.setattr(structured, "_call_chunk_vlm", lambda *a: [])
     assert structured.chunk_one_section({"content": "<page 1>\n\n</page 1>\n"}, True, None, 1, VLMClient(base_url="http://u", model="m"),
                                         pipeline=structured.load_chunk_pipeline())[0] == []
+
+
+def test_a_second_answer_that_repeats_itself_does_not_replace_a_good_one(page):
+    good = "\n".join(f"Row {i} has the value {i * 7} and the note {i * i}" for i in range(4000))
+    metrics = pl.PageMetrics()
+    metrics.is_outlier = lambda size: size > 50_000
+    assert len(good) > 100_000 and pl._has_repetition_loop(LOOP) and len(LOOP) < 0.7 * len(good)
+    text, failed, notes, _ = page([(good, 5), (LOOP, 5)], metrics)
+    assert text == good and not failed and notes == {}
+
+
+@pytest.mark.parametrize("frames,said", [(3, False), (5, True)])
+def test_a_tiff_that_is_cut_says_so(tmp_path, monkeypatch, frames, said):
+    monkeypatch.setenv("IMAGE_MAX_FRAMES", "3")
+    monkeypatch.setattr("app.rasterizer.IMAGE_MAX_FRAMES", 3, raising=False)
+    monkeypatch.setattr(pl, "create_figure_converter", lambda: None)
+    monkeypatch.setattr(pl, "_vlm_transcribe_one_page", lambda page, *a, **k: (f"text of page {page}", 1.0))
+    monkeypatch.setattr(pl, "_METRICS_PATH", tmp_path / "metrics.json")
+    pages = [Image.new("L", (200, 200), 255 - i) for i in range(frames)]
+    pages[0].save(tmp_path / "scan.tif", save_all=True, append_images=pages[1:])
+    out = pl.run_pipeline(str(tmp_path / "scan.tif"), str(tmp_path / "out"),
+                          pl.PipelineConfig(vlm_url="http://unused", vlm_model="m", skip_stage3=True))
+    assert "text of page 3" in out.clean_markdown and "text of page 4" not in out.clean_markdown
+    sentence = "Only the first 3 of 5 pages of this file are in this answer."
+    assert (sentence in out.clean_markdown) == said
+    assert out.processing_log["content_cut"] == ([{"sheet": None, "what": "pages", "kept": 3, "total": 5}] if said else [])

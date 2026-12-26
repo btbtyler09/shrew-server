@@ -134,8 +134,12 @@ def rows_narrower_than_head(html) -> bool | None:
     return sum(width < last_heading for width in widths) > len(widths) / 2
 
 
-# "3. Remove the bolts", "4.2 Installation": a new step or section. "4.2 bar" and "155 MPa" are values.
-_NUMBERED_START = re.compile(r"\s*(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+[A-Z][a-z]{2}")
+# "3. Remove the bolts", "4.2 INSTALLATION", "5. DO NOT OPEN IT": a new step or section.
+# "4.2 bar", "155 MPa" and "150.5 PSIG" are values.
+_NUMBERED_START = re.compile(
+    r"\s*(?:(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?:[A-Z][a-z]{2}|"
+    r"(?!(?:PSI[AGD]|K?PA[AG]|M?BAR[AG]?|[SA]CF[MHD]|MMSCFD?|MMBTU|BTUH?|INCH(?:ES)?|FEET|HOURS?|TIMES|PERCENT)\b)[A-Z]{4,})"
+    r"|\d+[.)]\s+[A-Z]{2,}(?: [A-Z]{2,}){2})")
 _CUT_WORD_END = re.compile(r"([^\W\d_]{2,})-\s*\Z")
 _CUT_WORD_START = re.compile(r"\s*([^\W\d_]+)")
 

@@ -71,7 +71,7 @@ def glyph_height(img: Image.Image, max_side: int = 2600) -> float | None:
     s = min(1.0, max_side / max(W, H))
     im = img.convert("L")
     if s < 1.0:
-        im = im.resize((int(W * s), int(H * s)), Image.BOX)
+        im = im.resize((max(1, int(W * s)), max(1, int(H * s))), Image.BOX)
     g = _cv.adaptiveThreshold(_np.asarray(im), 255, _cv.ADAPTIVE_THRESH_GAUSSIAN_C,
                               _cv.THRESH_BINARY_INV, 31, 10)
     n, _, stats, _ = _cv.connectedComponentsWithStats(g, connectivity=8)
