@@ -360,6 +360,13 @@ def test_rows_of_the_next_page_do_not_go_into_the_head():
         assert out[0]["html"].index("</thead>") < out[0]["html"].index("P1")
 
 
+def test_first_piece_without_a_row_takes_the_rows_of_the_next():
+    from app.assembly import _rowappend_html
+    for empty in ("<table></table>", "<table><tbody></tbody></table>", "<table><thead></thead></table>"):
+        html = _rowappend_html({"html": empty}, {"html": "<table>" + _tr("P1", "1") + "</table>"})
+        assert table_flat_text(html, None) == "P1 | 1"
+
+
 def test_cut_holds_over_three_pages():
     page = [_tbl(1, html="<table><tr><th>Group</th><th>Part</th></tr>" + _tr(_over(5), "P1") + "</table>"),
             _tbl(2, html="<table>" + _tr("B", "P2") + _tr(_over(7, "C"), "P3") + "</table>"),

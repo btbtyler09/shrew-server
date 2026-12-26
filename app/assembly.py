@@ -305,7 +305,7 @@ def _rowappend_html(prev: dict, nxt: dict) -> str:
     if nrows:
         # A joined cell that reaches over the end of the page would move the rows of the next one.
         last = [row for row in prows if row.parent is anchor]
-        _cut_rowspans(last, _rows_that_go_on(last, nrows, max(w for _, w in _placed_rows(prows))))
+        _cut_rowspans(last, _rows_that_go_on(last, nrows, max((w for _, w in _placed_rows(prows)), default=0)))
         _cut_rowspans([row for row in nrows if row.parent is not nrows[-1].parent])
     for row in nrows:
         anchor.append(row.extract())
