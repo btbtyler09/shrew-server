@@ -18,7 +18,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -252,6 +252,9 @@ def _stringify(value: Any) -> str:
         value = value.date()        # a date cell; the clock time was never entered
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, timedelta):    # all hours, as in the sheet: 40:00:00, not "1 day, 16:00:00"
+        minutes, seconds = divmod(abs(value), timedelta(minutes=1))
+        return f"{'-' if value < timedelta(0) else ''}{minutes // 60}:{minutes % 60:02}:{str(seconds)[5:]}"
     if isinstance(value, CellRichText):
         return _parts_text(value, None)
     if isinstance(value, float):
@@ -423,7 +426,7 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None, counts: C
     cells: dict[int, dict[int, str]] = defaultdict(dict)
     for (r, c), cell in getattr(ws, "_cells", {}).items():
         text = _cell_text(cell)
-        if not text.strip() and (r, c) in formulas:
+        if not text.strip() and (r, c) in formulas and cell.data_type != "str":     # "str": the result is an empty text
             text = f"[no stored value: {formulas[r, c]}]"
             no_value += 1
         if text.strip():
