@@ -34,3 +34,43 @@ def test_the_answer_names_the_unsure_pages():
     named = [{"page": 3, "reason": "repeated_text"}]
     result = PipelineResult(clean_markdown="x", structured_json={}, processing_log={"unsure_pages": named})
     assert server._build_response(result, True)["processing_log"]["unsure_pages"] == named
+
+
+@pytest.fixture
+def scans(tmp_path):
+    from PIL import Image
+    for n in (2, 8):
+        Image.new("RGB", (800, 1000), "white").save(tmp_path / f"h{n}.png")
+    return {n: str(tmp_path / f"h{n}.png") for n in (2, 8)}
+
+
+def _markdown(pages, scans, tmp_path):
+    from app import assembly, structured_pipeline
+    doc = assembly.assemble_document("d", "f.pdf", "s", pages, scans, crops_dir=str(tmp_path))
+    return doc, dict(zip([p["page"] for p in pages], structured_pipeline.synthesize_markdown(doc).split("</page")))
+
+
+def test_a_section_with_the_name_of_a_picture_of_another_page_keeps_its_heading(scans, tmp_path):
+    figure = {"caption": "System Architecture", "bbox": [100, 100, 900, 600], "description": "x"}
+    _, parts = _markdown([_page(2, [{"title": "System Architecture", "content": "The system has three parts."}]),
+                          _page(8, [{"title": "Results", "content": "The result is good."}], [figure])], scans, tmp_path)
+    assert "## System Architecture" in parts[2] and "img:" not in parts[2] and "(img:1)" in parts[8]
+
+
+def test_a_list_of_figures_does_not_take_the_picture(scans, tmp_path):
+    from app import structured_pipeline
+    caption = "Figure 3. Pump layout"
+    doc, parts = _markdown([_page(2, [{"title": "List of figures", "content": "See below."}, {"content": caption}]),
+                            _page(8, [{"content": caption}, {"title": "Results", "content": "The result is good."}],
+                                  [{"caption": caption, "bbox": [100, 100, 900, 600], "description": "x"}])], scans, tmp_path)
+    assert caption in parts[2] and "img:" not in parts[2]
+    assert parts[8].index("(img:1)") < parts[8].index("Results") and parts[8].count(caption) == 1
+    assert list(structured_pipeline._caption_placeholders(doc)) == ["p8_c1"]
+
+
+def test_a_caption_on_a_later_page_of_a_joined_table_is_a_caption():
+    from app import structured_pipeline
+    chunk = {"chunk_id": "a", "title": None, "content": "Table 4. Limits", "page": 5, "pages": [5]}
+    doc = {"figures": [], "tables": [{"caption": "Table 4. Limits", "page": 4, "pages": [4, 5]}],
+           "chunks": [chunk, {**chunk, "chunk_id": "b", "page": 9, "pages": [9]}]}
+    assert list(structured_pipeline._caption_placeholders(doc)) == ["a"]

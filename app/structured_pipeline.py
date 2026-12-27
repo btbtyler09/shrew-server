@@ -601,6 +601,10 @@ def _norm_caption(s) -> str:
 _CAPTION_MATCH_RATIO = 0.9
 
 
+def _pages_of(item: dict) -> set:
+    return set(item.get("pages") or [item.get("page")])
+
+
 def _chunk_matches_caption(chunk: dict, caption_norm: str) -> bool:
     if not caption_norm:
         return False
@@ -634,7 +638,8 @@ def _figure_placements(doc: dict) -> tuple[dict, set]:
 
     Returns (placements, placed): placements maps chunk_id -> figure; placed is
     the set of figure_ids that found a home inline. First match wins; each chunk
-    and each figure is used at most once.
+    and each figure is used at most once. Only a chunk of the same page counts: a
+    list of figures has the same captions.
     """
     placements: dict = {}
     placed: set = set()
@@ -648,7 +653,7 @@ def _figure_placements(doc: dict) -> tuple[dict, set]:
         for ch in doc["chunks"]:
             if ch["chunk_id"] in used_chunks:
                 continue
-            if _chunk_matches_caption(ch, cap):
+            if _pages_of(ch) & _pages_of(f) and _chunk_matches_caption(ch, cap):
                 placements[ch["chunk_id"]] = f
                 used_chunks.add(ch["chunk_id"])
                 placed.add(f["figure_id"])
@@ -659,10 +664,10 @@ def _figure_placements(doc: dict) -> tuple[dict, set]:
 def _caption_placeholders(doc: dict) -> dict[str, str]:
     """{chunk_id: its text beside the caption} for the chunks that repeat the
     caption of a figure or table."""
-    caps = [x.get("caption") for x in [*doc["figures"], *doc["tables"]] if _norm_caption(x.get("caption"))]
+    caps = [(x["caption"], _pages_of(x)) for x in [*doc["figures"], *doc["tables"]] if _norm_caption(x.get("caption"))]
     found: dict[str, str] = {}
     for ch in doc["chunks"]:
-        cap = next((c for c in caps if _chunk_matches_caption(ch, _norm_caption(c))), None)
+        cap = next((c for c, pages in caps if pages & _pages_of(ch) and _chunk_matches_caption(ch, _norm_caption(c))), None)
         if cap is not None:
             found[ch["chunk_id"]] = _beyond_caption(ch.get("content"), cap)
     return found
