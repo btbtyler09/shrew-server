@@ -101,15 +101,16 @@ def lost(page_results: list[dict], doc: dict, dropped=()) -> list[dict]:
 
 def _whole_words(pages: list[tuple[int, dict]], chunks: list[dict], have: Counter) -> None:
     """In place: "compo-" at the end of a page and "nent" on the next one are one word,
-    when the two pages are joined there and the document has it as one word."""
-    joined = {pair for chunk in chunks for pair in zip(chunk.get("pages") or [], (chunk.get("pages") or [])[1:])}
+    when the two pages are joined there and the joined text has it as one word."""
+    joined = {pair: chunk.get("content") or "" for chunk in chunks
+              for pair in zip(chunk.get("pages") or [], (chunk.get("pages") or [])[1:])}
     for (n, first), (m, second) in zip(pages, pages[1:]):
         if (n, m) not in joined or not first["semantic_chunks"] or not second["semantic_chunks"]:
             continue
         end, start = first["semantic_chunks"][-1], second["semantic_chunks"][0]
         before, after = (end.get("content") or "").rstrip(), (start.get("content") or "").lstrip()
         halves = cut_word(before, after)
-        if halves and have[words("".join(halves))[0]] > 0:
+        if halves and "-".join(halves) not in joined[n, m] and have[words("".join(halves))[0]] > 0:
             first["semantic_chunks"][-1] = {**end, "content": before[:-1] + halves[1]}
             second["semantic_chunks"][0] = {**start, "content": after[len(halves[1]):]}
 

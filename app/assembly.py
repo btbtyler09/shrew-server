@@ -159,7 +159,7 @@ def _starts_like_continuation(text: str) -> bool:
     return bool(head) and (head.islower() or head.isdigit()) and not _NUMBERED_START.match(text)
 
 
-def stitch_pages(pages_chunks: list[tuple[int, list[dict]]]) -> list[dict]:
+def stitch_pages(pages_chunks: list[tuple[int, list[dict]]], tables=()) -> list[dict]:
     """Merge a page's first prose chunk into the previous page's last chunk
     when the content clearly continues across the page break.
 
@@ -173,7 +173,8 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]]) -> list[dict]:
     earlier chunk_id/title and union keywords (order-preserving).
 
     A word that the break cuts is whole again when the document has it at another
-    place. If not, its hyphen stays: "well-known" and "compo-nent" look the same.
+    place, also in a title or in one of the ``tables``. If not, its hyphen stays:
+    "well-known" and "compo-nent" look the same.
     """
     merged = []
     known = None
@@ -190,8 +191,10 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]]) -> list[dict]:
                 halves = cut_word(before, after)
                 if halves:
                     if known is None:
-                        known = {word for _, all_chunks in pages_chunks for chunk in all_chunks
-                                 for word in re.findall(r"[^\W\d_]+", (chunk["content"] or "").lower())}
+                        texts = [text for _, all_chunks in pages_chunks for chunk in all_chunks
+                                 for text in (chunk["content"], chunk.get("title"))]
+                        texts += [text for table in tables for text in (_read(table.get("html")).get_text(" "), table.get("caption"))]
+                        known = {word for text in texts for word in re.findall(r"[^\W\d_]+", (text or "").lower())}
                     before, gap = before[:-1] if "".join(halves).lower() in known else before, ""
                 prev["content"] = before + gap + after
                 prev["pages"].append(page)
@@ -621,7 +624,7 @@ def assemble_document(doc_id, file_path, source, page_results,
         pages_chunks.append((page, page_chunks))
 
     if stitch:
-        chunks = stitch_pages(pages_chunks)
+        chunks = stitch_pages(pages_chunks, [t for pr in ok_pages for t in pr["data"].get("tables") or []])
     else:
         chunks = [c for _, page_chunks in pages_chunks for c in page_chunks]
 
