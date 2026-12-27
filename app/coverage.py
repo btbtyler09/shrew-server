@@ -175,7 +175,7 @@ class PageIndex:
     def _has_negations(self, parts: list[str]) -> bool:
         """Each "not" of the line stands in the page beside the word before or after it.
         One lost word is little in a long line, but this one turns the meaning around."""
-        return all(before + word in self.joined or after and word + after in self.joined
+        return all(before and before + word in self.joined or after and word + after in self.joined
                    for before, word, after in zip(["", *parts], parts, [*parts[1:], ""]) if word in _NEGATIONS)
 
     def has_units(self, line: str) -> bool:

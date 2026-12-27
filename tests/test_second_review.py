@@ -82,3 +82,14 @@ def test_a_line_gives_no_crop(size):
     from app import assembly
     assert assembly.crop_bbox(Image.new("RGB", size), [100, 100, 900, 900]) is None
     assert assembly.crop_bbox(Image.new("RGB", (8, 4000)), [100, 100, 900, 900]).size == (7, 3200)
+
+
+@pytest.mark.parametrize("page,line,there", [
+    ("Pressure is allowed in the vessel during normal inspection.", "No pressure is allowed in the vessel during normal inspection.", False),
+    ("The valve is opened before the test starts. Note the time.", "Not the valve is opened before the test starts.", False),
+    ("No pressure is allowed in the vessel during normal inspection.", "No pressure is allowed in the vessel during normal inspection.", True),
+    ("No pressure is allowed in the vessel and in all of the lines beside it during normal inspection work.",
+     "No pressure is allowed in the vessel and in all of the lines beside it during a normal inspection work.", True)])
+def test_a_lost_no_at_the_start_of_a_line(page, line, there):
+    from app.coverage import PRESENT, PageIndex
+    assert (PageIndex(page).state(line) == PRESENT) == there
