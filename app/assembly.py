@@ -135,12 +135,15 @@ def rows_narrower_than_head(html) -> bool | None:
     return sum(width < last_heading for width in widths) > len(widths) / 2
 
 
-# "3. Remove the bolts", "4.2 INSTALLATION", "5. DO NOT OPEN IT": a new step or section.
-# "4.2 bar", "155 MPa" and "150.5 PSIG" are values.
+# "3. Do not open it", "4.2 INSTALLATION", "4.2 OIL PUMP": a new step or section. "4.2 bar",
+# "155 MPa", "150.5 PSIG" and "4.2 GPM MINIMUM FLOW" are values. "4.2 In" can be both.
 _NUMBERED_START = re.compile(
     r"\s*(?:(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?:[A-Z][a-z]{2}|"
     r"(?!(?:PSI[AGD]|K?PA[AG]|M?BAR[AG]?|[SA]CF[MHD]|MMSCFD?|MMBTU|BTUH?|INCH(?:ES)?|FEET|HOURS?|TIMES|PERCENT)\b)[A-Z]{4,})"
-    r"|\d+[.)]\s+[A-Z]{2,}(?: [A-Z]{2,}){2})")
+    r"|\d+[.)]\s+(?:[A-Z][a-z] [a-z]{2}|[A-Z]{2,} [A-Z]{2,})"
+    r"|\d+(?:\.\d+)+\.?\s+(?!(?:[GKMH]?PA|PSI|M?BAR|[GRLBKF]?PM|[GCB]P[HD]|CF[MH]|[KM]?WH?|HP|[KM]?V[AD]?C?|M?AMP|[CKM]?M|KG|LBS?|FT|IN|NM|K?N|"
+    r"[KMG]?HZ|SEC|MIN|HRS?|DAY|PP[MB]|TONS?|DEG|DN|MAX|DIA|QTY|SQ|CU|TO|AT|OF|OR|AND|BY|ON|IS|ARE|FOR|PER|NOT)\b)"
+    r"[A-Z]{2,3} (?!(?:PER|AND|FOR|MAX|MIN|ABS|DIA|EACH|WITH|WHEN|ARE|WAS)\b)[A-Z]{3,})")
 _CUT_WORD_END = re.compile(r"([^\W\d_]{2,})-\s*\Z")
 _CUT_WORD_START = re.compile(r"\s*([^\W\d_]+)")
 
