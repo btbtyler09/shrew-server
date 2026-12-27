@@ -206,11 +206,14 @@ FROM alpine:3.25
 COPY docker/59-shrew-fonts.conf /etc/fonts/conf.d/
 # The font-noto packages: without them, text in Chinese, Japanese, Korean, Arabic, Thai
 # and Hindi is lost from office files. For other scripts see `apk search font-noto`.
+# `touch`, in the same RUN as `apk add`: some builders save the times of folders in whole
+# seconds only. Without it, the font cache is then not valid: fc-list prints an error, and
+# office files take longer.
 RUN apk upgrade --no-cache \
  && apk add --no-cache python3 libstdc++ libgcc \
         libreoffice-writer libreoffice-calc libreoffice-impress ttf-liberation \
         font-noto-cjk font-noto-arabic font-noto-thai font-noto-devanagari \
- && fc-cache -f \
+ && find /usr/share/fonts -type d -exec touch -d "$(date '+%F %T')" {} + && fc-cache -f \
  && cd /usr/lib/libreoffice/program && rm -f libavmediagst.so libavmediagtk.so libavmediaqt6.so \
  && rm -rf /usr/lib/gstreamer-1.0 /usr/libexec/gstreamer-1.0
 # Deleted: the media player parts of LibreOffice and the plugins of GStreamer. Shrew
