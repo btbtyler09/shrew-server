@@ -74,3 +74,11 @@ def test_a_caption_on_a_later_page_of_a_joined_table_is_a_caption():
     doc = {"figures": [], "tables": [{"caption": "Table 4. Limits", "page": 4, "pages": [4, 5]}],
            "chunks": [chunk, {**chunk, "chunk_id": "b", "page": 9, "pages": [9]}]}
     assert list(structured_pipeline._caption_placeholders(doc)) == ["a"]
+
+
+@pytest.mark.parametrize("size", [(1, 5000), (5000, 1), (1, 1)])
+def test_a_line_gives_no_crop(size):
+    from PIL import Image
+    from app import assembly
+    assert assembly.crop_bbox(Image.new("RGB", size), [100, 100, 900, 900]) is None
+    assert assembly.crop_bbox(Image.new("RGB", (8, 4000)), [100, 100, 900, 900]).size == (7, 3200)

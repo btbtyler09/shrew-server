@@ -28,7 +28,7 @@ def crop_bbox(hires_img, bbox, *, min_area_frac: float = 0.015):
 
     Clamps coordinates to [0, 1000], returns None for degenerate boxes
     (x1<=x0 or y1<=y0 after clamping) or boxes below min_area_frac of the
-    page area (measured in normalized space), otherwise scales the bbox to
+    page area (measured in normalized space) or without a whole pixel, otherwise scales the bbox to
     the hires image's pixel dimensions and returns the cropped image.
     """
     bbox = envelope(bbox)          # v0.5 quads crop by their envelope
@@ -45,7 +45,8 @@ def crop_bbox(hires_img, bbox, *, min_area_frac: float = 0.015):
     right = x1 / 1000 * W
     upper = y0 / 1000 * H
     lower = y1 / 1000 * H
-    return hires_img.crop((int(left), int(upper), int(right), int(lower)))
+    box = (int(left), int(upper), int(right), int(lower))
+    return hires_img.crop(box) if box[2] > box[0] and box[3] > box[1] else None
 
 
 # A joined cell takes places only in the first 100 columns. The number comes from the
