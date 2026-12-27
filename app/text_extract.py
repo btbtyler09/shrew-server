@@ -166,6 +166,7 @@ def extract_html(path: str) -> str:
 # The largest cell is the largest file. Python's own limit of 131,072 characters stops the whole file.
 csv.field_size_limit(2**31 - 1)
 _MAX_OPEN_QUOTES = 50
+_DECIMAL_COMMA = re.compile(r"\s*[-+]?\d[\d.]*,\d+\s*")
 
 
 def _csv_sign(text: str) -> tuple[str, str]:
@@ -182,9 +183,17 @@ def _csv_sign(text: str) -> tuple[str, str]:
         most = max(set(widths), key=widths.count, default=1)
         return most if len(widths) > 1 and widths.count(most) >= 0.9 * len(widths) else 1
 
+    def decimal_commas(sign: str) -> bool:
+        """Every row, also the heading, has the same number of columns; in half of the rows or more
+        a whole cell is a number such as "12,50"; the other commas stand before a space ("Weight, kg")."""
+        rows = [row for row in csv.reader(lines, delimiter=sign) if row]
+        numbers = sum(any(_DECIMAL_COMMA.fullmatch(cell) for cell in row) for row in rows)
+        return len({len(row) for row in rows}) == 1 and 2 * numbers >= len(rows) and all(
+            _DECIMAL_COMMA.fullmatch(cell) or not re.search(r",(?! )", cell) for row in rows for cell in row)
+
     commas = columns(",")
     for sign in (";", "\t"):
-        if columns(sign) > 1 and (commas == 1 or not re.search(r"(?<!\d),|,(?!\d)", "\n".join(lines))):
+        if columns(sign) > 1 and (commas == 1 or not re.search(r"(?<!\d),|,(?!\d)", "\n".join(lines)) or decimal_commas(sign)):
             return sign, text
     return ",", text
 

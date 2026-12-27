@@ -105,3 +105,23 @@ def test_a_lost_no_at_the_start_of_a_line(page, line, there):
 def test_what_starts_a_part_of_its_own(start, own):
     from app import assembly
     assert assembly._starts_like_continuation(start) != own
+
+
+_TWENTY = range(20)
+
+
+@pytest.mark.parametrize("text,first,last", [
+    ("Name;Weight, kg;Price\n" + "".join(f"M{i};1,5;{i},25\n" for i in _TWENTY), ["Name", "Weight, kg", "Price"], ["M19", "1,5", "19,25"]),
+    ("Name;Weight, kg\n" + "".join(f"M{i};{i},25\n" for i in _TWENTY), ["Name", "Weight, kg"], ["M19", "19,25"]),
+    ('Name;City;Price\n"Smith, John";Berlin;12,50\n' + "".join(f"M{i};Bonn;{i},25\n" for i in _TWENTY), ["Name", "City", "Price"], ["M19", "Bonn", "19,25"]),
+    # Comma files with a semicolon in a text stay as they are.
+    ("Name,Note\n" + "".join(f"A{i},x;y\n" for i in _TWENTY), ["Name", "Note"], ["A19", "x;y"]),
+    ("x,y;z\n" + "".join(f"{i},2;3\n" for i in _TWENTY), ["x", "y;z"], ["19", "2;3"]),
+    ("Name, first;last\n" + "".join(f"A{i}, b;c\n" for i in _TWENTY), ["Name", " first;last"], ["A19", " b;c"]),
+    ("Id,Range;Unit\n" + "".join(f"{i},5;bar\n" for i in _TWENTY), ["Id", "Range;Unit"], ["19", "5;bar"]),
+    ("Name,Price\n" + "".join(f'A{i},"{i},25"\n' for i in _TWENTY), ["Name", "Price"], ["A19", "19,25"])])
+def test_the_sign_of_a_csv_with_decimal_commas(tmp_path, text, first, last):
+    from app import text_extract
+    (tmp_path / "a.csv").write_text(text, encoding="utf-8")
+    rows = text_extract.read_csv(str(tmp_path / "a.csv")).rows
+    assert rows[0] == first and rows[-1] == last
