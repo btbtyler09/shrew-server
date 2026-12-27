@@ -125,3 +125,23 @@ def test_the_sign_of_a_csv_with_decimal_commas(tmp_path, text, first, last):
     (tmp_path / "a.csv").write_text(text, encoding="utf-8")
     rows = text_extract.read_csv(str(tmp_path / "a.csv")).rows
     assert rows[0] == first and rows[-1] == last
+
+
+def test_a_chart_with_more_values_than_names_keeps_its_names(tmp_path):
+    import openpyxl
+    from openpyxl.chart import BarChart, Reference, Series
+    from openpyxl.chart.data_source import AxDataSource, StrRef
+    from app import spreadsheet_extract
+    book = openpyxl.Workbook()
+    for row in [("a", 1, "x", 5), ("b", 2, "y", 6), ("c", 3, "z", 7), (None, 4, None, 8)]:
+        book.active.append(row)
+    chart = BarChart()
+    for values, names in ((2, "A"), (4, "C")):
+        series = Series(Reference(book.active, min_col=values, min_row=1, max_row=4), title=f"S{values}")
+        series.cat = AxDataSource(strRef=StrRef(f=f"Sheet!${names}$1:${names}$3"))
+        chart.series.append(series)
+    book.active.add_chart(chart, "H2")
+    book.save(tmp_path / "a.xlsx")
+    text = spreadsheet_extract.read_workbook(str(tmp_path / "a.xlsx"), str(tmp_path))[0].charts[0]
+    for line in ("| a | 1 |", "| c | 3 |", "|  | 4 |", "| x | 5 |", "|  | 8 |"):
+        assert line in text

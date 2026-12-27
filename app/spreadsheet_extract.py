@@ -847,11 +847,13 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None, again: bo
                              ("_(external reference)_" if is_external else "_(no data)_"))
                 lines.append("")
                 continue
-            if categories and len(categories) == len(values):
+            if categories:
                 header = [x_label or "Category", _unit_header(name, y_label)]
                 lines.append("| " + " | ".join(_esc(h) for h in header) + " |")
                 lines.append("| --- | --- |")
-                for cat, val in zip(categories, values):
+                size = max([len(categories), *(i + 1 for i in range(len(categories), len(values)) if values[i] is not None)])
+                for i in range(size):       # as above: also the values that have no name
+                    cat, val = (part[i] if i < len(part) else None for part in (categories, values))
                     lines.append(f"| {_esc(_stringify(cat))} | {_esc(_stringify(val))} |")
             else:
                 lines.append(f"| {_esc(_unit_header(name, y_label))} |")
