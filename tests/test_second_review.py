@@ -26,3 +26,11 @@ def test_a_hyphen_that_stays_is_not_lost_when_the_word_comes_in_later():
     doc = assembly.assemble_document("d", "f.pdf", "s", pages, None)
     doc["chunks"].append({"chunk_id": "x", "title": None, "content": "Each component is new.", "page": 2, "pages": [2], "keywords": [], "section_type": "other"})
     assert last_look.lost(pages, doc) == []
+
+
+def test_the_answer_names_the_unsure_pages():
+    from app import server
+    from app.pipeline import PipelineResult
+    named = [{"page": 3, "reason": "repeated_text"}]
+    result = PipelineResult(clean_markdown="x", structured_json={}, processing_log={"unsure_pages": named})
+    assert server._build_response(result, True)["processing_log"]["unsure_pages"] == named
