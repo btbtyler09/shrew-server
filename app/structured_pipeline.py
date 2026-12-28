@@ -1671,7 +1671,10 @@ def _stop_without_content(page_results, hires_images) -> None:
     """The last check: raise when no page has text or a picture in the answer, and
     one of them has ink on it. A blank scan is no error. A blank form is no error
     too: the model answered well and found nothing to read. The reader then gets
-    the picture of the page."""
+    the picture of the page. An outage comes first: nobody has looked at the pages,
+    so nobody can say that they are blank."""
+    if page_results and all(not pr["ok"] and (pr.get("model_status") or pr["status"]) == "transport_error" for pr in page_results):
+        raise ModelBackendDownError(f"There is no answer from the model server for any page. {TRY_AGAIN}")
     if not hires_images or not page_results:
         return
     if any(pr["ok"] and (coverage.page_text(pr["data"]).strip() or pr["data"].get("figures")) for pr in page_results):
@@ -1686,8 +1689,6 @@ def _stop_without_content(page_results, hires_images) -> None:
                 pr.update(page_image=True, model_status="no_text")
         return
     kinds = sorted({str(pr.get("model_status") or pr["status"]) for pr in page_results})
-    if kinds == ["transport_error"]:
-        raise ModelBackendDownError(f"There is no answer from the model server for any page. {TRY_AGAIN}")
     if kinds == ["empty_completion"]:
         raise ModelEmptyAnswersError(
             f"{with_ink} of {with_ink} pages that have text or a picture got an empty answer. The model server is up. "
