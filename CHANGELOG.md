@@ -1,13 +1,13 @@
 # Changelog
 
-## v0.6.6 — not released
+## v0.6.6 — 2026-12-29
 
 - **The text comparison opens only the requested pages and has a memory limit.** With `pages`, it also opened the other pages of the PDF. Each page now has the limits of its drawing (`SHREW_PAGE_MAX_MB`, `SHREW_PAGE_MAX_S`).
 - **A comparison that failed is named.** `processing_log.fidelity.not_compared` is then a sentence. Before, the answer looked like that of a scan, which has no text to compare with.
 - **The copy of a Word, PowerPoint or OpenDocument file without its tracked changes needs less memory.** Pictures and other parts go through in small pieces. The size limit of an unpacked file (`SPREADSHEET_MAX_UNCOMPRESSED_MB`) holds here too. A larger file is printed as it is, and `content_cut` names it as before.
 - **A large workbook is ready in about half of the time.** The plain text of a table without joined cells is taken directly from it; before, the server parsed its own HTML again. A workbook with 390 pages of tables needed 26 s and needs 12 s now. The text is the same.
 - **A large workbook is read in a process of its own.** Other requests do not wait for it. The process has limits for memory and time (`SHREW_WORKBOOK_MAX_MB`, 4096, and `SHREW_WORKBOOK_MAX_S`, 1800). A workbook over a limit ends with a sentence that names it. A workbook with less than 5 MB of XML is read as before.
-- **A workbook with more rows than `SPREADSHEET_MAX_ROWS` needs less memory.** The rows after the limit are read and counted, but not kept. The answer is the same as before.
+- **A workbook with more rows than `SPREADSHEET_MAX_ROWS` needs less memory.** The rows after the limit are read and counted, but not kept, and their text does not count for the size limit of all texts. The answer is the same as before.
 - **A formula without a stored result in a cell without attributes gets its mark.** Some programs write such cells. Before, the cell was empty in the text.
 - **LibreOffice has a memory limit** (`SHREW_RASTER_MAX_MB`, 4096). An Office file over it ends with a sentence that names the limit. LibreOffice does not run beside the drawing of another long document.
 - **Pictures of a workbook that cannot be read are named** in `content_cut`. Before, only the log had it.
