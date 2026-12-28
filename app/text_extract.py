@@ -165,8 +165,69 @@ def extract_html(path: str) -> str:
 
 # The largest cell is the largest file. Python's own limit of 131,072 characters stops the whole file.
 csv.field_size_limit(2**31 - 1)
-_MAX_OPEN_QUOTES = 50
 _DECIMAL_COMMA = re.compile(r"\s*[-+]?\d[\d.]*,\d+\s*")
+
+
+def _csv_open_at_end(line: str, sign: str, quoted: bool = False) -> bool:
+    """Is a quoted cell still open at the end of the line? ``quoted``: it was open at its start.
+    The rules are those of Python's csv."""
+    if '"' not in line:
+        return quoted
+    # 0: start of a field, 1: unquoted, 2: quoted, 3: just closed a quote.
+    state = 2 if quoted else 0
+    line = line.rstrip("\r\n")
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if state == 2:
+            if char == '"':
+                if i + 1 < len(line) and line[i + 1] == '"':
+                    i += 2
+                    continue
+                state = 3
+        elif state == 3:
+            state = 0 if char == sign else 1
+        elif state == 0:
+            if char == '"':
+                state = 2
+            elif char != sign:
+                state = 1
+        elif char == sign:
+            state = 0
+        i += 1
+    return state == 2
+
+
+def _csv_parse(lines: list[str], sign: str) -> list[list[str]]:
+    """The rows. A quote that is opened and not closed takes no other rows into its cell:
+    then the signs of this line count as they stand there. Each line is looked at a few times only."""
+    if not any('"' in line for line in lines):
+        return list(csv.reader(lines, delimiter=sign))
+    opens = [_csv_open_at_end(line, sign) for line in lines]
+    close_at = [None] * (len(lines) + 1)
+    next_close = None
+    for i in range(len(lines) - 1, -1, -1):
+        if not _csv_open_at_end(lines[i], sign, True):
+            next_close = i
+        close_at[i] = next_close
+
+    rows, at = [], 0
+    while at < len(lines):
+        end = at + 1 if not opens[at] else (
+            close_at[at + 1] + 1 if close_at[at + 1] is not None else None
+        )
+        if end is not None and end - at > 1:
+            try:
+                list(csv.reader(lines[at:end], delimiter=sign, strict=True))
+            except csv.Error:
+                end = None
+        if end is None:
+            rows.append(next(csv.reader([lines[at]], delimiter=sign, quoting=csv.QUOTE_NONE)))
+            at += 1
+            continue
+        rows.append(next(csv.reader(lines[at:end], delimiter=sign)))
+        at = end
+    return rows
 
 
 def _csv_sign(text: str) -> tuple[str, str]:
@@ -179,49 +240,31 @@ def _csv_sign(text: str) -> tuple[str, str]:
     lines = [line for line in text[:200000].splitlines()[:200] if line.strip()][:100]
 
     def columns(sign: str) -> int:
-        widths = [len(row) for row in csv.reader(lines, delimiter=sign) if row]
+        widths = [len(row) for row in _csv_parse(lines, sign) if row]
         most = max(set(widths), key=widths.count, default=1)
         return most if len(widths) > 1 and widths.count(most) >= 0.9 * len(widths) else 1
 
-    def decimal_commas(sign: str) -> bool:
-        """Every row, also the heading, has the same number of columns; in half of the rows or more
-        a whole cell is a number such as "12,50"; the other commas stand before a space ("Weight, kg")."""
-        rows = [row for row in csv.reader(lines, delimiter=sign) if row]
+    def commas_are_text(sign: str) -> bool:
+        """Every row, also the heading, has the same number of columns, and the heading is not that of a comma file:
+        it has no comma, or only commas before a space ("Weight, kg") while in half of the rows or more a whole
+        cell is a number such as "12,50"."""
+        rows = [row for row in _csv_parse(lines, sign) if row]
         numbers = sum(any(_DECIMAL_COMMA.fullmatch(cell) for cell in row) for row in rows)
-        return len({len(row) for row in rows}) == 1 and 2 * numbers >= len(rows) and all(
-            _DECIMAL_COMMA.fullmatch(cell) or not re.search(r",(?! )", cell) for row in rows for cell in row)
+        heading = " ".join(cell for cell in rows[0] if not _DECIMAL_COMMA.fullmatch(cell))
+        return len({len(row) for row in rows}) == 1 and (
+            "," not in heading or 2 * numbers >= len(rows) and not re.search(r",(?! )", heading))
 
     commas = columns(",")
     for sign in (";", "\t"):
-        if columns(sign) > 1 and (commas == 1 or not re.search(r"(?<!\d),|,(?!\d)", "\n".join(lines)) or decimal_commas(sign)):
+        if columns(sign) > 1 and (commas == 1 or not re.search(r"(?<!\d),|,(?!\d)", "\n".join(lines)) or commas_are_text(sign)):
             return sign, text
     return ",", text
 
 
 def _csv_rows(text: str) -> list[list[str]]:
-    """The rows. A quote that is opened and not closed takes no other rows into its cell:
-    then the signs of this line count as they stand there."""
     sign, text = _csv_sign(text)
     lines = re.findall(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+", text)      # not splitlines: it also cuts at other signs
-    rows, at, broken = [], 0, 0
-    while at < len(lines):
-        reader = csv.reader(lines[at:], delimiter=sign)
-        start = 0
-        for row in reader:
-            end = reader.line_num
-            if end - start > 1 and broken < _MAX_OPEN_QUOTES:
-                try:
-                    list(csv.reader(lines[at + start:at + end], delimiter=sign, strict=True))
-                except csv.Error:
-                    broken += 1
-                    rows += csv.reader([lines[at + start]], delimiter=sign, quoting=csv.QUOTE_NONE)
-                    at += start + 1
-                    break
-            rows.append(row)
-            start = end
-        else:
-            break
-    return rows
+    return _csv_parse(lines, sign)
 
 
 def read_csv(path: str):
