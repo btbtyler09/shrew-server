@@ -40,3 +40,11 @@ def test_many_made_up_tables_have_the_same_text():
         if n % 3 == 0:
             table = html.unescape(table)
         assert assembly.table_flat_text(table, None) == slow(table), repr(table)
+
+
+def test_a_very_large_table_needs_no_memory_for_the_look_at_its_form():
+    import subprocess
+    import sys
+    code = ("import resource, sys; from app import assembly; t = '<table>' + ('<tr>' + '<td>12.5</td>' * 200 + '</tr>') * 5000 + '</table>'; "
+            "m = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024; a = m(); assert assembly._PLAIN_TABLE.fullmatch(t); print(m() - a)")
+    assert int(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout) < 20

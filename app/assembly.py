@@ -105,7 +105,8 @@ def table_flat_text(html: str, caption) -> str:
 
 # A table as cell_pages.table_html writes it: no attribute, no joined cell, no tag in a cell. The parser needs
 # more time for it than the reading of the workbook, and gives the same text.
-_PLAIN_TABLE = re.compile(r"<table>(?:<caption>[^<]*</caption>)?(?:<tr>(?:<td>[^<]*</td>|<th>[^<]*</th>)*</tr>)*</table>")
+# The "+" after a repetition: no way back is kept. With them, a table of 26 MB needs 337 MB more.
+_PLAIN_TABLE = re.compile(r"<table>(?:<caption>[^<]*+</caption>)?(?:<tr>(?:<td>[^<]*+</td>|<th>[^<]*+</th>)*+</tr>)*+</table>")
 _PLAIN_CELL = re.compile(r"<t[dh]>([^<]*)")
 _OTHER_ENTITY = re.compile(r"&(?!(?:amp|lt|gt);)")
 
