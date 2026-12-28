@@ -97,15 +97,30 @@ def table_flat_text(html: str, caption) -> str:
     normalized (collapsed internal runs, stripped). A joined cell keeps its
     places, so that each value stands under its heading.
     """
+    if html and _PLAIN_TABLE.fullmatch(html) and not _OTHER_ENTITY.search(html):
+        rows = [_PLAIN_CELL.findall(row) for row in html.split("<tr>")[1:]]
+        return _joined([[_WS.sub(" ", _unescaped(cell)).strip() for cell in row] for row in rows], caption)
     return _flat_text(_read(html), caption)
 
 
+# A table as cell_pages.table_html writes it: no attribute, no joined cell, no tag in a cell. The parser needs
+# more time for it than the reading of the workbook, and gives the same text.
+_PLAIN_TABLE = re.compile(r"<table>(?:<caption>[^<]*</caption>)?(?:<tr>(?:<td>[^<]*</td>|<th>[^<]*</th>)*</tr>)*</table>")
+_PLAIN_CELL = re.compile(r"<t[dh]>([^<]*)")
+_OTHER_ENTITY = re.compile(r"&(?!(?:amp|lt|gt);)")
+
+
+def _unescaped(text: str) -> str:
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") if "&" in text else text
+
+
 def _flat_text(tree, caption) -> str:
-    lines = []
-    if caption:
-        lines.append(_WS.sub(" ", caption).strip())
-    lines += [" | ".join(texts) for texts, _ in _placed_rows(tree.find_all("tr"))]
-    return "\n".join(lines)
+    return _joined([texts for texts, _ in _placed_rows(tree.find_all("tr"))], caption)
+
+
+def _joined(rows, caption) -> str:
+    lines = [_WS.sub(" ", caption).strip()] if caption else []
+    return "\n".join([*lines, *(" | ".join(texts) for texts in rows)])
 
 
 # The start of a caption: "Figure 1: ...", "Fig. 2-3 ...", "Table 4. ..."
