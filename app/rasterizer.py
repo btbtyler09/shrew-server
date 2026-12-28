@@ -121,7 +121,7 @@ class _PageWatch:
     """What a drawing process has told about its pages, and the limits of the present one."""
 
     def __init__(self):
-        self.page, self.images, self.dims, self.total = None, {}, {}, None
+        self.page, self.images, self.dims, self.total, self.killed = None, {}, {}, None, False
         self.most_mb = min(_limit("SHREW_PAGE_MAX_MB", PAGE_MAX_MB_DEFAULT), _limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT))
         self.most_s = _limit("SHREW_PAGE_MAX_S", PAGE_MAX_S_DEFAULT)
 
@@ -158,14 +158,17 @@ def _wait_for_result(recv, pid: int, timeout: float, watch: _PageWatch | None = 
     """What the process has sent at its end, or None after `timeout`. EOFError: it ended without a word."""
     limit = _limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT)
     step = _LOOK_AT_PAGE_S if watch else _LOOK_AT_MEMORY_S if limit < math.inf else timeout
-    end = time.monotonic() + timeout
+    looked = time.monotonic()
+    end = looked + timeout
     while True:
         if recv.poll(max(0.0, min(step, end - time.monotonic()))):
             message = recv.recv()
             if message[0] != "told":
                 return message
             watch.told(pid, *message[1])
-            continue
+            if time.monotonic() < min(end, looked + step):
+                continue
+        looked = time.monotonic()
         if watch:
             watch.look(pid)
         used = _own_memory_mb(pid)
@@ -254,8 +257,9 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
             except EOFError:
                 # Worker died before sending — native crash (segfault) path.
                 proc.join(5)
-                if watch and watch.page is not None and proc.exitcode == -signal.SIGKILL:
-                    raise _PageStopped from None        # the system had no memory left
+                if watch and watch.total is not None and proc.exitcode == -signal.SIGKILL:
+                    watch.killed = True                 # the system had no memory left
+                    raise _PageStopped from None
                 raise RuntimeError(
                     f"Rasterization crashed (exit code {proc.exitcode}). The document was not converted. Possibly it "
                     "is a malformed PDF. Save the PDF again from its source, then convert the new file.") from None
@@ -864,6 +868,9 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
                                                 watch=watch, timeout=max(1.0, end - time.monotonic()))
         except _PageStopped:
             found, total, sizes, stopped = watch.images, watch.total, watch.dims, watch.page
+            if stopped is None:                     # killed between two pages: go on after the last one
+                following = max(watch.dims, default=pages[0] - 1) + 1
+                stopped = following if following <= (pages[1] or total) else None
         images.update({n: (Path(d), Path(h)) for n, (d, h) in found.items()})
         dims.update(sizes)
         return stopped, total, watch
@@ -873,10 +880,10 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
             stopped, total, watch = draw(low_dpi, high_dpi, (first, None))
             if stopped is None:
                 break
-            alone = stopped == first or draw(low_dpi, high_dpi, (stopped, stopped))[0] is not None
+            alone = stopped == first and not watch.killed or draw(low_dpi, high_dpi, (stopped, stopped))[0] is not None
             if alone:
                 floor = min(_LOWEST_DPI, high_dpi)
-                advised = _advised_dpi(pdf_path, stopped, high_dpi, watch)
+                advised = _advised_dpi(pdf_path, stopped, high_dpi, watch, end)
                 for dpi in dict.fromkeys((advised or floor, floor)):
                     if draw(min(low_dpi, dpi), dpi, (stopped, stopped))[0] is None:
                         notes.append(drawn_smaller(stopped, dpi, high_dpi))
@@ -896,10 +903,11 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
     return PageImages(sorted(images.items()), sorted(notes, key=lambda note: note["page"])), total, dict(sorted(dims.items()))
 
 
-def _advised_dpi(pdf_path: str, page: int, dpi: int, watch: _PageWatch) -> int | None:
+def _advised_dpi(pdf_path: str, page: int, dpi: int, watch: _PageWatch, end: float) -> int | None:
     """The largest dpi at which the page stays below the limits, or None when nobody can say it."""
     try:
-        return _run_isolated("_cost_worker", pdf_path, page, dpi, watch.most_mb, watch.most_s, timeout=15.0)
+        return _run_isolated("_cost_worker", pdf_path, page, dpi, watch.most_mb, watch.most_s,
+                             timeout=min(15.0, max(1.0, end - time.monotonic())))
     except RuntimeError as e:
         logger.warning("page %d: no estimate of its cost: %s", page, str(e).splitlines()[0])
         return None
@@ -1019,6 +1027,7 @@ def _raster_worker(
             finally:
                 page.close()
             _tell("done", page_no, dims[page_no], result[page_no])
+            _test_kill(f"{page_no}.5")
         return result, total_pages, dims
     finally:
         doc.close()
@@ -1030,8 +1039,13 @@ def _test_faults(page_no: int, kept: list) -> None:
         with open(os.environ["SHREW_RASTER_TEST_LOG"], "a") as f:
             f.write(f"{page_no}\n")
     kept.append(b"x" * (int(os.environ.get("SHREW_RASTER_TEST_KEEP_MB", 0)) * 2 ** 20))
+    _test_kill(str(page_no))
+
+
+def _test_kill(place: str) -> None:
+    """For tests only. "2": while page 2 is drawn. "2.5": between the pages 2 and 3."""
     page, _, once = os.environ.get("SHREW_RASTER_TEST_KILL", "").partition(" ")
-    if page == str(page_no) and not os.path.exists(once):
+    if page == place and not os.path.exists(once):
         open(once, "w").close()
         time.sleep(0.2)                 # what was told is read
         os.kill(os.getpid(), signal.SIGKILL)

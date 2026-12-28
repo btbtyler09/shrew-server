@@ -604,16 +604,16 @@ def _points(wb, source, last_rows: dict[str, dict[int, int]]) -> int:
             for (r, c), cell in getattr(wb[name], "_cells", {}).items():
                 if cell.value is not None and r > last.get(c, 0):
                     last[c] = r
-        points = []
-        for c, r in last_rows[name].items():
-            if not c1 <= c <= c2:
-                continue
-            if r > r2:                  # below the chart; its own last value is mostly in its last row
-                cells = getattr(wb[name], "_cells", {})
-                r = next((row for row in range(r2, r1 - 1, -1) if (row, c) in cells and cells[row, c].value is not None), 0)
-            if r1 <= r <= r2:
-                points.append((r - r1) * (c2 - c1 + 1) + c - c1 + 1)
-        return max(points, default=0)
+        last = {c: r for c, r in last_rows[name].items() if c1 <= c <= c2}
+        below = {c for c, r in last.items() if r > r2}
+        if below:                       # a value below the chart: find the last one inside
+            last |= dict.fromkeys(below, 0)
+            for (r, c), cell in getattr(wb[name], "_cells", {}).items():
+                if c in below and last[c] < r <= r2 and cell.value is not None:
+                    last[c] = r
+        points = max(((r - r1) * (c2 - c1 + 1) + c - c1 + 1 for c, r in last.items() if r >= r1), default=0)
+        if points:
+            return points               # else the copy in the chart counts
     stored = [getattr(ref, "numCache", None) or getattr(ref, "strCache", None), getattr(source, "numLit", None),
               getattr(source, "strLit", None)]
     levels = getattr(getattr(source, "multiLvlStrRef", None), "multiLvlStrCache", None)
@@ -628,7 +628,9 @@ def _series_name(wb, series, default: str) -> str:
             return default
         str_ref = getattr(tx, "strRef", None)
         if str_ref is not None and getattr(str_ref, "f", None):
-            vals = _resolve_values(wb, str_ref.f) or _stored_copy(str_ref.strCache)
+            vals = _resolve_values(wb, str_ref.f)
+            if vals is None or not _has_values(vals):
+                vals = _with_cache(vals, _stored_copy(str_ref.strCache))
             if vals and vals[0] is not None:
                 return _stringify(vals[0])
         v = getattr(tx, "v", None)
@@ -646,6 +648,17 @@ def _stored_copy(data, number=lambda v: v) -> list[Any] | None:
         return None
     size = min(max(getattr(data, "ptCount", None) or 0, max(points) + 1), SPREADSHEET_MAX_ROWS)
     return [number(points[i]) if i in points else None for i in range(size)]
+
+
+def _has_values(values) -> bool:
+    return any(_stringify(value).strip() for value in values or ())
+
+
+def _with_cache(values, cached):
+    """Use the chart copy for missing or empty cells, never over real cell values."""
+    if values is None or not _has_values(values) and _has_values(cached):
+        return cached
+    return values
 
 
 def _date(value, epoch=WINDOWS_EPOCH):
@@ -707,8 +720,9 @@ def _source_values(wb, source, room: int) -> tuple[list[Any] | None, str | None]
         if ref is not None:
             values = _resolve_values(wb, ref.f) if ref.f else None
             stored = getattr(ref, copy, None)
-            if values is None:
-                values = _numbers(stored, wb.epoch) if name == "numRef" else _stored_copy(stored)
+            if values is None or not _has_values(values):
+                cached = _numbers(stored, wb.epoch) if name == "numRef" else _stored_copy(stored)
+                values = _with_cache(values, cached)
             return values, ref.f
     levels = getattr(source, "multiLvlStrRef", None)
     if levels is not None and levels.multiLvlStrCache is not None:

@@ -137,14 +137,14 @@ def rows_narrower_than_head(html) -> bool | None:
 
 # "3. Do not open it", "4.2 INSTALLATION", "4.2 OIL PUMP", "4.2 In service": a new step or section.
 # "4.2 bar", "155 MPa", "150.5 PSIG", "4.2 In wide" and "4.2 GPM MINIMUM FLOW" are values. "4.2 In" can be both.
-_UP = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĚĞĢĪĮİĶĹĻĽŁŃŅŇŐŒŔŘŚŞŠŢŤŪŮŰŲŹŻŽȘȚẞΑ-ΡΣ-ΫА-ЯЁЄІЇҐ"        # without Ω, the unit
+_UP = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĚĞĢĪĮİĶĹĻĽŁŃŅŇŐŒŔŘŚŞŠŢŤŪŮŰŲŹŻŽȘȚẞΑ-ΡΣ-ΨΪΫА-ЯЁЄІЇҐ"        # without Ω, the unit
 _LOW = "a-zß-öø-ÿāăąćčďđēėęěğģīįıķĺļľłńņňőœŕřśşšţťūůűųźżžșțα-ώа-яёєіїґ"
 _NUMBERED_START = re.compile(
     rf"\s*(?:(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?:[{_UP}][{_LOW}]{{2}}|"
     rf"(?!(?:PSI[AGD]|K?PA[AG]|M?BAR[AG]?|[SA]CF[MHD]|MMSCFD?|MMBTU|BTUH?|INCH(?:ES)?|FEET|HOURS?|TIMES|PERCENT|ÅNGSTRÖM|VOLTS?|AMPS|AMPERES?|WATTS?|OHMS?|GALLONS?|LIT(?:ER|RE)S?|"
     rf"MET(?:ER|RE)S?(?! AND)|MILES?|YARDS?|POUNDS?|OUNCES?|GRAMS?|TONN?ES?|NEWTONS?|DEGREES?|SECONDS?|MINUTES?|DAYS|WEEKS?|MONTHS?|YEARS?)\b)[{_UP}]{{4,}})"
     rf"|\d+[.)]\s+(?:[{_UP}][{_LOW}] [{_LOW}]{{2}}|[{_UP}]{{2,}} [{_UP}]{{2,}})"
-    rf"|\d+(?:\.\d+)+\.?\s+(?!(?:Pa|Hz|Nm|Mm|Cm|Km|Kg|Lb|Ft|Kw|Kv|Ma|Ah|Wh|Db|Oz|Sq|Cu)\b|In (?:per|and|or|of|on|by|to|at|for|from|max|min|dia|wide|long|"
+    rf"|\d+(?:\.\d+)+\.?\s+(?!(?:Pa|Hz|Nm|Mm|Cm|Km|Kg|Lb|Ft|Kw|Kv|Ma|Ah|Wh|Db|Oz|Sq|Cu)\b|In (?:per|and|or|of|on|by|to|at|for|from|max|min|dia|diameter|radius|length|width|height|depth|thickness|wide|long|"
     rf"high|deep|thick|apart|above|below|each|square)\b)[{_UP}][{_LOW}] [{_LOW}]{{2}}"
     r"|\d+(?:\.\d+)+\.?\s+(?!(?:[GKMH]?PA|PSI|M?BAR|[GRLBKF]?PM|[GCB]P[HD]|CF[MH]|[KM]?WH?|HP|[KM]?V[AD]?C?|M?AMP|[CKM]?M|KG|LBS?|FT|IN|NM|K?N|"
     r"[KMG]?HZ|SEC|MIN|HRS?|DAY|PP[MB]|TONS?|DEG|DN|MAX|DIA|QTY|SQ|CU|TO|AT|OF|OR|AND|BY|ON|IS|ARE|FOR|PER|NOT)\b)"

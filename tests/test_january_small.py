@@ -1,4 +1,7 @@
 """Charts, transparent pictures, and the overlap of two sections."""
+import time
+from types import SimpleNamespace
+
 import pytest
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
@@ -119,3 +122,46 @@ def test_an_overlap_that_is_not_an_exact_prefix_does_not_lose_text(monkeypatch):
         sections[1], False, sections[0]["content"], 2, _BrokenClient(),
         pipeline=structured.load_chunk_pipeline())
     assert chunks[0]["content"] == "new unique text"
+
+
+def test_a_sparse_chart_range_is_not_scanned_for_every_column():
+    cells = {(1000000, column): SimpleNamespace(value=column) for column in range(1, 100)}
+    cells[500000, 100] = SimpleNamespace(value=100)
+    sheet = SimpleNamespace(_cells=cells)
+
+    class Book:
+        sheetnames = ["Data"]
+
+        def __getitem__(self, name):
+            return sheet
+
+    source = SimpleNamespace(numRef=SimpleNamespace(f="Data!$A$1:$CV$500000"), strRef=None)
+    last = {"Data": {**{column: 1000000 for column in range(1, 100)}, 100: 500000}}
+    started = time.monotonic()
+    points = se._points(Book(), source, last)
+    elapsed = time.monotonic() - started
+    assert points == 50000000
+    assert elapsed < 1
+
+
+def test_each_later_section_removes_only_its_own_overlap_on_fallback(monkeypatch):
+    class BrokenClient:
+        model = "made-up-model"
+
+        def simple_completion(self, *args, **kwargs):
+            raise ValueError("the model is unavailable")
+
+    monkeypatch.setattr(structured, "_approx_tokens", lambda text: len(text))
+    paragraphs = [letter * 400 for letter in "abcdef"]
+    sections = structured._section_document("\n\n".join(paragraphs), max_tokens=1500, overlap_tokens=1000)
+    assert [section["content"] for section in sections] == [
+        "\n\n".join(paragraphs[i:i + 3]) for i in range(4)]
+    assert [section["overlap"] for section in sections] == [
+        "", "\n\n".join(paragraphs[1:3]), "\n\n".join(paragraphs[2:4]), "\n\n".join(paragraphs[3:5])]
+    fallbacks = []
+    for index, section in enumerate(sections):
+        chunks, _, _ = structured.chunk_one_section(
+            section, index == 0, None, index + 1, BrokenClient(),
+            pipeline=structured.load_chunk_pipeline())
+        fallbacks.extend(chunk["content"] for chunk in chunks)
+    assert fallbacks == ["\n\n".join(paragraphs[:3]), *paragraphs[3:]]

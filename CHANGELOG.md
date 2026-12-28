@@ -11,6 +11,7 @@
 - **A name such as "Smith,John" is not cut in a file with semicolons or tabs.** When the heading has no comma, the commas in the rows are text.
 - **`/health` does not say "ok" without a model name.** When `VLM_MODEL` is not set and the model server has not told its name, `vlm` stands in `unavailable`. The name is asked for once for all requests that wait; before, each one took a place of its own. When the model server does not have the model, all waiting requests get this sentence, not only the first.
 - **No false note about a cut chart.** A note far below the data of a chart counted as a point of it, and `chart_points` was named as cut.
+- **A chart whose cells are empty has its values.** An Excel file keeps a copy of the values in the chart. It is used now when the cells of the chart are empty; before, only when their sheet was missing.
 - **A large grey picture with transparency needs less memory.** It stays grey until it is made smaller, as other grey pictures do. The result is the same.
 - **When the model does not answer for a section, its text stands in the answer once.** Before, the end of the section before it stood there a second time.
 

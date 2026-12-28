@@ -42,7 +42,7 @@ def test_two_paragraphs_side_by_side():
 
 LABELS = [["PUMP P-101"], ["SECTION A-A"], ["NOTE 3"], ["120.5 MM"], ["DRAWING NO. 47"], ["PROJECT ALPHA REV. 4", "SHEET 2 OF 9"],
           ["MAIN COOLING WATER SUPPLY LINE TO THE PUMP HOUSE"],             # a long label has no full stop
-          ["PUMP HOUSE.", "VALVE PIT."], ["ПЛАН НАСОСНОЙ", "РАЗРЕЗ А-А"], ["泵房", "主阀门"], ["警告：关闭阀门。"]]
+          ["PUMP HOUSE, VALVE PIT, TANK FARM, ETC.", "PUMP P-101"], ["PUMP HOUSE.", "VALVE PIT."], ["ПЛАН НАСОСНОЙ", "РАЗРЕЗ А-А"], ["泵房", "主阀门"], ["警告：关闭阀门。"]]
 
 
 @pytest.mark.parametrize("rows", LABELS, ids=lambda rows: rows[0])

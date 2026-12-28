@@ -117,15 +117,16 @@ def test_the_sentence_names_only_the_limits_that_are_set(monkeypatch, mb, s, sen
     assert sentence in rasterizer._not_drawn(3, rasterizer._PageWatch(), 72)["note"]
 
 
-def test_a_process_that_is_killed_from_outside_loses_no_page(tmp_path, monkeypatch):
+@pytest.mark.parametrize("place,times", [("4", [1, 1, 1, 2, 1, 1, 1]), ("3.5", [1] * 7), ("1.5", [1] * 7), ("7.5", [1] * 7), ("1", [2] + [1] * 6)])
+def test_a_process_that_is_killed_from_outside_loses_no_page(tmp_path, monkeypatch, place, times):
     """The system stops a process when the container has no memory left. The pages before it are drawn once."""
     path = pdf(tmp_path / "b.pdf", *[NORMAL] * 7)
-    monkeypatch.setenv("SHREW_RASTER_TEST_KILL", f"4 {tmp_path / 'killed'}")       # one time, at page 4
+    monkeypatch.setenv("SHREW_RASTER_TEST_KILL", f"{place} {tmp_path / 'killed'}")       # one time
     monkeypatch.setenv("SHREW_RASTER_TEST_LOG", str(tmp_path / "drawn"))
     images, total, _ = rasterizer.prepare_pages(path, str(tmp_path / "b"))
     assert (tmp_path / "killed").exists() and sorted(images) == list(range(1, 8)) and images.notes == []
     drawn = (tmp_path / "drawn").read_text().split()
-    assert [drawn.count(str(n)) for n in range(1, 8)] == [1, 1, 1, 2, 1, 1, 1]
+    assert [drawn.count(str(n)) for n in range(1, 8)] == times
 
 
 def test_the_drawing_ends_when_the_server_process_is_killed(tmp_path):
@@ -187,6 +188,40 @@ def test_a_very_large_sheet_is_named_when_the_size_of_the_picture_lowers_the_dpi
     (0, "Page 7 was drawn at less than 1 dpi, because it needs too much memory or time at 200 dpi. Small text on it can be unreadable.")])
 def test_the_sentence_for_a_smaller_page(dpi, sentence):
     assert rasterizer.drawn_smaller(7, dpi, 200) == {"page": 7, "dpi": dpi, "note": sentence}
+
+
+def test_told_messages_cannot_starve_the_deadline(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(rasterizer.time, "monotonic", lambda: clock[0])
+
+    class Pipe:
+        def __init__(self):
+            self.messages = [("told", ("drawing", 1)), ("told", ("drawing", 2))]
+            self.late = ("ok", "late")
+            self.calls = 0
+
+        def poll(self, timeout):
+            if not self.messages and clock[0] >= 1.1:
+                self.messages.append(self.late)
+            return bool(self.messages)
+
+        def recv(self):
+            self.calls += 1
+            clock[0] += 0.6
+            return self.messages.pop(0)
+
+    pipe = Pipe()
+    assert rasterizer._wait_for_result(pipe, 1, 1.0, rasterizer._PageWatch()) is None
+    assert pipe.calls == 2
+
+
+def test_consecutive_heavy_pages_each_get_a_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHREW_PAGE_MAX_MB", "250")
+    path = pdf(tmp_path / "heavy.pdf", NORMAL, PICTURES, PICTURES, NORMAL)
+    images, total, _ = rasterizer.prepare_pages(path, str(tmp_path / "out"))
+    assert total == 4
+    assert list(images) == [1, 4]
+    assert [note["page"] for note in images.notes] == [2, 3]
 
 
 # ---- the whole way, with a stand-in for the model

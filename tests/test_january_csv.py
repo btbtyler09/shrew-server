@@ -92,3 +92,16 @@ def test_quotes_that_stay_open_over_many_lines_take_no_long_time():
     started = time.monotonic()
     assert len(text_extract._csv_rows("Part,Size\n" + '"a","b\n' * 30000)) == 30001
     assert time.monotonic() - started < 10
+
+
+def test_a_quote_that_opens_again_in_each_line_takes_no_long_time():
+    from app import text_extract
+    started = time.monotonic()
+    assert len(text_extract._csv_rows("Part,Size\n" + 'a","\n' * 30000 + 'x"y\n')) == 30002      # the last line breaks all of them
+    assert time.monotonic() - started < 10
+
+
+def test_a_blank_line_in_a_cell_stays_in_it():
+    from app import text_extract
+    assert text_extract._csv_rows('Key;Note\nAlpha;"first\n\nsecond"\nBeta;plain\n') == [
+        ["Key", "Note"], ["Alpha", "first\n\nsecond"], ["Beta", "plain"]]

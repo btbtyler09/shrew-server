@@ -313,6 +313,7 @@ _SMALL_WORD = re.compile(r"(?<![^\W\d_])[a-z]{3,}(?![^\W\d_])")
 _ANY_WORD = re.compile(r"[^\W\d_]{2,}")
 _NO_SPACES = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")     # Chinese and Japanese: some two signs are a word
 _SENTENCE_END = re.compile(r"(?:[^\W\d_]{2}|[)\]\"'”»])\s*[.!?…؟]\s*$|[。！？]\s*$")
+_SHORT_FORM_END = re.compile(r"\b(?:etc|inc|ltd|corp|co|no|nos|rev|typ|approx|max|min|dia|dwg|sht|fig|qty|elev?|ref|spec|vol|hwy|st|ave)\s*\.\s*$", re.I)
 _LINE_WORDS, _BLOCK_WORDS, _NEXT_LINE = 5, 8, 40
 
 
@@ -338,7 +339,8 @@ def _sentences(lines: list[dict]) -> set[int]:
         texts = [lines[i]["text"] for i in block]
         size = [len(_ANY_WORD.findall(_NO_SPACES.sub(" ", text))) + len(_NO_SPACES.findall(text)) / 2 for text in texts]
         full = size[:-1] or size                    # the last line of a paragraph can be short
-        if sum(size) >= _BLOCK_WORDS and sum(full) >= _LINE_WORDS * len(full) and any(map(_SENTENCE_END.search, texts)):
+        if sum(size) >= _BLOCK_WORDS and sum(full) >= _LINE_WORDS * len(full) and any(
+                _SENTENCE_END.search(text) and not _SHORT_FORM_END.search(text) for text in texts):
             found.update(block)
     return found
 

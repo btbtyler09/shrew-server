@@ -56,6 +56,8 @@ def _chunk(page, content, title="T"):
     ("The battery must give", "4.5 VOLTS at all times.", True),
     ("The tank has a volume of", "2.5 GALLONS.", True),
     ("Repeat the test after", "2.5 MINUTES.", True),
+    ("The rod measures", "4.2 In diameter, with a smooth surface.", True),
+    ("The resistance is", "4.2 MΩ BETWEEN THE TWO WIRES.", True),
     ("Approved by: J. Doe", "4.5 VOLTAGE TEST", False),
     ("Approved by: J. Doe", "4.5 METERING PUMPS", False),
     ("Approved by: J. Doe", "4.5 METERS AND GAUGES", False),

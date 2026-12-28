@@ -204,30 +204,32 @@ def _csv_parse(lines: list[str], sign: str) -> list[list[str]]:
     if not any('"' in line for line in lines):
         return list(csv.reader(lines, delimiter=sign))
     opens = [_csv_open_at_end(line, sign) for line in lines]
-    close_at = [None] * (len(lines) + 1)
-    next_close = None
+    stays = [_csv_open_at_end(line, sign, True) for line in lines]      # a cell that is open before the line is so after it
+    # The line that ends a cell which is open before line i. None: no line does, or a sign follows its quote.
+    closes: list[int | None] = [None] * (len(lines) + 1)
     for i in range(len(lines) - 1, -1, -1):
-        if not _csv_open_at_end(lines[i], sign, True):
-            next_close = i
-        close_at[i] = next_close
+        if opens[i - 1] or stays[i - 1]:
+            sound = _csv_sound('"' + lines[i] + ('"' if stays[i] else ""), sign)
+            closes[i] = None if not sound else closes[i + 1] if stays[i] else i
 
     rows, at = [], 0
     while at < len(lines):
-        end = at + 1 if not opens[at] else (
-            close_at[at + 1] + 1 if close_at[at + 1] is not None else None
-        )
-        if end is not None and end - at > 1:
-            try:
-                list(csv.reader(lines[at:end], delimiter=sign, strict=True))
-            except csv.Error:
-                end = None
+        end = at if not opens[at] else closes[at + 1] if _csv_sound(lines[at] + '"', sign) else None
         if end is None:
             rows.append(next(csv.reader([lines[at]], delimiter=sign, quoting=csv.QUOTE_NONE)))
             at += 1
-            continue
-        rows.append(next(csv.reader(lines[at:end], delimiter=sign)))
-        at = end
+        else:
+            rows.append(next(csv.reader(lines[at:end + 1], delimiter=sign)))
+            at = end + 1
     return rows
+
+
+def _csv_sound(line: str, sign: str) -> bool:
+    try:
+        list(csv.reader([line], delimiter=sign, strict=True))
+        return True
+    except csv.Error:
+        return False
 
 
 def _csv_sign(text: str) -> tuple[str, str]:
