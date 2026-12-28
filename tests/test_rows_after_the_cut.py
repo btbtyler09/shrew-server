@@ -511,6 +511,29 @@ def test_the_cells_are_kept_only_when_they_are_necessary(make, expected, tmp_pat
     assert ways == expected
 
 
+@pytest.mark.parametrize("text_at_the_end, expected", [(False, [0]), (True, [0, None])])
+def test_a_long_tail_of_empty_cells_with_a_format(text_at_the_end, expected, tmp_path, monkeypatch):
+    book, sheet = _book()
+    for r in range(8, 41):
+        for c in range(1, 5):
+            sheet.cell(r, c).value = None
+            sheet.cell(r, c).number_format = "0.0%"
+    if text_at_the_end:
+        sheet["B40"] = "Last pump"
+    path, ways = _save(book, tmp_path), _ways(monkeypatch)
+    monkeypatch.setattr(se, "EMPTY_CELLS_IN_A_ROW", 10)
+    limited = se._read_sheets(path, "a.xlsx")
+    assert ways == expected and limited == se._read_sheets(path, "a.xlsx", whole=True)
+    assert len(limited[0].rows) == 7 + text_at_the_end
+
+
+def test_a_formula_in_a_cell_without_attributes_gets_its_mark(tmp_path):
+    book, _ = _book()
+    path = _save(book, tmp_path, lambda xml: _replace_rows(xml, [b"<row><c><f>A1+1</f></c><c><v>5</v></c></row>"]))
+    sheet, = se._read_sheets(path, "a.xlsx")
+    assert sheet.rows == [["[no stored value: =A1+1]", "5"]] and _cut(sheet, "formula_values")["total"] == 1
+
+
 def test_notes_and_links_after_the_cut(tmp_path, monkeypatch):
     """They make a new cell where the cell of the file was left out: it must not take the place of that one."""
     book, sheet = _book(columns=2, numeric=True)
@@ -534,6 +557,7 @@ def test_random_workbooks(seed, tmp_path, monkeypatch):
     path = random_book(random.Random(seed), tmp_path)
     monkeypatch.setattr(se, "SPREADSHEET_MAX_ROWS", 10)
     monkeypatch.setattr(se, "ROWS_AFTER_THE_CUT", 0)
+    monkeypatch.setattr(se, "EMPTY_CELLS_IN_A_ROW", 5 if seed % 2 else 1000)
     assert se._read_sheets(path, "a.xlsx") == se._read_sheets(path, "a.xlsx", whole=True)
 
 

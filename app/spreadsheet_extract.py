@@ -78,6 +78,8 @@ def _usual_names(path: str):
 
 # Rows after the row limit whose cells are kept, for a chart that begins below a title.
 ROWS_AFTER_THE_CUT = 1000
+# So many cells without a text, one after the other: a tail of the sheet that has only a format. Its cells are not kept.
+EMPTY_CELLS_IN_A_ROW = 100_000
 
 
 class _LateRow(NamedTuple):
@@ -99,16 +101,24 @@ class _Cells(dict):
         self.made: set[tuple[int, int]] = set()     # cells that are not in the file, for a link or a note
         self.strange = False            # rows or cells twice, or not in their order: the sheet must be read as a whole
         self._rows: set[int] = set()
+        self._empty = self._highest = 0
         self._same: dict[_LateRow, _LateRow] = {}
         self._row, self._parts = 0, ([], [], [], [])
 
     def __setitem__(self, place, cell):
         """Only the reader of the file comes here, cell after cell. All others use ``put``."""
         r, c = place
-        if self.last is None and r not in self._rows and (self.mark(place, cell) or _cell_text(cell).strip()):
-            self._rows.add(r)
-            if len(self._rows) >= SPREADSHEET_MAX_ROWS:
-                self.last = max(self._rows) + ROWS_AFTER_THE_CUT
+        if self.last is None and r not in self._rows:
+            self._highest = max(self._highest, r)
+            if self.mark(place, cell) or _cell_text(cell).strip():
+                self._rows.add(r)
+                self._empty = 0
+                if len(self._rows) >= SPREADSHEET_MAX_ROWS:
+                    self.last = self._highest + ROWS_AFTER_THE_CUT
+            else:
+                self._empty += 1
+                if self._empty >= EMPTY_CELLS_IN_A_ROW:
+                    self.last = self._highest
         if self.last is None or r <= self.last:
             self.strange |= self._row > 0
             return self.put(place, cell)
@@ -611,7 +621,7 @@ def markdown_table(rows: list[list[str]]) -> str:
     return "\n".join(lines)
 
 
-_XML_CELL, _XML_CELL_END = re.compile(rb"<(?:\w+:)?c\s([^<>]*)(?<!/)>"), re.compile(rb"</(?:\w+:)?c>")
+_XML_CELL, _XML_CELL_END = re.compile(rb"<(?:\w+:)?c(?:\s([^<>]*))?(?<!/)>"), re.compile(rb"</(?:\w+:)?c>")
 _XML_FORMULA = re.compile(rb"<(?:\w+:)?f[\s/>]")
 _XML_SHARED = re.compile(rb"<(?:\w+:)?f\s([^<>]*)>([^<]*)")
 _XML_SHARED_NUMBER = re.compile(rb"""\bsi\s*=\s*["'](\d+)""")
@@ -638,7 +648,7 @@ def _has_formula_without_value(path: str) -> bool:
                 if end is None:
                     break
                 cell = data[m.end():end.start()]
-                if _XML_FORMULA.search(cell) and not _XML_VALUE.search(cell) and b't="str"' not in m[1]:
+                if _XML_FORMULA.search(cell) and not _XML_VALUE.search(cell) and b't="str"' not in (m[1] or b""):
                     return True
     return False
 
