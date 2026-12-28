@@ -242,13 +242,13 @@ def _add_formulas_beside(found: list[dict]) -> None:
             line["sure"] = True
 
 
-def _is_lost_sentence(index: PageIndex, line: str) -> bool:
+def _is_lost_sentence(index: PageIndex, line: str, sentence: bool) -> bool:
     """A sentence whose words are all in the page, but nowhere close together:
     they belong to other sentences. A date or a name in another form leaves most
     words close together. A line across the cells of a table does not, so a line
     whose words are in a table is never sure."""
     parts = words(line)
-    if len(parts) < 10 or len(_SMALL_WORD.findall(line)) < 4 or line.count("|") > 1:
+    if len(parts) < 10 or not sentence or line.count("|") > 1:
         return False
     if sum(w in index.table_words for w in parts) >= 0.7 * len(parts):
         return False
@@ -310,10 +310,43 @@ _FIGURE_EDGE = 10           # how far a label may stand outside the box, 0-1000
 _SMALL_WORD = re.compile(r"(?<![^\W\d_])[a-z]{3,}(?![^\W\d_])")
 
 
-def _is_label(line: dict, boxes: list) -> bool:
+_ANY_WORD = re.compile(r"[^\W\d_]{2,}")
+_NO_SPACES = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")     # Chinese and Japanese: some two signs are a word
+_SENTENCE_END = re.compile(r"(?:[^\W\d_]{2}|[)\]\"'”»])\s*[.!?…؟]\s*$|[。！？]\s*$")
+_LINE_WORDS, _BLOCK_WORDS, _NEXT_LINE = 5, 8, 40
+
+
+def _sentences(lines: list[dict]) -> set[int]:
+    """The places of the lines that are sentences or a part of one. Four words in small letters are enough.
+    In CAPITALS, and in a script without small letters, a label looks the same as a sentence. There the lines
+    directly below each other count together: they are full of words, and one of them ends as a sentence does."""
+    found = {i for i, line in enumerate(lines) if len(_SMALL_WORD.findall(line["text"])) >= 4}
+    done, blocks = [], []                           # blocks: those that the next line can belong to, one for each column
+    for i in sorted((i for i, line in enumerate(lines) if i not in found and line.get("at") and line["kind"] != "hidden"),
+                    key=lambda i: lines[i]["at"][1]):
+        x0, y0, x1, _ = lines[i]["at"]
+        done += [block for block in blocks if y0 - lines[block[-1]]["at"][1] > _NEXT_LINE]
+        blocks = [block for block in blocks if y0 - lines[block[-1]]["at"][1] <= _NEXT_LINE]
+        for block in blocks:
+            left, above, right, _ = lines[block[-1]]["at"]
+            if y0 - above > 4 and (abs(x0 - left) <= _FIGURE_EDGE or abs(x0 + x1 - left - right) <= 2 * _FIGURE_EDGE):
+                block.append(i)
+                break
+        else:
+            blocks.append([i])
+    for block in done + blocks:
+        texts = [lines[i]["text"] for i in block]
+        size = [len(_ANY_WORD.findall(_NO_SPACES.sub(" ", text))) + len(_NO_SPACES.findall(text)) / 2 for text in texts]
+        full = size[:-1] or size                    # the last line of a paragraph can be short
+        if sum(size) >= _BLOCK_WORDS and sum(full) >= _LINE_WORDS * len(full) and any(map(_SENTENCE_END.search, texts)):
+            found.update(block)
+    return found
+
+
+def _is_label(line: dict, boxes: list, sentence: bool) -> bool:
     """A line that starts and ends in a figure, and is no sentence. A sentence
     counts as text there too: the model can call a page of text a picture."""
-    return len(_SMALL_WORD.findall(line["text"])) < 4 and any(_inside(line, box) for box in boxes)
+    return not sentence and any(_inside(line, box) for box in boxes)
 
 
 def _inside(line: dict, box, e: int = _FIGURE_EDGE) -> bool:
@@ -383,7 +416,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer, [line["text"] for line in lines])
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
     found, labels, seen, size, gone, written = [], [], set(), 0, 0, None
-    in_table, lost_rows = set(), {}
+    in_table, lost_rows, sentences = set(), {}, _sentences(lines)
     for table in _tables_called_figures(lines, data.get("figures") or []):
         in_table.update(i for row in table for i in row)
         texts = [" ".join(lines[i]["text"] for i in row) for row in table]
@@ -401,7 +434,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
             kind = "once"
         # In the box of a figure it is a label, also in the place of a header: the tags of
         # two drawings look like a running line, and the title of a drawing stands at its edge.
-        inside = at not in in_table and _is_label(line, boxes)
+        inside = at not in in_table and _is_label(line, boxes, at in sentences)
         edge = kind == "margin" and inside
         # Each text once, but a label does not hide a lost line with the same text.
         label = edge or inside and not (only_picture and kind != "white")
@@ -424,7 +457,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
             elif state != PRESENT:
                 found.append({"text": text, "sure": True, "at": at})
             continue
-        if kind == "body" and (not only_picture or len(_SMALL_WORD.findall(text)) >= 4):
+        if kind == "body" and (not only_picture or at in sentences):
             size += len(text)
             gone += len(text) if state != PRESENT else 0
         if state == PRESENT and (other_unit or numbers):        # the model "corrected" the author: only the reader can decide
@@ -432,7 +465,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
                           **({"numbers": numbers} if numbers else {})})
         elif state != PRESENT:
             formula = not only_picture and bool(_FORMULA.search(text))
-            lost = _has_lost_number(index, compare) if formula else state == MISSING or _is_lost_sentence(index, compare)
+            lost = _has_lost_number(index, compare) if formula else state == MISSING or _is_lost_sentence(index, compare, at in sentences)
             sound = not line.get("scrambled") and (kind == "body" or only_picture and kind == "once")
             found.append({"text": text, "sure": sound and (only_picture or lost), "at": at, "formula": formula and sound,
                           **({"numbers": numbers} if numbers else {})})
@@ -440,8 +473,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     for line in found:
         line.pop("only_numbers", None)
     _add_formulas_beside(found)
-    sentences = sum(line["kind"] == "body" and len(_SMALL_WORD.findall(line["text"])) >= 4 for line in lines)
-    counts = backed or not picture or sentences >= _NO_STAMP
+    counts = backed or not picture or sum(lines[i]["kind"] == "body" for i in sentences) >= _NO_STAMP
     return PageCheck(True, found, gone / size if size and counts else 0.0, labels, not no_points)
 
 
@@ -493,6 +525,6 @@ def own_text(lines: list[dict]) -> str:
     """The text of the file for a page that the model failed on. A running header
     or footer is left out, but not on a page without a sentence: on a drawing it
     is the title line."""
-    drawing = not any(line["kind"] == "body" and len(_SMALL_WORD.findall(line["text"])) >= 4 for line in lines)
+    drawing = not any(lines[i]["kind"] == "body" for i in _sentences(lines))
     return "\n".join(line["text"] for line in lines if line["kind"] in ("body", "once")
                      or drawing and line["kind"] == "margin" and not _PAGE_NUMBER.search(line["text"]))
