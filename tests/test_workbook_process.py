@@ -101,7 +101,7 @@ def test_an_error_keeps_its_kind_and_its_sentence(tmp_path, monkeypatch):
     here = pytest.raises(RuntimeError, se._read_sheets, str(tmp_path / "b.xlsx"), "b.xlsx").value
     with pytest.raises(RuntimeError) as there:
         se.read_workbook(str(tmp_path / "b.xlsx"), str(tmp_path))
-    assert str(there.value) == str(here) and "The workbook b.xlsx was not opened" in str(here)
+    assert str(there.value) == str(here) and "The workbook was not opened" in str(here)
 
 
 def test_a_process_that_ends_without_a_word_is_an_error(tmp_path, monkeypatch):

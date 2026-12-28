@@ -120,7 +120,7 @@ def test_high_page_count_repeated_rasterization(tmp_path):
 
 
 @pytest.mark.parametrize("crashes, tries, works", [(0, 1, True), (1, 2, True), (9, 2, False)])
-def test_libreoffice_gets_a_second_try_after_a_crash(tmp_path, crashes, tries, works):
+def test_libreoffice_gets_a_second_try_after_a_crash(tmp_path, caplog, crashes, tries, works):
     """It crashes by chance, mostly at the first start in a fresh container ("terminate
     called after throwing ... Unspecified Application Error"), and the document failed."""
     from app import rasterizer
@@ -134,8 +134,9 @@ def test_libreoffice_gets_a_second_try_after_a_crash(tmp_path, crashes, tries, w
     if works:
         convert()
     else:
-        with pytest.raises(RuntimeError, match="Unspecified Application Error"):
+        with pytest.raises(RuntimeError, match="LibreOffice conversion failed"):
             convert()
+        assert caplog.text.count("Unspecified Application Error") == tries
     calls = log.read_text().splitlines()
     assert len(calls) == tries and len(set(calls)) == tries         # each try has a profile of its own
 

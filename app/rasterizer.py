@@ -30,6 +30,7 @@ from PIL import Image, ImageStat
 
 from . import scratch as _scratch
 from . import undrawn
+from .refusal import Refusal
 
 logger = logging.getLogger("shrew.rasterizer")
 
@@ -179,6 +180,8 @@ class _Work:
         self.too_slow = (f"Rasterization timed out after {timeout:.0f}s. The document was not converted. Other documents "
                          "are not affected. Increase SHREW_RASTER_TIMEOUT_S, or split the document.")
 
+    failed = ("Rasterization failed. The document was not converted. Make sure that the file opens, then convert it again.")
+
     def crashed(self, code) -> str:
         return (f"Rasterization crashed (exit code {code}). The document was not converted. Possibly it "
                 "is a malformed PDF. Save the PDF again from its source, then convert the new file.")
@@ -191,6 +194,8 @@ class _WorkbookWork(_Work):
                          "affected. Split the workbook, or increase SHREW_WORKBOOK_MAX_MB on the server.")
         self.too_slow = (f"The workbook was not read after {timeout:g} s. It was not converted. Other documents are not affected. "
                          "Split the workbook, or increase SHREW_WORKBOOK_MAX_S on the server.")
+
+    failed = "The workbook was not converted: it cannot be read. Open it in Excel, save it again, then convert the new file."
 
     def crashed(self, code) -> str:
         return (f"The reading of the workbook ended without a result (exit code {code}). It was not converted. Possibly the server "
@@ -218,7 +223,7 @@ def _wait_for_result(recv, pid: int, timeout: float, watch: _PageWatch | None = 
         used = _own_memory_mb(pid)
         if used > limit:
             logger.warning("the process of a document used %.0f MB of memory; it is stopped", used)
-            raise RuntimeError(work.too_much)
+            raise Refusal(work.too_much)
         if time.monotonic() >= end:
             return None
 
@@ -264,11 +269,11 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
     try:
         result = globals()[fn_name](*args)
         conn.send(("ok", result))
-    except PictureTooLarge as e:
-        conn.send(("refused", str(e)))
-    except Exception as e:  # noqa: BLE001 — full fidelity back to the parent
+    except Refusal as e:
+        conn.send(("refused", e))
+    except Exception as e:  # noqa: BLE001 - the server writes it into its log
         import traceback
-        conn.send(("err", f"{type(e).__name__}: {e}\n{traceback.format_exc()}"))
+        conn.send(("full" if _scratch.is_full_error(e) else "err", traceback.format_exc()))
     finally:
         conn.close()
 
@@ -303,15 +308,17 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
                 if watch and watch.total is not None and proc.exitcode == -signal.SIGKILL:
                     watch.killed = True                 # the system had no memory left
                     raise _PageStopped from None
-                raise RuntimeError(work.crashed(proc.exitcode)) from None
+                raise Refusal(work.crashed(proc.exitcode)) from None
             if message is None:
-                raise RuntimeError(work.too_slow)
+                raise Refusal(work.too_slow)
             status, payload = message
             if status == "refused":
-                raise PictureTooLarge(payload)
+                raise payload
+            if status == "full":
+                raise OSError(errno.ENOSPC, "no room for the work of a document")
             if status == "err":
-                raise RuntimeError(f"Rasterization failed. The document was not converted. Make sure that the file opens, "
-                                   f"then convert it again. Details:\n{payload}")
+                logger.warning("the process of a document failed:\n%s", payload)
+                raise Refusal(work.failed)
             return payload
         finally:
             recv.close()
@@ -328,19 +335,12 @@ def read_large_workbook(fn_name: str, *args):
     """A function of spreadsheet_extract in a process of its own, with SHREW_WORKBOOK_MAX_MB and SHREW_WORKBOOK_MAX_S.
     It has the place of a drawing, so not more than two such processes use memory at the same time."""
     timeout = min(_limit("SHREW_WORKBOOK_MAX_S", WORKBOOK_MAX_S_DEFAULT), 1e6)
-    kind, result = _run_isolated("_workbook_worker", fn_name, args, timeout=timeout, kind=_WorkbookWork)
-    if kind:
-        raise (ValueError if kind == "ValueError" else RuntimeError)(result)
-    return result
+    return _run_isolated("_workbook_worker", fn_name, args, timeout=timeout, kind=_WorkbookWork)
 
 
 def _workbook_worker(fn_name: str, args: tuple):
-    """("", result), or (kind of the error, its sentence)."""
     from . import spreadsheet_extract
-    try:
-        return "", getattr(spreadsheet_extract, fn_name)(*args)
-    except Exception as e:  # noqa: BLE001 - the server raises it again
-        return type(e).__name__, str(e)
+    return getattr(spreadsheet_extract, fn_name)(*args)
 
 
 _CONTAINER_MEMORY = "/sys/fs/cgroup/memory.max"
@@ -485,7 +485,7 @@ def warn_without_fonts() -> None:
 _LO_NEEDS_BYTES = 32 * 2 ** 20
 
 
-class _LibreOfficeCrash(RuntimeError):
+class _LibreOfficeCrash(Refusal):
     """LibreOffice ended with an error of its own, before the time limit."""
 
 
@@ -561,7 +561,7 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
                 text=True, start_new_session=True,
                 env={**_scratch.child_env(home=profile), "FONTCONFIG_FILE": font_rules(profile)})
         except FileNotFoundError:
-            raise RuntimeError(
+            raise Refusal(
                 "LibreOffice is not installed. "
                 "Install it to process office documents: apt install libreoffice")
         work, end = _Work(timeout), time.monotonic() + timeout
@@ -575,10 +575,10 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
                     used = _group_memory_mb(proc.pid) if work.most_mb < math.inf else 0.0
                     if used > work.most_mb:
                         logger.warning("LibreOffice used %.0f MB of memory; it is stopped", used)
-                        raise RuntimeError(work.too_much) from None
+                        raise Refusal(work.too_much) from None
                     if time.monotonic() >= end:
-                        raise RuntimeError(
-                            f"LibreOffice conversion timed out after {timeout:.0f}s for {basename}. The document was not "
+                        raise Refusal(
+                            f"LibreOffice conversion timed out after {timeout:.0f}s. The document was not "
                             "converted. Split the document, then convert the parts.") from None
         except BaseException:
             try:
@@ -590,11 +590,12 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
         # 25.8 (Alpine) ends with 0 after an error too. On a full disk its lock file stays (".~lock.a.pdf#").
         results = [name for name in os.listdir(done) if not name.startswith(".~lock.")]
         if proc.returncode != 0 or not results or any(_may_be_cut(os.path.join(done, name), sizes) for name in results):
-            if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES:
+            logger.warning("LibreOffice ended with code %s for %s: %s", proc.returncode, basename, err.strip()[:2000])
+            if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES or _scratch.is_full_error(OSError(err)):
                 raise OSError(errno.ENOSPC, "no room for the LibreOffice conversion")
             raise _LibreOfficeCrash(
-                f"LibreOffice conversion failed for {basename}. Make sure that the file opens, then "
-                f"convert it again. Details: {err}")
+                "LibreOffice conversion failed. The document was not converted. Make sure that the file opens, then "
+                "convert it again.")
         for name in results:
             os.replace(os.path.join(done, name), os.path.join(outdir, name))
     finally:
@@ -679,8 +680,8 @@ def convert_office_to_pdf(office_path: str, output_dir: str) -> str:
     stem = os.path.splitext(basename)[0]
     pdf_path = os.path.join(output_dir, f"{stem}.pdf")
     if not os.path.exists(pdf_path):
-        raise RuntimeError(
-            f"The LibreOffice conversion gave no PDF (expected at {pdf_path}). Make sure that the file opens, "
+        raise Refusal(
+            "The LibreOffice conversion gave no PDF. The document was not converted. Make sure that the file opens, "
             "then convert it again."
         )
 
@@ -704,8 +705,8 @@ _POINT_BYTES = {"1": 2, "L": 1, "RGB": 4, "P": 5}
 _LEAN_FORMATS = {"TIFF", "JPEG", "PNG", "BMP"}
 
 
-class PictureTooLarge(ValueError):
-    """The text is for the user."""
+class PictureTooLarge(Refusal):
+    pass
 
 
 def picture_memory_mb(mode: str, width: int, height: int, kind: str = "TIFF") -> float:

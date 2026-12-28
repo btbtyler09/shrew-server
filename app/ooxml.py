@@ -7,6 +7,8 @@ import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
 
+from .refusal import Refusal
+
 
 # A part that says it is larger is not read: a small file can unpack to a huge one.
 MAX_PART_BYTES = 64 * 1024 * 1024
@@ -20,7 +22,7 @@ def part_too_large() -> str:
 def read_part(z: zipfile.ZipFile, name: str):
     """The root element of one part of the file."""
     if z.getinfo(name).file_size > MAX_PART_BYTES:
-        raise ValueError(part_too_large())
+        raise Refusal(part_too_large())
     return ET.fromstring(z.read(name))
 
 

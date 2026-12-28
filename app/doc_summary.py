@@ -98,6 +98,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .contract import is_v05
 from .generation import get_generation_params
+from .refusal import cause
 from .structured import _load_pipeline, _section_document
 from .structured_page import (MAX_TOKENS, STREAM_WALL_CLOCK_S, TEXT_PAGE_MAX_CHARS, RepetitionGuard,
                               context_limit_chars,
@@ -296,7 +297,7 @@ def summarize_document(source_text: str, client, *, source: str = "markdown",
         finish = choice.get("finish_reason")
     except Exception as e:  # transport, HTTP, malformed response
         report["seconds"] = round(time.time() - t0, 2)
-        return fail(f"{type(e).__name__}: {e}")
+        return fail(cause(e))
     report["seconds"] = round(time.time() - t0, 2)
 
     if finish == "length":
@@ -518,7 +519,7 @@ def _contract_call(text: str, client, contract: str = "v0.4") -> tuple[str | Non
                 value = parsed.get("summary")
     except Exception as e:  # transport, HTTP, malformed response
         info["seconds"] = round(time.time() - t0, 2)
-        info["error"] = f"{type(e).__name__}: {e}"
+        info["error"] = cause(e)
         return None, info
     info["seconds"] = round(time.time() - t0, 2)
     info["output_chars"] = len(out)

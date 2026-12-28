@@ -25,6 +25,7 @@ from PIL import Image
 from .contract import envelope, flat_to_quad, is_flat, is_quad
 from .orientation import rotate_image, rotate_quad
 from .orientation.cnn import detect_cnn
+from .refusal import cause
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def decide(gray: np.ndarray) -> dict:
         o = detect_cnn(gray)
     except Exception as e:
         logger.warning("orientation detector failed: %s: %s", type(e).__name__, e)
-        return _record(None, None, False, 0, error=f"{type(e).__name__}: {e}")
+        return _record(None, None, False, 0, error=cause(e))
     angle = int(o.angle_cw)
     conf = float(o.confidence)
     acted = angle != 0 and conf >= AUTO_ROTATE_THRESHOLD
@@ -85,7 +86,7 @@ def orient_file(path, out_dir, page_no: int):
         return out, rec
     except Exception as e:  # an unreadable page fails later, where it always did
         logger.warning("orientation step failed on page %s: %s: %s", page_no, type(e).__name__, e)
-        return path, _record(None, None, False, 0, error=f"{type(e).__name__}: {e}")
+        return path, _record(None, None, False, 0, error=cause(e))
 
 
 def _map_box(box, angle_cw: int):

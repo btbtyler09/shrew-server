@@ -19,6 +19,7 @@ import xml.parsers.expat
 import zipfile
 
 from . import ooxml, symbols
+from .refusal import Refusal
 
 _CHANGE = re.compile(rb"<(?:[\w.-]+:)?(?:del|ins|moveFrom|moveTo|changed-region)[\s/>]")
 _TAG = re.compile(rb"<(?:[^\"'>]|\"[^\"]*\"|'[^']*')*>")
@@ -36,7 +37,7 @@ def _parts(z: zipfile.ZipFile) -> list[str]:
 
 def _read(z: zipfile.ZipFile, name: str) -> bytes:
     if z.getinfo(name).file_size > ooxml.MAX_PART_BYTES:
-        raise ValueError(ooxml.part_too_large())
+        raise Refusal(ooxml.part_too_large())
     return z.read(name)
 
 

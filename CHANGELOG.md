@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.7 (not released)
+
+- **Error answers no longer contain internal details.**
+
 ## v0.6.6 — 2026-12-29
 
 - **The text comparison opens only the requested pages and has a memory limit.** With `pages`, it also opened the other pages of the PDF. Each page now has the limits of its drawing (`SHREW_PAGE_MAX_MB`, `SHREW_PAGE_MAX_S`).

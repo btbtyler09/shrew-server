@@ -28,6 +28,7 @@ from openpyxl.utils import column_index_from_string
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, WINDOWS_EPOCH, from_excel
 
 from . import number_format, symbols
+from .refusal import Refusal
 
 logger = logging.getLogger("shrew.spreadsheet_extract")
 
@@ -293,7 +294,7 @@ def check_workbook_zip_size(path: str) -> None:
     _check_unpacked(total)
     styles = max((size for name, size in sizes.items() if name.lower() == "xl/styles.xml"), default=0)
     if styles > WORKBOOK_MAX_STYLES_MB * 1024 * 1024:
-        raise ValueError(
+        raise Refusal(
             f"The list of cell formats in the workbook is {styles / 1e6:.0f} MB when unpacked, and the limit is "
             f"{WORKBOOK_MAX_STYLES_MB:.0f} MB. The workbook was not converted. Copy the cells into a new workbook, "
             "then convert the new file.")
@@ -301,7 +302,7 @@ def check_workbook_zip_size(path: str) -> None:
 
 def _check_unpacked(total: int) -> None:
     if total > SPREADSHEET_MAX_UNCOMPRESSED_MB * 1024 * 1024:
-        raise ValueError(
+        raise Refusal(
             f"The workbook is {total / 1e6:.0f} MB when unpacked, and the limit is "
             f"{SPREADSHEET_MAX_UNCOMPRESSED_MB:.0f} MB (zip-bomb protection). The workbook was not converted. "
             "For a real workbook, increase SPREADSHEET_MAX_UNCOMPRESSED_MB.")
@@ -349,8 +350,8 @@ def _convert_to_xlsx(src_path: str, output_dir: str) -> str:
     stem = os.path.splitext(basename)[0]
     xlsx_path = os.path.join(output_dir, f"{stem}.xlsx")
     if not os.path.exists(xlsx_path):
-        raise RuntimeError(
-            f"The LibreOffice conversion gave no xlsx file (expected at {xlsx_path}). Make sure that the "
+        raise Refusal(
+            "The LibreOffice conversion gave no xlsx file. The workbook was not converted. Make sure that the "
             "workbook opens, then convert it again."
         )
     return xlsx_path
@@ -1213,12 +1214,11 @@ def _read_once(work_path: str, name: str, formulas: dict | None = None, wanted: 
     try:
         wb = load_book(work_path, data_only=True, cells=None if wanted is None else cells)
     except Exception as e:
-        raise RuntimeError(
-            f"The workbook {name} was not opened: {e}. Open it in Excel, save it again, "
-            "then convert the new file."
-        )
+        logger.exception("the workbook %s was not opened", name)
+        raise Refusal("The workbook was not opened, so it was not converted. Open it in Excel, save it again, "
+                      "then convert the new file.") from e
     if not wb.sheetnames:               # an empty answer would look like an empty file
-        raise RuntimeError(f"The workbook {name} was not converted: no sheet could be read. "
+        raise Refusal("The workbook was not converted: no sheet could be read. "
                            "Open it in Excel, save it again, then convert the new file.")
     if formulas is None:
         formulas = _formulas_without_value(work_path, whole=True)

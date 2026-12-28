@@ -25,6 +25,7 @@ from PIL import Image
 from . import contract as ct
 from .preprocess import prepare_image_bucketed
 from .generation import get_generation_params
+from .refusal import cause
 from .structured_page import DecodePolicy, _sampling, build_command_messages, page_input_key
 
 logger = logging.getLogger("shrew.v05_tools")
@@ -76,7 +77,7 @@ def _classify_one(f: dict, client, decode=None) -> tuple[str | None, str | None]
                    max_tokens=ct.v05_max_tokens(ct.CMD_CLASSIFY_FIGURE, size=enh.size,
                                                 cap=CLASSIFY_MAX_TOKENS))
     except Exception as e:
-        return None, f"{type(e).__name__}: {e}"
+        return None, cause(e)
     v = ct.parse_figure_verdict(out)
     return (v, None) if v else (None, f"unparsed answer {out[:40]!r}")
 

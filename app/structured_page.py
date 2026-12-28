@@ -208,7 +208,7 @@ def parse_json_lenient(text: str):
                     return _DECODER.raw_decode(cand)[0], None
                 except Exception:
                     pass
-        return None, f"json parse: {e!r}"
+        return None, f"json parse: {type(e).__name__}"
     # Un-escaped \beta/\frac are VALID JSON escapes and silently decode to
     # control chars. On strictly-valid input the repair only rewrites those
     # \b/\f-before-letter cases, so a changed string means corruption was present.

@@ -55,6 +55,7 @@ from .rasterizer import (
     unsupported_file_type,
 )
 from .progress import ProgressReporter
+from .refusal import sentence
 from .contract import V05_TOKEN_BUDGET, default_contract, is_v05
 from .structured_page import (
     DecodePolicy,
@@ -1163,7 +1164,7 @@ async def convert(
         logger.error(f"Pipeline error: {e}", exc_info=True)
         return JSONResponse(
             status_code=500,
-            content={"error": str(e)},
+            content={"error": sentence(e)},
         )
     finally:
         watcher.cancel()
@@ -1307,7 +1308,7 @@ async def convert_stream(
                 progress.emit_error(f"scratch_full: {_scratch.FULL_DETAIL}")
             else:
                 logger.error(f"Pipeline error: {e}", exc_info=True)
-                progress.emit_error(str(e))
+                progress.emit_error(sentence(e))
             trace.died(trace.current_phase, e)  # phase + category, never content
         finally:
             place.release()

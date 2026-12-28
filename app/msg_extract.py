@@ -29,6 +29,8 @@ from typing import Optional
 
 import olefile
 
+from .refusal import Refusal
+
 logger = logging.getLogger("shrew.msg_extract")
 
 # MAPI property IDs we care about (16-bit IDs without type suffix).
@@ -334,7 +336,13 @@ def read_msg(path: str) -> dict:
     (there is a body and it cannot be read), mails (the attached mails, each
     a dict of the same form, or a name if it lies too deep).
     """
-    with olefile.OleFileIO(path) as ole:
+    try:
+        ole = olefile.OleFileIO(path)
+    except OSError as e:
+        logger.exception("the mail was not opened")
+        raise Refusal("The mail was not opened, so it was not converted. Open it in Outlook, save it again, "
+                      "then convert the new file.") from e
+    with ole:
         return _read_message(ole, [], DEFAULT_CODEPAGE, 0)
 
 

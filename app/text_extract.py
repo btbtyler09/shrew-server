@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 from .msg_extract import MAX_MAIL_DEPTH
+from .refusal import Refusal
 
 logger = logging.getLogger("shrew.text_extract")
 
@@ -57,8 +58,8 @@ def check_text_size(path: str) -> None:
     size = os.path.getsize(path)
     cap = MAX_TEXT_MB * 1024 * 1024
     if size > cap:
-        raise ValueError(
-            f"{os.path.basename(path)} is {size / 1e6:.0f} MB. The limit for text files is "
+        raise Refusal(
+            f"The file is {size / 1e6:.0f} MB. It was not converted. The limit for text files is "
             f"MAX_TEXT_MB={MAX_TEXT_MB:.0f} MB. Split the file, or increase MAX_TEXT_MB.")
 
 
@@ -151,8 +152,8 @@ def extract_rtf(path: str, output_dir: str) -> str:
     stem = os.path.splitext(basename)[0]
     txt_path = os.path.join(output_dir, f"{stem}.txt")
     if not os.path.exists(txt_path):
-        raise RuntimeError(
-            f"The LibreOffice conversion gave no text file (expected at {txt_path}). Make sure that the file "
+        raise Refusal(
+            "The LibreOffice conversion gave no text file. The document was not converted. Make sure that the file "
             "opens, then convert it again."
         )
     return Path(txt_path).read_text(encoding="utf-8", errors="replace")

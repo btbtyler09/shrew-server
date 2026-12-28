@@ -48,6 +48,7 @@ from .models import PipelineResult
 from .pipeline import CancelledException
 from .preprocess import glyph_height, prepare_image, prepare_image_bucketed
 from .rasterizer import classify_file, prepare_pages
+from .refusal import Refusal, cause
 from . import v05_tools
 from .latex_wrap import wrap_bare_latex
 from .contract import V05, V04, is_v05, normalize_v05
@@ -61,7 +62,7 @@ TRY_AGAIN = ("Convert the document again. If other documents fail in the same wa
              "restart the model server.")
 
 
-class ModelBackendDownError(RuntimeError):
+class ModelBackendDownError(Refusal):
     """The model backend (VLM engine) is unreachable — a run of consecutive
     transport failures, not a per-page stumble. Raised to ABORT a conversion
     fast instead of grinding through every remaining page and returning a
@@ -70,7 +71,7 @@ class ModelBackendDownError(RuntimeError):
     remaining ~1,490 pages into transport_error then returned HTTP 200)."""
 
 
-class ModelEmptyAnswersError(RuntimeError):
+class ModelEmptyAnswersError(Refusal):
     """The model server is up, and gave an empty answer for every page that has
     something to read. The document is not good, and the caller must hear it. It is
     not an outage: the server answers, and one strange document can cause this too."""
@@ -250,7 +251,7 @@ def _kept_or_asked(page_no: int, name: str | None, ask, client, bucket, kept: li
         _note_transport(client, ok=False)
         return _page_result(page_no, {
             "ok": False, "data": None, "status": "transport_error",
-            "error": f"{type(e).__name__}: {e}", "attempts": 0, "raw_len": 0,
+            "error": cause(e), "attempts": 0, "raw_len": 0,
         }, bucket)
     if page_store.keep(name, answer):
         kept.append((name, False))
@@ -1390,7 +1391,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     if not added_chunks:
         _stop_without_content(page_results, hires_images)
     if page_notes and not any(pr["ok"] for pr in page_results) and all(pr.get("not_drawn") for pr in page_results):
-        raise RuntimeError(" ".join(["The document was not converted.", *(note["note"] for note in page_notes[:3])]))
+        raise Refusal(" ".join(["The document was not converted.", *(note["note"] for note in page_notes[:3])]))
     without_text = _not_readable(page_results)
     added_chunks += [{"chunk_id": f"p{note['page']}_not_drawn", "pages": [note["page"]], "page": note["page"], "title": None,
                       "content": f"[{note['note']}]", "keywords": [], "section_type": "other"}
