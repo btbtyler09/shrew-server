@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from sse_starlette.sse import EventSourceResponse
 from starlette.background import BackgroundTask
@@ -55,7 +56,7 @@ from .rasterizer import (
     unsupported_file_type,
 )
 from .progress import ProgressReporter
-from .refusal import sentence
+from .refusal import Refusal, body, sentence
 from .contract import V05_TOKEN_BUDGET, default_contract, is_v05
 from .structured_page import (
     DecodePolicy,
@@ -232,7 +233,7 @@ async def _model_name() -> None:
     """The model server did not answer at the start of this server: ask it now."""
     if not _config.vlm_model:
         if not await _ask_for_model_shared():
-            raise HTTPException(status_code=503, detail=MODEL_SERVER_DOWN)
+            raise Refusal(MODEL_SERVER_DOWN, "model_backend_unavailable")
     if not _config.vlm_model:
         raise HTTPException(
             status_code=400,
@@ -464,7 +465,23 @@ async def _body_parse_full_handler(request: Request, exc: HTTPException):
     if exc.status_code == 507 or (exc.status_code == 400 and exc.__cause__ is not None
                                   and _scratch.is_full_error(exc.__cause__)):
         return JSONResponse(status_code=507, content=_scratch.full_body())
+    if isinstance(exc.detail, str):
+        return JSONResponse(status_code=exc.status_code, content=body(exc.detail), headers=exc.headers)
     return await http_exception_handler(request, exc)
+
+
+async def _refused(request: Request, exc: Refusal):
+    return _refusal(exc)
+
+
+def _refusal(e: Refusal) -> JSONResponse:
+    return JSONResponse(status_code=e.code, content=body(str(e), e.reason))
+
+
+async def _wrong_field(request: Request, exc: RequestValidationError):
+    """A field of the request is missing or has a wrong value. FastAPI gives a list, and some callers show a text."""
+    faults = "; ".join(f"{error['loc'][-1]}: {error['msg']}" for error in exc.errors()[:5])
+    return JSONResponse(status_code=422, content=body(f"The request is not complete or not valid ({faults})."))
 
 
 app = FastAPI(
@@ -475,6 +492,8 @@ app = FastAPI(
 )
 from starlette.exceptions import HTTPException as _StarletteHTTPException  # noqa: E402
 app.add_exception_handler(_StarletteHTTPException, _body_parse_full_handler)
+app.add_exception_handler(Refusal, _refused)
+app.add_exception_handler(RequestValidationError, _wrong_field)
 
 
 class _RejectOversizeUploads:
@@ -497,12 +516,9 @@ class _RejectOversizeUploads:
                 declared = 0
             # 1 MiB margin for multipart framing around the file part.
             if declared > MAX_FILE_SIZE + 1024 * 1024:
-                answer = JSONResponse(
-                    status_code=413,
-                    content={"error": (f"The request body is {declared // (1024*1024)} MB. The limit is "
-                                       f"MAX_UPLOAD_MB={MAX_UPLOAD_MB:.0f}. Send a smaller file, or increase "
-                                       "MAX_UPLOAD_MB on the server.")},
-                )
+                answer = _refusal(Refusal(f"The request body is {declared // (1024*1024)} MB. The limit is "
+                                          f"MAX_UPLOAD_MB={MAX_UPLOAD_MB:.0f}. Send a smaller file, or increase "
+                                          "MAX_UPLOAD_MB on the server.", "file_too_large", 413))
                 return await answer(scope, receive, send)
         await self.app(scope, receive, send)
 
@@ -602,7 +618,7 @@ async def health():
     if not _config.vlm_model:
         try:
             await asyncio.wait_for(_model_name(), HEALTH_WAIT_S)
-        except (HTTPException, asyncio.TimeoutError):
+        except (HTTPException, Refusal, asyncio.TimeoutError):
             pass
     vlm = VLMClient(base_url=_config.vlm_url, model=_config.vlm_model, api_key=_config.api_key)
     if not _config.vlm_model or not await _is_ready(vlm, HEALTH_WAIT_S):
@@ -786,11 +802,8 @@ def _save_upload(upload: UploadFile) -> str:
                 break
             total += len(chunk)
             if total > MAX_FILE_SIZE:
-                raise HTTPException(
-                    status_code=413,
-                    detail=(f"The file is larger than {MAX_UPLOAD_MB:.0f} MB. Send a smaller file, or "
-                            "increase MAX_UPLOAD_MB on the server."),
-                )
+                raise Refusal(f"The file is larger than {MAX_UPLOAD_MB:.0f} MB. Send a smaller file, or "
+                              "increase MAX_UPLOAD_MB on the server.", "file_too_large", 413)
             rest = memoryview(chunk)
             while rest:                 # a disk that is nearly full takes a part, without an error
                 rest = rest[os.write(fd, rest):]
@@ -992,11 +1005,11 @@ async def convert(
     # Pre-flight VLM health check
     vlm = VLMClient(base_url=vlm_url, model=vlm_model, api_key=api_key)
     if not await _is_ready(vlm):
-        return JSONResponse(status_code=503, content={"error": _why_not_ready(vlm)})
+        raise Refusal(_why_not_ready(vlm), "model_backend_unavailable")
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
         if not await _is_ready(shrew_vlm):
-            return JSONResponse(status_code=503, content={"error": DOC_MODEL_SERVER_DOWN})
+            raise Refusal(DOC_MODEL_SERVER_DOWN, "model_backend_unavailable")
 
     tmp_path, output_dir, lease, file_class = await _admit(file)
     skip_chunking = file_class in _SKIP_CHUNKING_CLASSES
@@ -1015,6 +1028,8 @@ async def convert(
     progress = ProgressReporter()
     deadline_s = float(os.environ.get("SHREW_CONVERT_DEADLINE_S", "0") or 0)
 
+    too_slow: list[Refusal] = []            # the end by the deadline, and the caller still waits
+
     async def _watch_cancel():
         waited = 0.0
         try:
@@ -1027,6 +1042,8 @@ async def convert(
                     logger.warning(
                         f"/v1/convert exceeded SHREW_CONVERT_DEADLINE_S={deadline_s:.0f}s "
                         f"— cancelling")
+                    too_slow.append(Refusal(f"The conversion timed out after {deadline_s:g} s, so there is no result. Convert fewer "
+                                            "pages, or increase SHREW_CONVERT_DEADLINE_S on the server.", "timed_out"))
                     progress.cancel()
                     return
                 await asyncio.sleep(1.0)
@@ -1140,32 +1157,25 @@ async def convert(
         # Client went away and the pipeline unwound at a page boundary. The
         # response is moot (nobody is listening); log quietly, don't 500.
         logger.info("Pipeline cancelled before completion (disconnect or deadline)")
-        return JSONResponse(status_code=499, content={"error": "The conversion was stopped."})
+        if too_slow:
+            return _refusal(too_slow[0])
+        return JSONResponse(status_code=499, content=body("The conversion was stopped."))
     except ModelBackendDownError as e:
         # The model backend died mid-run. Fail LOUD with a 503 instead of a
         # misleading 200 on a mostly-empty document (GitLab #25).
         logger.error(f"Model backend down: {e}")
-        return JSONResponse(
-            status_code=503,
-            content={"error": str(e), "reason": "model_backend_unavailable"},
-        )
+        return _refusal(e)
     except ModelEmptyAnswersError as e:
         # Not a 5xx: the model server is up, so a caller must not hold its queue, and
         # a gateway in between may give every 5xx the same meaning.
         logger.error(f"Empty answers: {e}")
-        return JSONResponse(
-            status_code=422,
-            content={"error": str(e), "reason": e.reason},
-        )
+        return _refusal(e)
     except Exception as e:
         if _scratch.is_full_error(e):
             logger.error("Scratch full mid-conversion; request failed with 507 (no disk fallback)")
             return JSONResponse(status_code=507, content=_scratch.full_body())
         logger.error(f"Pipeline error: {e}", exc_info=True)
-        return JSONResponse(
-            status_code=500,
-            content={"error": sentence(e)},
-        )
+        return _refusal(e if isinstance(e, Refusal) else Refusal(sentence(e)))
     finally:
         watcher.cancel()
         if place:
@@ -1220,11 +1230,11 @@ async def convert_stream(
     # Pre-flight VLM health check
     vlm = VLMClient(base_url=vlm_url, model=vlm_model, api_key=api_key)
     if not await _is_ready(vlm):
-        raise HTTPException(status_code=503, detail=_why_not_ready(vlm))
+        raise Refusal(_why_not_ready(vlm), "model_backend_unavailable")
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
         if not await _is_ready(shrew_vlm):
-            raise HTTPException(status_code=503, detail=DOC_MODEL_SERVER_DOWN)
+            raise Refusal(DOC_MODEL_SERVER_DOWN, "model_backend_unavailable")
 
     tmp_path, output_dir, lease, file_class = await _admit(file)
     skip_chunking = file_class in _SKIP_CHUNKING_CLASSES
@@ -1296,19 +1306,19 @@ async def convert_stream(
         except ModelBackendDownError as e:
             logger.error(f"Model backend down: {e}")
             trace_status = "failed"
-            progress.emit_error(f"model_backend_unavailable: {e}")
+            progress.emit_error(str(e), e.reason, f"{e.reason}: {e}")
         except ModelEmptyAnswersError as e:
             logger.error(f"Empty answers: {e}")
             trace_status = "failed"
-            progress.emit_error(f"{e.reason}: {e}")
+            progress.emit_error(str(e), e.reason, f"{e.reason}: {e}")
         except Exception as e:
             trace_status = "failed"
             if _scratch.is_full_error(e):
                 logger.error("Scratch full mid-conversion; stream failed (no disk fallback)")
-                progress.emit_error(f"scratch_full: {_scratch.FULL_DETAIL}")
+                progress.emit_error(_scratch.FULL_DETAIL, "scratch_full", f"scratch_full: {_scratch.FULL_DETAIL}")
             else:
                 logger.error(f"Pipeline error: {e}", exc_info=True)
-                progress.emit_error(sentence(e))
+                progress.emit_error(sentence(e), e.reason if isinstance(e, Refusal) else None)
             trace.died(trace.current_phase, e)  # phase + category, never content
         finally:
             place.release()

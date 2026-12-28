@@ -185,7 +185,12 @@ $("go").onclick = async () => {
 
   try {
     const resp = await fetch("v1/convert/stream", { method: "POST", body: fd });
-    if (!resp.ok) throw new Error("HTTP " + resp.status + ": " + await resp.text());
+    if (!resp.ok) {
+      const text = await resp.text();
+      let said;
+      try { said = JSON.parse(text).detail; } catch { /* not from this server: a proxy */ }
+      return fail(said || "HTTP " + resp.status + ": " + text);
+    }
     await readSSE(resp.body);
   } catch (err) {
     fail(String(err));

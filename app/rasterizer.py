@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pypdfium2
@@ -30,7 +31,8 @@ from PIL import Image, ImageStat
 
 from . import scratch as _scratch
 from . import undrawn
-from .refusal import Refusal
+from .password import has_password
+from .refusal import PASSWORD, Refusal
 
 logger = logging.getLogger("shrew.rasterizer")
 
@@ -170,6 +172,9 @@ def _group_memory_mb(group: int) -> float:
     return total
 
 
+_CLOCK_FOR_WORK = 2             # a workbook gets so many times its processor time on the clock
+
+
 class _Work:
     """What a process does: its memory limit, and the sentences for the user when it does not come to an end."""
 
@@ -179,6 +184,8 @@ class _Work:
                          "affected. Save the file again from its source, or increase SHREW_RASTER_MAX_MB.")
         self.too_slow = (f"Rasterization timed out after {timeout:.0f}s. The document was not converted. Other documents "
                          "are not affected. Increase SHREW_RASTER_TIMEOUT_S, or split the document.")
+
+    most_s = math.inf               # processor time; only a workbook has this limit
 
     failed = ("Rasterization failed. The document was not converted. Make sure that the file opens, then convert it again.")
 
@@ -192,8 +199,11 @@ class _WorkbookWork(_Work):
         self.most_mb = _limit("SHREW_WORKBOOK_MAX_MB", WORKBOOK_MAX_MB_DEFAULT)
         self.too_much = (f"The workbook needs more than {self.most_mb:,.0f} MB of memory. It was not converted. Other documents are not "
                          "affected. Split the workbook, or increase SHREW_WORKBOOK_MAX_MB on the server.")
+        self.most_s = timeout / _CLOCK_FOR_WORK
         self.too_slow = (f"The workbook was not read after {timeout:g} s. It was not converted. Other documents are not affected. "
-                         "Split the workbook, or increase SHREW_WORKBOOK_MAX_S on the server.")
+                         "Convert it again when the server has less work.")
+        self.too_long = (f"The workbook needs more than {self.most_s:g} s of processor time. It was not converted. Other documents "
+                         "are not affected. Split the workbook, or increase SHREW_WORKBOOK_MAX_S on the server.")
 
     failed = "The workbook was not converted: it cannot be read. Open it in Excel, save it again, then convert the new file."
 
@@ -206,7 +216,7 @@ def _wait_for_result(recv, pid: int, timeout: float, watch: _PageWatch | None = 
     """What the process has sent at its end, or None after `timeout`. EOFError: it ended without a word."""
     work = work or _Work(timeout)
     limit = work.most_mb
-    step = _LOOK_AT_PAGE_S if watch else _LOOK_AT_MEMORY_S if limit < math.inf else timeout
+    step = _LOOK_AT_PAGE_S if watch else _LOOK_AT_MEMORY_S if min(limit, work.most_s) < math.inf else timeout
     looked = time.monotonic()
     end = looked + timeout
     while True:
@@ -223,7 +233,9 @@ def _wait_for_result(recv, pid: int, timeout: float, watch: _PageWatch | None = 
         used = _own_memory_mb(pid)
         if used > limit:
             logger.warning("the process of a document used %.0f MB of memory; it is stopped", used)
-            raise Refusal(work.too_much)
+            raise Refusal(work.too_much, "memory_limit")
+        if work.most_s < math.inf and _processor_s(pid) > work.most_s:
+            raise Refusal(work.too_long, "time_limit")
         if time.monotonic() >= end:
             return None
 
@@ -258,6 +270,9 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
         os.kill(os.getpid(), signal.SIGSEGV)
     if os.environ.get("SHREW_RASTER_TEST_HANG"):
         time.sleep(float(os.environ["SHREW_RASTER_TEST_HANG"]))
+    if os.environ.get("SHREW_RASTER_TEST_SPIN"):
+        while time.process_time() < float(os.environ["SHREW_RASTER_TEST_SPIN"]):
+            pass
     if os.environ.get("SHREW_RASTER_TEST_MB"):
         held = []
         for _ in range(int(os.environ["SHREW_RASTER_TEST_MB"]) // 10):
@@ -270,6 +285,8 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
         result = globals()[fn_name](*args)
         conn.send(("ok", result))
     except Refusal as e:
+        if e.__cause__:                 # it does not go to the server with the refusal
+            logger.warning("the document is refused: %s: %s", type(e.__cause__).__name__, e.__cause__)
         conn.send(("refused", e))
     except Exception as e:  # noqa: BLE001 - the server writes it into its log
         import traceback
@@ -308,9 +325,9 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
                 if watch and watch.total is not None and proc.exitcode == -signal.SIGKILL:
                     watch.killed = True                 # the system had no memory left
                     raise _PageStopped from None
-                raise Refusal(work.crashed(proc.exitcode)) from None
+                raise Refusal(work.crashed(proc.exitcode), "crashed") from None
             if message is None:
-                raise Refusal(work.too_slow)
+                raise Refusal(work.too_slow, "timed_out")
             status, payload = message
             if status == "refused":
                 raise payload
@@ -318,7 +335,7 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
                 raise OSError(errno.ENOSPC, "no room for the work of a document")
             if status == "err":
                 logger.warning("the process of a document failed:\n%s", payload)
-                raise Refusal(work.failed)
+                raise Refusal(work.failed, "crashed")
             return payload
         finally:
             recv.close()
@@ -334,7 +351,7 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
 def read_large_workbook(fn_name: str, *args):
     """A function of spreadsheet_extract in a process of its own, with SHREW_WORKBOOK_MAX_MB and SHREW_WORKBOOK_MAX_S.
     It has the place of a drawing, so not more than two such processes use memory at the same time."""
-    timeout = min(_limit("SHREW_WORKBOOK_MAX_S", WORKBOOK_MAX_S_DEFAULT), 1e6)
+    timeout = min(_limit("SHREW_WORKBOOK_MAX_S", WORKBOOK_MAX_S_DEFAULT), 1e6) * _CLOCK_FOR_WORK
     return _run_isolated("_workbook_worker", fn_name, args, timeout=timeout, kind=_WorkbookWork)
 
 
@@ -485,6 +502,10 @@ def warn_without_fonts() -> None:
 _LO_NEEDS_BYTES = 32 * 2 ** 20
 
 
+# Its words when it does not know the file, or knows it as a file of another kind.
+_LO_CANNOT_READ = ("source file could not be loaded", "no export filter for")
+
+
 class _LibreOfficeCrash(Refusal):
     """LibreOffice ended with an error of its own, before the time limit."""
 
@@ -575,11 +596,11 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
                     used = _group_memory_mb(proc.pid) if work.most_mb < math.inf else 0.0
                     if used > work.most_mb:
                         logger.warning("LibreOffice used %.0f MB of memory; it is stopped", used)
-                        raise Refusal(work.too_much) from None
+                        raise Refusal(work.too_much, "memory_limit") from None
                     if time.monotonic() >= end:
                         raise Refusal(
                             f"LibreOffice conversion timed out after {timeout:.0f}s. The document was not "
-                            "converted. Split the document, then convert the parts.") from None
+                            "converted. Split the document, then convert the parts.", "timed_out") from None
         except BaseException:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -593,9 +614,11 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
             logger.warning("LibreOffice ended with code %s for %s: %s", proc.returncode, basename, err.strip()[:2000])
             if shutil.disk_usage(outdir).free < _LO_NEEDS_BYTES or _scratch.is_full_error(OSError(err)):
                 raise OSError(errno.ENOSPC, "no room for the LibreOffice conversion")
+            if has_password(src_path):
+                raise Refusal(PASSWORD, "password")
             raise _LibreOfficeCrash(
                 "LibreOffice conversion failed. The document was not converted. Make sure that the file opens, then "
-                "convert it again.")
+                "convert it again.", "not_readable" if any(words in err for words in _LO_CANNOT_READ) else "crashed")
         for name in results:
             os.replace(os.path.join(done, name), os.path.join(outdir, name))
     finally:
@@ -682,7 +705,7 @@ def convert_office_to_pdf(office_path: str, output_dir: str) -> str:
     if not os.path.exists(pdf_path):
         raise Refusal(
             "The LibreOffice conversion gave no PDF. The document was not converted. Make sure that the file opens, "
-            "then convert it again."
+            "then convert it again.", "crashed"
         )
 
     logger.info(f"Converted {basename} → {stem}.pdf")
@@ -706,7 +729,7 @@ _LEAN_FORMATS = {"TIFF", "JPEG", "PNG", "BMP"}
 
 
 class PictureTooLarge(Refusal):
-    pass
+    reason = "file_too_large"
 
 
 def picture_memory_mb(mode: str, width: int, height: int, kind: str = "TIFF") -> float:
@@ -780,6 +803,17 @@ def _smaller_picture(img) -> Image.Image:
     return smaller if smaller.mode == "RGB" else smaller.convert("RGB")
 
 
+@contextmanager
+def _file_is_the_cause():
+    """Pillow says with these errors that it cannot read a picture. An error of the system has a number."""
+    try:
+        yield
+    except (OSError, SyntaxError, EOFError) as e:
+        if getattr(e, "errno", None):
+            raise
+        raise Refusal(NOT_READABLE, "not_readable") from e
+
+
 def _image_worker(
     image_path: str,
     pages_dir: str,
@@ -800,7 +834,8 @@ def _image_worker(
     pillow_limit, Image.MAX_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS, None
     img = None
     try:
-        img = Image.open(image_path)
+        with _file_is_the_cause():
+            img = Image.open(image_path)
         n_frames = getattr(img, "n_frames", 1)
         is_multipage_tiff = img.format == "TIFF" and n_frames > 1
         if n_frames > 1 and not is_multipage_tiff:       # an animation, or a photo with a preview
@@ -828,11 +863,13 @@ def _image_worker(
 
         for frame_idx in range(n_frames):
             if n_frames > 1:
-                img.seek(frame_idx)
+                with _file_is_the_cause():
+                    img.seek(frame_idx)
 
             page_no = frame_idx + 1
             check_picture_size(img.mode, *img.size, img.format)
-            frame = _page_picture(img)
+            with _file_is_the_cause():
+                frame = _page_picture(img)
             if max(img.size) > MAX_IMAGE_DIM:
                 logger.info(f"  Page {page_no}: resized to {frame.width}x{frame.height} (capped at {MAX_IMAGE_DIM}px)")
             w, h = frame.size
@@ -1054,6 +1091,22 @@ def _size_worker(pdf_path: str, page: int) -> tuple[float, float]:
         doc.close()
 
 
+def _open_pdf(path: str):
+    """The document. The number of the error says for sure when the file is the cause."""
+    try:
+        return pypdfium2.PdfDocument(path)
+    except pypdfium2.PdfiumError as e:
+        if e.err_code == pypdfium2.raw.FPDF_ERR_PASSWORD:
+            raise Refusal(PASSWORD, "password") from e
+        if e.err_code == pypdfium2.raw.FPDF_ERR_FORMAT:
+            raise Refusal(NOT_READABLE, "not_readable") from e
+        raise
+
+
+NOT_READABLE = ("The file cannot be read, so it was not converted. It is damaged, or it is a file of another kind. "
+                "Open it in its program, save it again, then send the new file.")
+
+
 def _raster_worker(
     pdf_path: str,
     pages_dir: str,
@@ -1076,7 +1129,7 @@ def _raster_worker(
 
     Returns str paths (picklable across the process boundary).
     """
-    doc = pypdfium2.PdfDocument(pdf_path)
+    doc = _open_pdf(pdf_path)
     kept = []
     try:
         total_pages = len(doc)

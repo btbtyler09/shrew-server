@@ -48,7 +48,7 @@ from .models import PipelineResult
 from .pipeline import CancelledException
 from .preprocess import glyph_height, prepare_image, prepare_image_bucketed
 from .rasterizer import classify_file, prepare_pages
-from .refusal import Refusal, cause
+from .refusal import Refusal, cause, check_page_range
 from . import v05_tools
 from .latex_wrap import wrap_bare_latex
 from .contract import V05, V04, is_v05, normalize_v05
@@ -69,6 +69,7 @@ class ModelBackendDownError(Refusal):
     misleadingly-successful, mostly-empty document (GitLab #25: the vLLM
     engine died at page ~2014 of a 3,500-page book, and shrew-server ran the
     remaining ~1,490 pages into transport_error then returned HTTP 200)."""
+    reason = "model_backend_unavailable"
 
 
 class ModelEmptyAnswersError(Refusal):
@@ -1108,6 +1109,7 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
                         "(split_oversize_line)", pagination["split_oversize_line"])
 
     # Bound model work to the requested range BEFORE anything is submitted.
+    check_page_range(config.page_range, len(blocks))
     selected = _select_text_blocks(blocks, config.page_range)
 
     if progress is not None:
@@ -1157,6 +1159,7 @@ def _cell_pages(file_path, output_dir, config, input_class, client, progress,
     sheets = ([read_csv(file_path)] if input_class == "csv"
               else read_workbook(file_path, output_dir))
     pages, sheet_report = cell_pages.build_pages(sheets)
+    check_page_range(config.page_range, len(pages))
     selected = _select_text_blocks(pages, config.page_range)
     results = [_page_result(n, {"ok": True, "data": data, "status": "ok", "attempts": 0,
                                 "model_calls": 0, "source": "cells"})
@@ -1301,6 +1304,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                 page_range=config.page_range,
             )
         trace.phase("rasterize_done")
+        if input_class != "image":           # the range is not used for a picture
+            check_page_range(config.page_range, total_pages)
 
         page_numbers = sorted(page_images.keys())
         n_pages = len(page_numbers)
@@ -1391,7 +1396,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     if not added_chunks:
         _stop_without_content(page_results, hires_images)
     if page_notes and not any(pr["ok"] for pr in page_results) and all(pr.get("not_drawn") for pr in page_results):
-        raise Refusal(" ".join(["The document was not converted.", *(note["note"] for note in page_notes[:3])]))
+        raise Refusal(" ".join(["The document was not converted.", *(note["note"] for note in page_notes[:3])]), "not_readable")
     without_text = _not_readable(page_results)
     added_chunks += [{"chunk_id": f"p{note['page']}_not_drawn", "pages": [note["page"]], "page": note["page"], "title": None,
                       "content": f"[{note['note']}]", "keywords": [], "section_type": "other"}

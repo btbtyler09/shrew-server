@@ -8,6 +8,7 @@ from PIL import Image
 from app.assembly import assemble_document
 from app.models import PipelineConfig
 from app.pipeline import CancelledException
+from app.refusal import Refusal
 from app.structured_pipeline import (
     build_structured_json,
     gate_metrics,
@@ -363,7 +364,7 @@ def test_text_modality_page_range_preserves_original_page_numbers(tmp_path):
 def test_text_modality_page_range_clamps_past_the_end(tmp_path, monkeypatch):
     monkeypatch.setenv("SHREW_MISSING_TEXT", "0")      # the stand-in's page has none of the text
     """A range that runs past the last block clamps to the document, and one
-    that starts past the end schedules nothing (no error)."""
+    that starts past the end is refused before any call of the model."""
     doc_path = _numbered_blocks_doc(tmp_path, n=4)
 
     # 3-6 on a 4-block doc -> blocks 3 and 4 only.
@@ -374,14 +375,14 @@ def test_text_modality_page_range_clamps_past_the_end(tmp_path, monkeypatch):
     )
     assert len(client.calls) == 2
 
-    # Entirely past the end -> nothing scheduled, total_pages still the whole doc.
     empty = FakeClient([])  # must never be called
-    result = run_structured_pipeline(
-        str(doc_path), str(tmp_path / "out2"), _make_config(page_range=(9, 12)),
-        client=empty,
-    )
+    with pytest.raises(Refusal, match="9-12 is outside the document, which has 4 pages") as error:
+        run_structured_pipeline(
+            str(doc_path), str(tmp_path / "out2"), _make_config(page_range=(9, 12)),
+            client=empty,
+        )
+    assert error.value.reason == "wrong_pages"
     assert empty.calls == []
-    assert result.processing_log["total_pages"] == 4
 
 
 def test_spreadsheet_page_range_bounds_model_work(tmp_path):

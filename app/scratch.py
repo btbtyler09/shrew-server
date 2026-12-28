@@ -33,6 +33,8 @@ import os
 import stat
 import tempfile
 
+from .refusal import body
+
 logger = logging.getLogger("shrew.scratch")
 
 DEFAULT_SCRATCH_DIR = "/dev/shm/shrew"
@@ -241,7 +243,7 @@ def is_full_error(exc: BaseException | None) -> bool:
 
 def full_body() -> dict:
     """The one 507 body every scratch-full path returns."""
-    return {"error": FULL_DETAIL, "detail": FULL_DETAIL, "reason": "scratch_full"}
+    return body(FULL_DETAIL, "scratch_full")
 
 
 FULL_DETAIL = ("scratch space full: uploaded documents are held in memory only, and the scratch "

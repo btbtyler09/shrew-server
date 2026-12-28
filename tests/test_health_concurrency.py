@@ -236,7 +236,7 @@ def test_pipeline_error_releases_lease(api_client, monkeypatch):
 
 def test_queued_request_cancelled_by_deadline_releases_lease(api_client, monkeypatch):
     """A request cancelled while WAITING for capacity (deadline fires in the
-    queue) must release its queued lease and answer 499 — the running
+    queue) must release its queued lease and answer 500 (timed_out) — the running
     conversion is untouched."""
     monkeypatch.setenv("SHREW_CONVERT_DEADLINE_S", "1")
     fake = _BlockingPipeline()
@@ -249,9 +249,9 @@ def test_queued_request_cancelled_by_deadline_releases_lease(api_client, monkeyp
                     msg="first running")
         # Queued request hits the 1s deadline before capacity frees up.
         # (The deadline also cancels fut1's watcher-cancelled pipeline: the
-        # fake honors cancellation, so fut1 comes back 499 as well.)
+        # fake honors cancellation, so fut1 comes back 500 as well.)
         fut2 = pool.submit(api_client.post, "/v1/convert", files=_upload_png())
-        assert fut2.result(timeout=30).status_code == 499
+        assert fut2.result(timeout=30).status_code == 500
         _wait_until(lambda: _conversions(api_client)["queued"] == 0,
                     msg="queued lease released")
         fake.release.set()

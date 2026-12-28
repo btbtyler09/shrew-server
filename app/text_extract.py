@@ -60,7 +60,7 @@ def check_text_size(path: str) -> None:
     if size > cap:
         raise Refusal(
             f"The file is {size / 1e6:.0f} MB. It was not converted. The limit for text files is "
-            f"MAX_TEXT_MB={MAX_TEXT_MB:.0f} MB. Split the file, or increase MAX_TEXT_MB.")
+            f"MAX_TEXT_MB={MAX_TEXT_MB:.0f} MB. Split the file, or increase MAX_TEXT_MB.", "file_too_large", 413)
 
 
 _BYTE_ORDER_MARKS = ((codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"),
@@ -154,7 +154,7 @@ def extract_rtf(path: str, output_dir: str) -> str:
     if not os.path.exists(txt_path):
         raise Refusal(
             "The LibreOffice conversion gave no text file. The document was not converted. Make sure that the file "
-            "opens, then convert it again."
+            "opens, then convert it again.", "crashed"
         )
     return Path(txt_path).read_text(encoding="utf-8", errors="replace")
 

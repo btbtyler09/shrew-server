@@ -51,7 +51,7 @@ TEXTS = [
     ("Failed to load workbook {}: no sheet could be read", "spreadsheet_extract.py", "The workbook was not converted: no"),
     ("{} is {} MB — text-family inputs are capped at MAX_TEXT_MB={} MB (raise the env var if legitimate)",
      "text_extract.py", "The file is {} MB. It was not converted. The limit for text files"),
-    ("Page range {}-{} is outside document ({} pages)", "pipeline.py", "Page range "),
+    ("Page range {}-{} is outside document ({} pages)", "refusal.py", "Page range "),
     ("{}/{} pages failed VLM transcription after all retries (pages: {})", "pipeline.py", "{} of {} pages have no text"),
     ("model backend unreachable: no answer for any of {} text pages", "structured_pipeline.py",
      "There is no answer from the model server for any of"),

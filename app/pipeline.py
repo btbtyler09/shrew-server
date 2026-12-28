@@ -26,7 +26,7 @@ from .docling_client import create_figure_converter, detect_figures
 from .models import PipelineConfig, PipelineResult
 from .prompts import DIRECT_CONVERT_PROMPT, FIGURE_CLASSIFY_PROMPT
 from .rasterizer import RASTERIZE_LOCK, classify_file, prepare_pages
-from .refusal import Refusal
+from .refusal import Refusal, check_page_range
 from .text_extract import extract_text
 from .structured import (
     _approx_tokens,
@@ -869,13 +869,11 @@ def run_pipeline(
         start_p, end_p = config.page_range
     else:
         start_p, end_p = 1, total_pages
+    check_page_range(config.page_range, total_pages)
     lacking = [note["note"] for note in getattr(page_images, "notes", []) if note["dpi"] is None]
     if lacking:                         # this pipeline gives no document with a page less
-        raise Refusal(" ".join(["The document was not converted.", *lacking[:3]]))
+        raise Refusal(" ".join(["The document was not converted.", *lacking[:3]]), "not_readable")
     page_numbers = [n for n in range(start_p, min(end_p, total_pages) + 1) if n in page_images]
-    if not page_numbers:
-        raise Refusal(f"Page range {start_p}-{end_p} is outside the document, which has {total_pages} pages. "
-                         "Enter pages that the document has.")
     logger.info(f"Processing pages {page_numbers[0]}-{page_numbers[-1]} "
                 f"({len(page_numbers)} pages)")
 

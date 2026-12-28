@@ -3,6 +3,12 @@
 ## v0.6.7 (not released)
 
 - **Error answers no longer contain internal details.**
+- **Each refusal has one word for its cause.** The new field `reason` stands in the JSON answer and in the `error` event of `/v1/convert/stream`. The README has the list. The same sentence stands in `error` and in `detail`.
+- **A document that is refused again each time has a 4xx code.** Before, these were 500, and clients sent the file again for nothing. Now 422: too large when unpacked, too many cell formats or picture points, more memory than the limit, a file that cannot be read, a file with a password. 413: a text file larger than `MAX_TEXT_MB`.
+- **`pages` that are all outside of the document give 422.** Before, the answer was 200 without text (500 in the old pipeline). A range that only ends after the last page is good, as before.
+- **The end by `SHREW_CONVERT_DEADLINE_S` is 500 with `timed_out`**, when the caller still waits. Before, it was 499.
+- **`SHREW_WORKBOOK_MAX_S` counts processor time**, so a busy machine does not refuse a workbook. After twice this time on the clock, the reading ends too.
+- **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.
 
 ## v0.6.6 — 2026-12-29
 

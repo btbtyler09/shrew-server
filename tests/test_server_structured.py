@@ -151,7 +151,7 @@ def test_empty_answers_have_a_reason_of_their_own_and_are_no_outage(api_client, 
         assert "model_empty_answers: an empty answer for 2 of 2 pages" in resp.text
     else:
         assert resp.status_code == 422      # a gateway may turn every 5xx into "cannot be reached"
-        assert resp.json() == {"error": "an empty answer for 2 of 2 pages", "reason": "model_empty_answers"}
+        assert resp.json() == {"error": "an empty answer for 2 of 2 pages", "detail": "an empty answer for 2 of 2 pages", "reason": "model_empty_answers"}
 
 
 def test_rasterize_lock_is_shared_between_legacy_and_structured_pipelines():

@@ -339,9 +339,11 @@ def read_msg(path: str) -> dict:
     try:
         ole = olefile.OleFileIO(path)
     except OSError as e:
+        if e.errno:                     # the machine, and not the file
+            raise
         logger.exception("the mail was not opened")
         raise Refusal("The mail was not opened, so it was not converted. Open it in Outlook, save it again, "
-                      "then convert the new file.") from e
+                      "then convert the new file.", "not_readable") from e
     with ole:
         return _read_message(ole, [], DEFAULT_CODEPAGE, 0)
 

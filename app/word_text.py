@@ -37,7 +37,7 @@ def _parts(z: zipfile.ZipFile) -> list[str]:
 
 def _read(z: zipfile.ZipFile, name: str) -> bytes:
     if z.getinfo(name).file_size > ooxml.MAX_PART_BYTES:
-        raise Refusal(ooxml.part_too_large())
+        raise Refusal(ooxml.part_too_large(), "file_too_large")
     return z.read(name)
 
 

@@ -56,11 +56,13 @@ class ProgressReporter:
             "result": result,
         })
 
-    def emit_error(self, message: str):
-        """Push an error event."""
+    def emit_error(self, text: str, reason: str | None = None, message: str | None = None):
+        """Push an error event. ``message``: three old errors have their word in front of the sentence there."""
         self.queue.put({
             "event": "error",
-            "message": message,
+            "message": message or text,
+            "detail": text,
+            **({"reason": reason} if reason else {}),
         })
 
     def sentinel(self):

@@ -419,7 +419,7 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_PAGE_MAX_S` | The same for the processor time of one drawing, in seconds | `30` |
 | `SHREW_RASTER_MAX_MB` | The most memory in MB that the drawing of one document may use, and also its conversion by LibreOffice. A document that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
 | `SHREW_WORKBOOK_MAX_MB` | The most memory in MB that the reading of one workbook may use. A workbook with more than 5 MB of XML is read in a process of its own. One that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
-| `SHREW_WORKBOOK_MAX_S` | The most time for it, in seconds. `0` = no limit | `1800` |
+| `SHREW_WORKBOOK_MAX_S` | The most processor time for it, in seconds. After twice this time on the clock, the reading ends too. `0` = no limit | `1800` |
 | `IMAGE_MAX_MB` | The most memory in MB that the reading of a picture file with more than 178,956,970 points may need. A larger one is refused with its size | `1200` |
 | `SHREW_MEM_LIMIT` | Docker Compose only: the memory limit of the container, with its tmpfs. For a container with `6g`, set `SHREW_RASTER_MAX_MB=2500` and `SHREW_WORKBOOK_MAX_MB=2500`: two such processes can run at the same time. When the values do not fit, the server says so in its log at the start | `16g` |
 | `SHREW_VLLM_URL` | URL of Doc Processing model (set automatically by compose) | — |
@@ -1015,6 +1015,30 @@ data: {"percent": 70, "message": "Extracting metadata..."}
 event: complete
 data: {"percent": 100, "result": { ... full response ... }}
 ```
+
+### When a document is refused
+
+The JSON answer has the same sentence in `error` and in `detail`, and one word in `reason`. The words are a fixed list. With 4xx, the
+same file with the same settings is refused again, so do not send it again. With 5xx, a new try can help.
+
+| Code | `reason` | Cause |
+|---|---|---|
+| 413 | `file_too_large` | The file has more bytes than `MAX_UPLOAD_MB` or `MAX_TEXT_MB` |
+| 422 | `file_too_large` | The file is too large when it is unpacked, or has too many cell formats or picture points |
+| 422 | `memory_limit` | The document needs more memory than `SHREW_RASTER_MAX_MB` or `SHREW_WORKBOOK_MAX_MB` |
+| 422 | `time_limit` | The workbook needs more processor time than `SHREW_WORKBOOK_MAX_S` |
+| 422 | `not_readable` | The file is damaged or of another kind, or none of its pages can be drawn |
+| 422 | `password` | The file has a password |
+| 422 | `wrong_pages` | All pages of `pages` are outside of the document. A range that ends after the last page is good |
+| 422 | `no_text`, `model_empty_answers` | See [Failure handling](#failure-handling-large-document-resilience) |
+| 500 | `timed_out` | A time limit on the clock: a busy machine can be the cause |
+| 500 | `crashed` | A process ended without a result |
+| 503 | `model_backend_unavailable` | The model server does not answer |
+| 507 | `scratch_full` | The scratch space is full |
+
+A refusal without `reason` is a request that is not valid (400, 422) or an error in the server (500). The log of the server has the
+cause of each refusal. `/v1/convert/stream` checks the request first and gives these codes too. After its start, the code is 200, and
+the event `error` has the sentence in `message` and `detail`, and the word in `reason`.
 
 ### `GET /health`
 

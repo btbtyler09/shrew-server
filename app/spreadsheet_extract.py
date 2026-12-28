@@ -28,7 +28,8 @@ from openpyxl.utils import column_index_from_string
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, WINDOWS_EPOCH, from_excel
 
 from . import number_format, symbols
-from .refusal import Refusal
+from .password import has_password
+from .refusal import PASSWORD, Refusal
 
 logger = logging.getLogger("shrew.spreadsheet_extract")
 
@@ -297,7 +298,7 @@ def check_workbook_zip_size(path: str) -> None:
         raise Refusal(
             f"The list of cell formats in the workbook is {styles / 1e6:.0f} MB when unpacked, and the limit is "
             f"{WORKBOOK_MAX_STYLES_MB:.0f} MB. The workbook was not converted. Copy the cells into a new workbook, "
-            "then convert the new file.")
+            "then convert the new file.", "file_too_large")
 
 
 def _check_unpacked(total: int) -> None:
@@ -305,7 +306,7 @@ def _check_unpacked(total: int) -> None:
         raise Refusal(
             f"The workbook is {total / 1e6:.0f} MB when unpacked, and the limit is "
             f"{SPREADSHEET_MAX_UNCOMPRESSED_MB:.0f} MB (zip-bomb protection). The workbook was not converted. "
-            "For a real workbook, increase SPREADSHEET_MAX_UNCOMPRESSED_MB.")
+            "For a real workbook, increase SPREADSHEET_MAX_UNCOMPRESSED_MB.", "file_too_large")
 
 _RANGE_RE = re.compile(
     r"""
@@ -352,7 +353,7 @@ def _convert_to_xlsx(src_path: str, output_dir: str) -> str:
     if not os.path.exists(xlsx_path):
         raise Refusal(
             "The LibreOffice conversion gave no xlsx file. The workbook was not converted. Make sure that the "
-            "workbook opens, then convert it again."
+            "workbook opens, then convert it again.", "crashed"
         )
     return xlsx_path
 
@@ -1214,12 +1215,16 @@ def _read_once(work_path: str, name: str, formulas: dict | None = None, wanted: 
     try:
         wb = load_book(work_path, data_only=True, cells=None if wanted is None else cells)
     except Exception as e:
+        if isinstance(e, MemoryError) or getattr(e, "errno", None):         # the machine, and not the file
+            raise
         logger.exception("the workbook %s was not opened", name)
+        if has_password(work_path):
+            raise Refusal(PASSWORD, "password") from e
         raise Refusal("The workbook was not opened, so it was not converted. Open it in Excel, save it again, "
-                      "then convert the new file.") from e
+                      "then convert the new file.", "not_readable") from e
     if not wb.sheetnames:               # an empty answer would look like an empty file
         raise Refusal("The workbook was not converted: no sheet could be read. "
-                           "Open it in Excel, save it again, then convert the new file.")
+                      "Open it in Excel, save it again, then convert the new file.", "not_readable")
     if formulas is None:
         formulas = _formulas_without_value(work_path, whole=True)
 

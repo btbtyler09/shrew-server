@@ -85,7 +85,7 @@ def test_a_workbook_over_the_limits_is_refused_with_a_sentence(tmp_path, monkeyp
         se.read_workbook(path, str(tmp_path))
     monkeypatch.setenv("SHREW_WORKBOOK_MAX_MB", "4096")
     monkeypatch.setenv("SHREW_WORKBOOK_MAX_S", "0.5")
-    with pytest.raises(RuntimeError, match=r"^The workbook was not read after 0\.5 s\. It was not converted\. .*SHREW_WORKBOOK_MAX_S"):
+    with pytest.raises(RuntimeError, match=r"^The workbook needs more than 0\.5 s of processor time\. It was not converted\. .*SHREW_WORKBOOK_MAX_S"):
         se.read_workbook(path, str(tmp_path))
 
 

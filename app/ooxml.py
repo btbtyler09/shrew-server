@@ -22,7 +22,7 @@ def part_too_large() -> str:
 def read_part(z: zipfile.ZipFile, name: str):
     """The root element of one part of the file."""
     if z.getinfo(name).file_size > MAX_PART_BYTES:
-        raise Refusal(part_too_large())
+        raise Refusal(part_too_large(), "file_too_large")
     return ET.fromstring(z.read(name))
 
 
