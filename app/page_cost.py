@@ -12,7 +12,7 @@ Needs Python 3.11 or newer and pypdf 7.4.2 or newer. PDFium is not used here: PD
 reads the whole page when the page is opened, and that step alone can use up the memory.
 
 "mb" is the highest memory of a process that opens the file with pypdfium2 and calls page.render(scale=dpi/72),
-Python included. "seconds" is processor time. The numbers in MODEL_... were measured, see README.md.
+Python included. "seconds" is processor time. The numbers in MODEL_... were measured on 416 pages.
 
 The program never unpacks a picture. Page contents are unpacked with a limit (LIMITS), every loop ends at a limit
 for time, and each part of a page (form) is read only once. If a limit is reached, "sure" is False: treat the page

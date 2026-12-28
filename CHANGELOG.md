@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.6.5 — not released
+## v0.6.5 — 2026-12-29
 
 - **One oversized page does not stop its document.** Each drawing of a PDF page now has its own limits: 2,048 MB of memory and 30 s of processor time (`SHREW_PAGE_MAX_MB`, `SHREW_PAGE_MAX_S`). A page that reaches one is drawn again alone, then smaller, down to 72 dpi. If it cannot be drawn at all, it gets the text of the file, and the other pages are converted as usual. Before, the whole document ended with an error. New field `processing_log.page_notes`, with a sentence for each such page. Very large sheets (longer than 60 inches) are named there too, because their picture has less than 100 dpi. The old pipeline still ends with an error. New package: `pypdf`.
 - **A heading at the top of a page is not lost.** When a page ended without a full stop, and the next one began with a heading and a text that starts with a number or a small letter, the text was joined to the page before, and the heading stood at the end of its page. Now a title that stands directly above its text starts a part of its own. On a scan, this holds for a title with a number.
