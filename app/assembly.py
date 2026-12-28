@@ -135,15 +135,19 @@ def rows_narrower_than_head(html) -> bool | None:
     return sum(width < last_heading for width in widths) > len(widths) / 2
 
 
-# "3. Do not open it", "4.2 INSTALLATION", "4.2 OIL PUMP": a new step or section. "4.2 bar",
-# "155 MPa", "150.5 PSIG" and "4.2 GPM MINIMUM FLOW" are values. "4.2 In" can be both.
+# "3. Do not open it", "4.2 INSTALLATION", "4.2 OIL PUMP", "4.2 In service": a new step or section.
+# "4.2 bar", "155 MPa", "150.5 PSIG", "4.2 In wide" and "4.2 GPM MINIMUM FLOW" are values. "4.2 In" can be both.
+_UP = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĚĞĢĪĮİĶĹĻĽŁŃŅŇŐŒŔŘŚŞŠŢŤŪŮŰŲŹŻŽȘȚẞΑ-ΡΣ-ΫА-ЯЁЄІЇҐ"        # without Ω, the unit
+_LOW = "a-zß-öø-ÿāăąćčďđēėęěğģīįıķĺļľłńņňőœŕřśşšţťūůűųźżžșțα-ώа-яёєіїґ"
 _NUMBERED_START = re.compile(
-    r"\s*(?:(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?:[A-Z][a-z]{2}|"
-    r"(?!(?:PSI[AGD]|K?PA[AG]|M?BAR[AG]?|[SA]CF[MHD]|MMSCFD?|MMBTU|BTUH?|INCH(?:ES)?|FEET|HOURS?|TIMES|PERCENT)\b)[A-Z]{4,})"
-    r"|\d+[.)]\s+(?:[A-Z][a-z] [a-z]{2}|[A-Z]{2,} [A-Z]{2,})"
+    rf"\s*(?:(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?:[{_UP}][{_LOW}]{{2}}|"
+    rf"(?!(?:PSI[AGD]|K?PA[AG]|M?BAR[AG]?|[SA]CF[MHD]|MMSCFD?|MMBTU|BTUH?|INCH(?:ES)?|FEET|HOURS?|TIMES|PERCENT|ÅNGSTRÖM)\b)[{_UP}]{{4,}})"
+    rf"|\d+[.)]\s+(?:[{_UP}][{_LOW}] [{_LOW}]{{2}}|[{_UP}]{{2,}} [{_UP}]{{2,}})"
+    rf"|\d+(?:\.\d+)+\.?\s+(?!(?:Pa|Hz|Nm|Mm|Cm|Km|Kg|Lb|Ft|Kw|Kv|Ma|Ah|Wh|Db|Oz|Sq|Cu)\b|In (?:per|and|or|of|on|by|to|at|for|from|max|min|dia|wide|long|"
+    rf"high|deep|thick|apart|above|below|each|square)\b)[{_UP}][{_LOW}] [{_LOW}]{{2}}"
     r"|\d+(?:\.\d+)+\.?\s+(?!(?:[GKMH]?PA|PSI|M?BAR|[GRLBKF]?PM|[GCB]P[HD]|CF[MH]|[KM]?WH?|HP|[KM]?V[AD]?C?|M?AMP|[CKM]?M|KG|LBS?|FT|IN|NM|K?N|"
     r"[KMG]?HZ|SEC|MIN|HRS?|DAY|PP[MB]|TONS?|DEG|DN|MAX|DIA|QTY|SQ|CU|TO|AT|OF|OR|AND|BY|ON|IS|ARE|FOR|PER|NOT)\b)"
-    r"[A-Z]{2,3} (?!(?:PER|AND|FOR|MAX|MIN|ABS|DIA|EACH|WITH|WHEN|ARE|WAS)\b)[A-Z]{3,})")
+    rf"[{_UP}]{{2,3}} (?!(?:PER|AND|FOR|MAX|MIN|ABS|DIA|EACH|WITH|WHEN|ARE|WAS)\b)[{_UP}]{{3,}})")
 _CUT_WORD_END = re.compile(r"([^\W\d_]{2,})-\s*\Z")
 _CUT_WORD_START = re.compile(r"\s*([^\W\d_]+)")
 
@@ -163,6 +167,19 @@ def _starts_like_continuation(text: str) -> bool:
     return bool(head) and (head.islower() or head.isdigit()) and not _NUMBERED_START.match(text)
 
 
+def _own_heading(chunk: dict, before: dict, titles: Counter) -> bool:
+    """Does the text of the chunk stand directly below its heading? Then it starts a part of its own. The title
+    can also stand further down on the page, or be made up by the model, or be the title of the part before, or
+    stand on other pages too. On a scan nobody can say who made it, but a model makes up no number."""
+    title = _plain(chunk.get("title"))
+    return bool(title) and title != _plain(before.get("title")) and titles[title] < 2 and (
+        chunk.get("title_above") or chunk.get("title_source") == "not_checked" and bool(_NUMBERED_START.match(chunk["title"] + "  ")))
+
+
+def _plain(title: str | None) -> str:
+    return " ".join((title or "").casefold().split())
+
+
 def stitch_pages(pages_chunks: list[tuple[int, list[dict]]], tables=()) -> list[dict]:
     """Merge a page's first prose chunk into the previous page's last chunk
     when the content clearly continues across the page break.
@@ -172,7 +189,7 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]], tables=()) -> list[
     section_type/page. Merge conditions (assembly-spec §3): the previous
     assembled chunk's last page is page-1, both contents are prose (not
     list-like), the previous content does not end in terminal punctuation,
-    and the next content starts lowercase/digit. A figure or table caption is
+    and the next content starts lowercase/digit and has no heading of its own. A figure or table caption is
     never continued: the renderers leave captions out. Merged chunks keep the
     earlier chunk_id/title and union keywords (order-preserving).
 
@@ -182,6 +199,7 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]], tables=()) -> list[
     """
     merged = []
     known = None
+    titles = Counter(title for _, chunks in pages_chunks for title in {_plain(c.get("title")) for c in chunks})
     for page, chunks in pages_chunks:
         for i, src in enumerate(chunks):
             c = {**src, "pages": [page]}
@@ -190,7 +208,8 @@ def stitch_pages(pages_chunks: list[tuple[int, list[dict]]], tables=()) -> list[
                     and not _CAPTION.match(prev["content"])
                     and _is_prose(prev["content"]) and _is_prose(c["content"])
                     and not _TERMINAL_END.search(prev["content"].rstrip())
-                    and _starts_like_continuation(c["content"])):
+                    and _starts_like_continuation(c["content"])
+                    and not _own_heading(c, prev, titles)):
                 before, gap, after = prev["content"].rstrip(), " ", c["content"].lstrip()
                 halves = cut_word(before, after)
                 if halves:
@@ -621,6 +640,7 @@ def assemble_document(doc_id, file_path, source, page_results,
                 "page": page,
                 "title": chunk.get("title"),
                 "title_source": (chunk.get("title_source") or "not_checked") if chunk.get("title") else None,
+                "title_above": chunk.get("title_above", False),
                 "content": chunk.get("content"),
                 "keywords": chunk.get("keywords", []),
                 "section_type": chunk.get("section_type"),
@@ -631,6 +651,8 @@ def assemble_document(doc_id, file_path, source, page_results,
         chunks = stitch_pages(pages_chunks, [t for pr in ok_pages for t in pr["data"].get("tables") or []])
     else:
         chunks = [c for _, page_chunks in pages_chunks for c in page_chunks]
+    for c in chunks:
+        c.pop("title_above")
 
     tables = []
     last_of_group: dict = {}

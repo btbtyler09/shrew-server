@@ -25,10 +25,14 @@ def _same(read: list[str], true: list[str]) -> bool:
                          and edit_distance(*wrong[0]) <= 1 and wrong[0][0].isalpha())
 
 
+def _stands(words: list[str], page_words: list[str]) -> bool:
+    size = len(words)
+    return any(_same(words, page_words[i:i + size]) for i in range(len(page_words) - size + 1))
+
+
 def source_of(title: str, page_words: list[str]) -> str:
     words = _words(title)
-    size = len(words)
-    if any(_same(words, page_words[i:i + size]) for i in range(len(page_words) - size + 1)):
+    if _stands(words, page_words):
         return DOCUMENT
     # The page can have other spaces than the model: "S ummary".
     return DOCUMENT if len("".join(words)) >= 8 and "".join(words) in "".join(page_words) else MODEL
@@ -43,6 +47,9 @@ def mark(data: dict, lines: list[dict], complete: bool) -> None:
         if (chunk.get("title") or "").strip():
             source = source_of(chunk["title"], page_words)
             chunk["title_source"] = NOT_CHECKED if source == MODEL and not (complete and page_words) else source
+            # Its text begins directly below it in the file, so it is the heading of this text.
+            begin = _words(chunk.get("content") or "")[:5]
+            chunk["title_above"] = source == DOCUMENT and bool(begin) and _stands(_words(chunk["title"]) + begin, page_words)
 
 
 def report(chunks: list[dict]) -> dict:

@@ -97,7 +97,7 @@ def test_a_lost_no_at_the_start_of_a_line(page, line, there):
 
 @pytest.mark.parametrize("start,own", [
     ("3. Do not open the valve", True), ("5. OIL PUMP", True), ("4.2 OIL PUMP", True), ("4.2 GAS SUPPLY SYSTEM", True),
-    ("1.2.3 DO NOT OPEN", True), ("4.2 INSTALLATION", True), ("4.2 Installation", True), ("4.2 In", False), ("4.2 In service inspection", False),
+    ("1.2.3 DO NOT OPEN", True), ("4.2 INSTALLATION", True), ("4.2 Installation", True), ("4.2 In", False), ("4.2 In service inspection", True),
     ("4.2 bar at all times", False), ("4.2 MPa at the pump", False), ("4.2 BAR AT ALL TIMES", False), ("4.2 GPM MINIMUM FLOW", False),
     ("4.2 PSI MAXIMUM PRESSURE", False), ("4.2 RPM MOTOR SPEED", False), ("4.2 MM THICK PLATE", False), ("4.2 KW MOTOR", False),
     ("150.5 PSIG", False), ("4.2 AT THE PUMP", False), ("4.2 TO THE PUMP", False), ("4.2 SCM PER HOUR", False), ("2. DN 50 pipe", False),
