@@ -151,3 +151,13 @@ def test_no_part_takes_long(data):
     start = time.process_time()
     word_text._with_stored_name(data)
     assert time.process_time() - start < 2
+
+
+@pytest.mark.parametrize("coding", ["utf-8", "windows-1252"])
+def test_the_name_in_any_xml(upload, coding):
+    """A name can have a quote, and the XML another encoding: it stays correct, and its other text the same."""
+    from xml.dom.minidom import parseString
+    path = upload(".docx", 'Caf\u00e9 "A" & <B>.docx')
+    data = f'<?xml version="1.0" encoding="{coding}"?><a n="{sent_name._key(path)}">caf\u00e9 {path}</a>'.encode(coding)
+    a = parseString(sent_name.put_back_xml(data, path)).documentElement
+    assert a.getAttribute("n") == 'Caf\u00e9 "A" & <B>' and a.firstChild.data == 'caf\u00e9 Caf\u00e9 "A" & <B>.docx'

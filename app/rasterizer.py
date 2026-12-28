@@ -997,7 +997,7 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
     its limits. A page that reaches one is drawn again alone, so the memory that earlier pages left
     behind does not count; if it still needs too much, smaller. The other pages go on in a new process."""
     end = time.monotonic() + float(os.environ.get("SHREW_RASTER_TIMEOUT_S", RASTER_TIMEOUT_S_DEFAULT))
-    images, dims, notes, first = {}, {}, [], 1
+    images, dims, notes, damaged, first = {}, {}, [], set(), 1
 
     def draw(low, high, pages):
         """The page at which the process was stopped, or None, and what it has told."""
@@ -1012,7 +1012,7 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
                 stopped = following if following <= (pages[1] or total) else None
         images.update({n: (Path(d), Path(h)) for n, (d, h) in found.items()})
         dims.update(sizes)
-        notes.extend(_damaged(n) for n in watch.damaged)
+        damaged.update(watch.damaged)
         return stopped, total, watch
 
     with RASTERIZE_LOCK:
@@ -1026,7 +1026,8 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
                 advised = _advised_dpi(pdf_path, stopped, high_dpi, watch, end)
                 for dpi in dict.fromkeys((advised or floor, floor)):
                     if draw(min(low_dpi, dpi), dpi, (stopped, stopped))[0] is None:
-                        notes.append(drawn_smaller(stopped, dpi, high_dpi))
+                        if stopped not in damaged:
+                            notes.append(drawn_smaller(stopped, dpi, high_dpi))
                         break
                 else:
                     images.pop(stopped, None)
@@ -1035,6 +1036,7 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
             first = stopped + 1
             if first > total:
                 break
+    notes += [_damaged(page) for page in damaged - {note["page"] for note in notes}]
     named = {note["page"] for note in notes}
     for page in images:
         dpi = min(high_dpi, round(72 * RENDER_MAX_LONG_EDGE / max(*dims[page], 1)))

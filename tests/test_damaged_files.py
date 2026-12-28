@@ -237,3 +237,30 @@ def test_a_mail_that_no_reader_can_take_apart(tmp_path, monkeypatch):
     with pytest.raises(Refusal) as error:
         text_extract.extract_eml(str(tmp_path / "a.eml"))
     assert error.value.reason == "not_readable"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_damaged_page_does_not_hide_that_the_model_server_is_away(api_client, monkeypatch, route):  # noqa: F811
+    """The damaged page went nowhere near the model. No page that was asked for got an answer."""
+    from tests.test_health_concurrency import FakeVLMClient
+
+    def away(*args, **kwargs):
+        raise ConnectionError("no answer")
+    monkeypatch.setattr(FakeVLMClient, "chat_completion", away)
+    code, answer = _send(api_client, route, "a.pdf", _damaged_pages(2))
+    assert answer["reason"] == "model_backend_unavailable"
+
+
+def test_a_damaged_page_that_was_stopped_has_one_note(tmp_path, monkeypatch):
+    path = tmp_path / "a.pdf"
+    path.write_bytes(_damaged_pages(1))
+    run, stops = rasterizer._run_isolated, [1]
+
+    def stopped_at_first(name, *args, watch=None, **kwargs):
+        if name == "_raster_worker" and stops:
+            watch.page, watch.total = stops.pop(), 3
+            raise rasterizer._PageStopped
+        return run(name, *args, watch=watch, **kwargs) if watch else run(name, *args, **kwargs)
+    monkeypatch.setattr(rasterizer, "_run_isolated", stopped_at_first)
+    images, total, _ = rasterizer.prepare_pages(str(path), str(tmp_path), 50, 50)
+    assert total == 3 and set(images) == {2, 3} and [(note["page"], note["dpi"]) for note in images.notes] == [(1, None)]

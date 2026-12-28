@@ -39,7 +39,12 @@ def put_back(text: str, path: str, form=str) -> str:
                   lambda m: m[1] + form(name if m[2] else os.path.splitext(name)[0]), text)
 
 
+def _as_xml(name: str) -> str:
+    return escape(name, {'"': "&quot;"}).encode("ascii", "xmlcharrefreplace").decode("ascii")
+
+
 def put_back_xml(data: bytes, path: str) -> bytes:
+    """The same in the bytes of an XML file. Nothing else in it changes, so its encoding need not be known."""
     if _key(path).encode() not in data:
         return data
-    return put_back(data.decode("utf-8"), path, escape).encode("utf-8")
+    return put_back(data.decode("latin-1"), path, _as_xml).encode("latin-1")

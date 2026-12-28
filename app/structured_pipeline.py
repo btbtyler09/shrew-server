@@ -1673,7 +1673,8 @@ def _stop_without_content(page_results, hires_images) -> None:
     too: the model answered well and found nothing to read. The reader then gets
     the picture of the page. An outage comes first: nobody has looked at the pages,
     so nobody can say that they are blank."""
-    if page_results and all(not pr["ok"] and (pr.get("model_status") or pr["status"]) == "transport_error" for pr in page_results):
+    asked = [pr for pr in page_results if not pr.get("not_drawn")]
+    if asked and all(not pr["ok"] and (pr.get("model_status") or pr["status"]) == "transport_error" for pr in asked):
         raise ModelBackendDownError(f"There is no answer from the model server for any page. {TRY_AGAIN}")
     if not hires_images or not page_results:
         return
@@ -1793,7 +1794,8 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
                    } if may_correct else set()
 
     checks: dict[int, coverage.PageCheck] = {}
-    outage = all(pr["status"] == "transport_error" for pr in page_results)
+    asked = [pr for pr in page_results if not pr.get("not_drawn")]
+    outage = bool(asked) and all(pr["status"] == "transport_error" for pr in asked)
     for pr in page_results:
         page = source.get(pr["page"]) or {"scan": True, "lines": []}
         if pr["ok"] and pr["source"] == "model":

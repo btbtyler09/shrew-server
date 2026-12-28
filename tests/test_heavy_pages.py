@@ -276,6 +276,12 @@ def test_the_text_of_a_page_that_cannot_be_drawn_comes_from_the_file(tmp_path, m
     assert [(note["page"], note["dpi"]) for note in log["page_notes"]] == [(2, None)]
 
 
+def test_a_document_of_one_page_that_cannot_be_drawn_has_the_text_of_the_file(tmp_path, monkeypatch):
+    """The model was asked for no page: that is no outage of its server."""
+    client, answer = run(tmp_path, monkeypatch, PICTURES)
+    assert client.pages == 0 and "The valve is closed." in answer["markdown"]
+
+
 def test_a_page_without_picture_and_without_text_is_named_in_the_text_too(tmp_path, monkeypatch):
     _, answer = run(tmp_path, monkeypatch, NORMAL, (612, 792, b"", 24), NORMAL)
     assert answer["processing_log"]["failed_page_numbers"] == [2]
