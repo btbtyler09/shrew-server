@@ -417,7 +417,7 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_SMALL_FILE_MB` | One more place **per uvicorn worker**, only for a file up to this size in MB. So a small file does not wait for minutes behind long documents. Its pages are drawn beside those of one long document. The number of model calls at once does not change. `0` = no such place | `1` |
 | `SHREW_PAGE_MAX_MB` | The most memory in MB that the drawing of one PDF page may use. A page that needs more is drawn smaller, down to 72 dpi, or not at all; the other pages are converted. `processing_log.page_notes` names it. The smaller one of this value and `SHREW_RASTER_MAX_MB` counts. `0` = no limit | `2048` |
 | `SHREW_PAGE_MAX_S` | The same for the processor time of one drawing, in seconds | `30` |
-| `SHREW_RASTER_MAX_MB` | The most memory in MB that the drawing of one document may use. A document that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
+| `SHREW_RASTER_MAX_MB` | The most memory in MB that the drawing of one document may use, and also its conversion by LibreOffice. A document that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
 | `SHREW_WORKBOOK_MAX_MB` | The most memory in MB that the reading of one workbook may use. A workbook with more than 5 MB of XML is read in a process of its own. One that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
 | `SHREW_WORKBOOK_MAX_S` | The most time for it, in seconds. `0` = no limit | `300` |
 | `IMAGE_MAX_MB` | The most memory in MB that the reading of a picture file with more than 178,956,970 points may need. A larger one is refused with its size | `1200` |

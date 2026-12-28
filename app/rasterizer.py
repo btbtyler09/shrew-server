@@ -156,6 +156,19 @@ def _own_memory_mb(pid: int) -> float:
         return 0.0
 
 
+def _group_memory_mb(group: int) -> float:
+    """The same for all processes of a group: LibreOffice is started by a script, and works in a process below it."""
+    total = 0.0
+    for name in os.listdir("/proc") if os.path.isdir("/proc") else ():
+        if name.isdigit():
+            try:
+                if os.getpgid(int(name)) == group:
+                    total += _own_memory_mb(int(name))
+            except OSError:                     # it has ended
+                pass
+    return total
+
+
 class _Work:
     """What a process does: its memory limit, and the sentences for the user when it does not come to an end."""
 
@@ -499,7 +512,13 @@ def run_libreoffice(convert_to: str, src_path: str, outdir: str,
                     timeout: float = 120.0, binary: str = "libreoffice") -> None:
     """Run one LibreOffice conversion, and once more with a new profile when it
     crashes: about 1 of 100 first conversions in a fresh container ends with
-    "Unspecified Application Error", and the same file works in the next try."""
+    "Unspecified Application Error", and the same file works in the next try.
+    It has the place of a drawing: not more than two such processes use memory at the same time."""
+    with RASTERIZE_LOCK:
+        _run_libreoffice(convert_to, src_path, outdir, timeout, binary)
+
+
+def _run_libreoffice(convert_to: str, src_path: str, outdir: str, timeout: float, binary: str) -> None:
     end = time.monotonic() + timeout            # both tries together have one time limit
     sizes: set[int] = set()
     try:
@@ -520,9 +539,8 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
     Two hardenings over a bare subprocess.run:
     - a unique ``-env:UserInstallation`` profile per invocation — concurrent
       conversions otherwise contend on the singleton profile lock and
-      spuriously fail (only one of the three call sites even ran under
-      RASTERIZE_LOCK);
-    - ``start_new_session`` + process-group SIGKILL on timeout —
+      spuriously fail;
+    - ``start_new_session`` + process-group SIGKILL at the limits of time and memory —
       ``subprocess.run(timeout=)`` kills only the wrapper, and an orphaned
       ``soffice.bin`` holding the profile lock poisons every later
       conversion on the host.
@@ -546,17 +564,29 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
             raise RuntimeError(
                 "LibreOffice is not installed. "
                 "Install it to process office documents: apt install libreoffice")
+        work, end = _Work(timeout), time.monotonic() + timeout
+        step = _LOOK_AT_MEMORY_S if work.most_mb < math.inf else timeout
         try:
-            _out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+            while True:
+                try:
+                    _out, err = proc.communicate(timeout=max(0.0, min(step, end - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    used = _group_memory_mb(proc.pid) if work.most_mb < math.inf else 0.0
+                    if used > work.most_mb:
+                        logger.warning("LibreOffice used %.0f MB of memory; it is stopped", used)
+                        raise RuntimeError(work.too_much) from None
+                    if time.monotonic() >= end:
+                        raise RuntimeError(
+                            f"LibreOffice conversion timed out after {timeout:.0f}s for {basename}. The document was not "
+                            "converted. Split the document, then convert the parts.") from None
+        except BaseException:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
             proc.wait()
-            raise RuntimeError(
-                f"LibreOffice conversion timed out after {timeout:.0f}s for {basename}. The document was not "
-                "converted. Split the document, then convert the parts.")
+            raise
         # 25.8 (Alpine) ends with 0 after an error too. On a full disk its lock file stays (".~lock.a.pdf#").
         results = [name for name in os.listdir(done) if not name.startswith(".~lock.")]
         if proc.returncode != 0 or not results or any(_may_be_cut(os.path.join(done, name), sizes) for name in results):

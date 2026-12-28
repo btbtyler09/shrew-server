@@ -14,6 +14,7 @@ The fix routes all PDFium work through a spawned worker process. These tests
 pin the contract: a worker segfault or hang becomes a RuntimeError for that
 one document, and the server process keeps serving the next one.
 """
+import sys
 import time
 import os
 
@@ -243,3 +244,53 @@ def test_a_document_that_needs_too_much_memory_is_stopped(tmp_path, monkeypatch)
     assert rasterizer.prepare_image_pages(str(path), str(tmp_path), 100, 200)[1] == 1
     monkeypatch.delenv("SHREW_RASTER_MAX_MB")               # the default
     assert rasterizer.prepare_image_pages(str(path), str(tmp_path), 100, 200)[1] == 1
+
+
+def _office_program(tmp_path, mb, seconds=20):
+    """A stand-in for LibreOffice: a script that starts a second process, and that one uses the memory."""
+    work = tmp_path / "work.py"
+    work.write_text(f"import sys, time\nheld = []\nfor _ in range({mb} // 10):\n    held.append(b'x' * 10_000_000)\n    time.sleep(0.01)\n"
+                    f"open(sys.argv[1] + '/a.pdf', 'wb').write(b'%PDF-1.4 %%EOF')\ntime.sleep({seconds})\n")
+    program = tmp_path / "office"
+    program.write_text(f'#!/bin/sh\nout="$6"\n{sys.executable} {work} "$out"\n')
+    program.chmod(0o755)
+    (tmp_path / "a.docx").write_bytes(b"a")
+    return str(program)
+
+
+def test_an_office_file_that_needs_too_much_memory_is_refused(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("SHREW_RASTER_MAX_MB", "150")
+    program, began = _office_program(tmp_path, 1000), time.monotonic()
+    with pytest.raises(RuntimeError, match=r"^The document needs more than 150 MB of memory\. It was not converted\. Other documents are not affected\."):
+        rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=30, binary=program)
+    assert time.monotonic() - began < 10 and "trying once more" not in caplog.text and not (tmp_path / "a.pdf").exists()
+    time.sleep(0.2)
+    assert not [p for p in os.listdir("/proc") if p.isdigit() and str(tmp_path / "work.py").encode() in _command_of(p)]
+
+
+def _command_of(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+@pytest.mark.parametrize("limit", ["400", "0"])
+def test_an_office_file_below_the_limit_is_converted(tmp_path, monkeypatch, limit):
+    monkeypatch.setenv("SHREW_RASTER_MAX_MB", limit)
+    rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=30, binary=_office_program(tmp_path, 100, seconds=0.5))
+    assert (tmp_path / "a.pdf").exists()
+
+
+def test_libreoffice_waits_for_the_place_of_a_drawing(tmp_path):
+    """Else three workbooks of the old kind could each use the limit beside a drawing."""
+    import threading
+    program = _office_program(tmp_path, 10, seconds=0)
+    work = threading.Thread(target=rasterizer.run_libreoffice, args=("pdf", str(tmp_path / "a.docx"), str(tmp_path)), kwargs={"binary": program})
+    with rasterizer.RASTERIZE_LOCK:
+        work.start()
+        work.join(1)
+        assert work.is_alive() and not (tmp_path / "a.pdf").exists()
+    work.join(20)
+    assert (tmp_path / "a.pdf").exists()
