@@ -141,8 +141,9 @@ _UP = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĚĞĢĪĮİĶĹĻĽŁŃŅŇŐŒŔŘŚŞ
 _LOW = "a-zß-öø-ÿāăąćčďđēėęěğģīįıķĺļľłńņňőœŕřśşšţťūůűųźżžșțα-ώа-яёєіїґ"
 _NUMBERED_START = re.compile(
     rf"\s*(?:(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?:[{_UP}][{_LOW}]{{2}}|"
-    rf"(?!(?:PSI[AGD]|K?PA[AG]|M?BAR[AG]?|[SA]CF[MHD]|MMSCFD?|MMBTU|BTUH?|INCH(?:ES)?|FEET|HOURS?|TIMES|PERCENT|ÅNGSTRÖM|VOLTS?|AMPS|AMPERES?|WATTS?|OHMS?|GALLONS?|LIT(?:ER|RE)S?|"
-    rf"MET(?:ER|RE)S?(?! AND)|MILES?|YARDS?|POUNDS?|OUNCES?|GRAMS?|TONN?ES?|NEWTONS?|DEGREES?|SECONDS?|MINUTES?|DAYS|WEEKS?|MONTHS?|YEARS?)\b)[{_UP}]{{4,}})"
+    rf"(?!(?:PSI[AGD]|K?PA[AG]|M?BAR[AG]?|[SA]CF[MHD]|MMSCFD?|MMBTU|BTUH?|INCH(?:ES)?|FEET|HOURS?|TIMES|PERCENT|ÅNGSTRÖM|"
+    rf"VOLTS|AMPS|AMPERES|WATTS|OHMS|GALLONS|LIT(?:ER|RE)S|MET(?:ER|RE)S(?! AND)|MILES|YARDS(?! AND)|POUNDS|OUNCES|GRAMS|TONNES|TONS|"
+    rf"NEWTONS|DEGREES|SECONDS|MINUTES(?! OF)|DAYS|WEEKS|MONTHS|YEARS)\b)[{_UP}]{{4,}})"
     rf"|\d+[.)]\s+(?:[{_UP}][{_LOW}] [{_LOW}]{{2}}|[{_UP}]{{2,}} [{_UP}]{{2,}})"
     rf"|\d+(?:\.\d+)+\.?\s+(?!(?:Pa|Hz|Nm|Mm|Cm|Km|Kg|Lb|Ft|Kw|Kv|Ma|Ah|Wh|Db|Oz|Sq|Cu)\b|In (?:per|and|or|of|on|by|to|at|for|from|max|min|dia|diameter|radius|length|width|height|depth|thickness|wide|long|"
     rf"high|deep|thick|apart|above|below|each|square)\b)[{_UP}][{_LOW}] [{_LOW}]{{2}}"

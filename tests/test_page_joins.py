@@ -56,6 +56,15 @@ def _chunk(page, content, title="T"):
     ("The battery must give", "4.5 VOLTS at all times.", True),
     ("The tank has a volume of", "2.5 GALLONS.", True),
     ("Repeat the test after", "2.5 MINUTES.", True),
+    ("The value is", "4.2 SECONDS OR LESS.", True),
+    ("The value is", "4.2 METERS OR LESS.", True),
+    ("The value is", "4.2 METRES OR LESS.", True),
+    ("The value is", "4.2 POUNDS OR LESS.", True),
+    ("The value is", "4.2 YEARS OR LESS.", True),
+    ("The value is", "4.2 DEGREES OR LESS.", True),
+    ("The value is", "4.2 YARDS OR LESS.", True),
+    ("The value is", "4.2 TONNES OR LESS.", True),
+    ("The value is", "4.2 LITRES OR LESS.", True),
     ("The rod measures", "4.2 In diameter, with a smooth surface.", True),
     ("The resistance is", "4.2 MΩ BETWEEN THE TWO WIRES.", True),
     ("Approved by: J. Doe", "4.5 VOLTAGE TEST", False),
@@ -70,6 +79,16 @@ def _chunk(page, content, title="T"):
 def test_a_numbered_section_is_not_the_end_of_the_text_before_it(before, after, joined):
     out = asm.stitch_pages([(2, [_chunk(2, before)]), (3, [_chunk(3, after, "Installation")])])
     assert len(out) == (1 if joined else 2)
+
+
+@pytest.mark.parametrize("heading", [
+    "SECOND STAGE", "METER READING", "METRE RUN", "MINUTE BOOK", "MINUTES OF THE MEETING", "POUND LOCK", "YEAR PLAN", "MONTH END CLOSING",
+    "WEEK PLAN", "DEGREE DAYS", "YARD PIPING", "YARDS AND DOCKS", "METERS AND GAUGES", "VOLT METER", "WATT HOUR METER", "OHM METER",
+    "GRAM STAIN", "MILE POST LIST", "GALLON JUGS", "LITER BOTTLES", "TONES AND ALARMS", "AMPERE HOUR METER", "NEWTON METHOD"])
+def test_a_heading_that_begins_with_the_name_of_one_unit(heading):
+    """A value takes the plural: "4.2 SECONDS"."""
+    out = asm.stitch_pages([(2, [_chunk(2, "Approved by: J. Doe")]), (3, [_chunk(3, f"4.2 {heading}", "Installation")])])
+    assert len(out) == 2
 
 
 @pytest.mark.parametrize("before,after,other,text", [
