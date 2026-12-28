@@ -27,9 +27,9 @@ from openpyxl.styles.numbers import is_date_format
 from openpyxl.utils import column_index_from_string
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, WINDOWS_EPOCH, from_excel
 
-from . import number_format, symbols
+from . import number_format, sent_name, symbols
 from .password import has_password
-from .refusal import PASSWORD, Refusal
+from .refusal import PASSWORD, Refusal, the_file_is_the_cause
 
 logger = logging.getLogger("shrew.spreadsheet_extract")
 
@@ -269,29 +269,41 @@ def load_book(path: str, data_only: bool = False, cells=None):
     return reader.wb
 
 
+NOT_OPENED = "The workbook was not opened, so it was not converted. Open it in Excel, save it again, then convert the new file."
+
+
 def check_workbook_zip_size(path: str) -> None:
     """Reject zip-container workbooks that declare an absurd uncompressed size.
 
-    Cheap (central-directory read only, no extraction). Non-zip inputs pass —
-    the loader produces its own error for those.
+    Cheap (central directory and links only). Non-zip inputs pass — the loader
+    produces its own error for those. Links that cannot be unpacked are left out:
+    the loader cannot follow them either.
     """
     import posixpath
     import zipfile
     try:
-        with zipfile.ZipFile(path) as z:
-            sizes = {i.filename: i.file_size for i in z.infolist()}
-            total = sum(i.file_size for i in z.infolist())
-            if total <= SPREADSHEET_MAX_UNCOMPRESSED_MB * 1024 * 1024:
-                # A part is read again for each link that leads to it.
-                linked: Counter[str] = Counter()
-                for name in sizes:
-                    if name.endswith(".rels"):
-                        folder = posixpath.dirname(posixpath.dirname(name))
-                        for target in _XML_TARGET.findall(z.read(name)):
-                            linked[posixpath.normpath(posixpath.join("/" + folder, target.decode("utf-8", "replace")))[1:]] += 1
-                total += sum((n - 1) * sizes.get(part, 0) for part, n in linked.items())
-    except (zipfile.BadZipFile, OSError):
+        z = zipfile.ZipFile(path)
+    except MemoryError:
+        raise
+    except Exception:  # noqa: BLE001 - the loader opens it in the same way
         return
+    with z:
+        sizes = {i.filename: i.file_size for i in z.infolist()}
+        total = sum(i.file_size for i in z.infolist())
+        if total <= SPREADSHEET_MAX_UNCOMPRESSED_MB * 1024 * 1024:
+            # A part is read again for each link that leads to it.
+            linked: Counter[str] = Counter()
+            for name in sizes:
+                if name.endswith(".rels"):
+                    try:
+                        with the_file_is_the_cause(NOT_OPENED):
+                            links = z.read(name)
+                    except Refusal:
+                        continue
+                    folder = posixpath.dirname(posixpath.dirname(name))
+                    for target in _XML_TARGET.findall(links):
+                        linked[posixpath.normpath(posixpath.join("/" + folder, target.decode("utf-8", "replace")))[1:]] += 1
+            total += sum((n - 1) * sizes.get(part, 0) for part, n in linked.items())
     _check_unpacked(total)
     styles = max((size for name, size in sizes.items() if name.lower() == "xl/styles.xml"), default=0)
     if styles > WORKBOOK_MAX_STYLES_MB * 1024 * 1024:
@@ -1156,7 +1168,16 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
         work_path = _convert_to_xlsx(path, output_dir)
 
     check_workbook_zip_size(work_path)
-    return _in_its_place(work_path, "_read_sheets", work_path, os.path.basename(path))
+    sheets = _in_its_place(work_path, "_read_sheets", work_path, os.path.basename(path))
+    if work_path != path:               # LibreOffice wrote our name for the file: a text gets it as the name of its sheet
+        with open(path, "rb") as f:
+            old_office = f.read(8) == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        if old_office and any(sent_name.is_ours(sheet.name, path) for sheet in sheets):
+            raise Refusal(NOT_OPENED, "not_readable")       # a damaged workbook, and its bytes were read as a text
+        for sheet in sheets:
+            sheet.name = sent_name.put_back(sheet.name, path)
+            sheet.rows = [[sent_name.put_back(cell, path) for cell in row] for row in sheet.rows]
+    return sheets
 
 
 # A workbook with more XML than this is read in a process of its own: 29 MB of memory for each MB, and 0.4 s. A new process needs 0.1 s.
@@ -1169,7 +1190,7 @@ def _in_its_place(path: str, function: str, *args):
     try:
         with zipfile.ZipFile(path) as z:
             size = sum(i.file_size for i in z.infolist() if i.filename.endswith((".xml", ".vml")))
-    except (zipfile.BadZipFile, OSError):       # the function has its own error for this
+    except Exception:  # noqa: BLE001 - the function has its own error for this
         size = 0
     if size <= OWN_PROCESS_MB * 2 ** 20:
         return globals()[function](*args)
@@ -1213,15 +1234,13 @@ def _read_once(work_path: str, name: str, formulas: dict | None = None, wanted: 
         return stores[title]
 
     try:
-        wb = load_book(work_path, data_only=True, cells=None if wanted is None else cells)
-    except Exception as e:
-        if isinstance(e, MemoryError) or getattr(e, "errno", None):         # the machine, and not the file
-            raise
+        with the_file_is_the_cause(NOT_OPENED):
+            wb = load_book(work_path, data_only=True, cells=None if wanted is None else cells)
+    except Refusal as e:
         logger.exception("the workbook %s was not opened", name)
         if has_password(work_path):
             raise Refusal(PASSWORD, "password") from e
-        raise Refusal("The workbook was not opened, so it was not converted. Open it in Excel, save it again, "
-                      "then convert the new file.", "not_readable") from e
+        raise
     if not wb.sheetnames:               # an empty answer would look like an empty file
         raise Refusal("The workbook was not converted: no sheet could be read. "
                       "Open it in Excel, save it again, then convert the new file.", "not_readable")

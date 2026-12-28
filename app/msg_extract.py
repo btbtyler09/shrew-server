@@ -29,7 +29,7 @@ from typing import Optional
 
 import olefile
 
-from .refusal import Refusal
+from .refusal import the_file_is_the_cause
 
 logger = logging.getLogger("shrew.msg_extract")
 
@@ -196,9 +196,10 @@ def _read_filetime(ole, scope: list[str], tag_id: int) -> Optional[datetime]:
             ft = struct.unpack_from("<Q", data, off + 8)[0]
             if not ft:
                 return None
-            return datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(
-                microseconds=ft // 10
-            )
+            try:
+                return datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=ft // 10)
+            except OverflowError:       # a damaged time must not cost the rest of the mail
+                return None
     return None
 
 
@@ -326,6 +327,9 @@ def _read_rtf_body(raw: bytes) -> tuple[str, bool, bool]:
     return text, is_html, True
 
 
+NOT_OPENED = "The mail was not opened, so it was not converted. Open it in Outlook, save it again, then convert the new file."
+
+
 def read_msg(path: str) -> dict:
     """Parse a .msg file into a dict of plain Python values.
 
@@ -336,15 +340,7 @@ def read_msg(path: str) -> dict:
     (there is a body and it cannot be read), mails (the attached mails, each
     a dict of the same form, or a name if it lies too deep).
     """
-    try:
-        ole = olefile.OleFileIO(path)
-    except OSError as e:
-        if e.errno:                     # the machine, and not the file
-            raise
-        logger.exception("the mail was not opened")
-        raise Refusal("The mail was not opened, so it was not converted. Open it in Outlook, save it again, "
-                      "then convert the new file.", "not_readable") from e
-    with ole:
+    with the_file_is_the_cause(NOT_OPENED), olefile.OleFileIO(path) as ole:
         return _read_message(ole, [], DEFAULT_CODEPAGE, 0)
 
 

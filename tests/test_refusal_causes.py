@@ -12,32 +12,9 @@ from app import rasterizer, scratch
 from app import spreadsheet_extract as se
 from app.password import has_password
 from app.refusal import CODES, Refusal, body
+from tests.damaged_files import ole
 from tests.test_answers_without_internals import NOISE, _pdf
 from tests.test_health_concurrency import _BlockingPipeline, api_client  # noqa: F401
-
-
-def _ole(streams: dict[str, bytes]) -> bytes:
-    """A small file of the old Office kind (compound file, sectors of 512 bytes). Each stream is filled to 4,096 bytes,
-    so that it needs no second table."""
-    free, end, none = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFF
-    data = {name: text.ljust(4096, b"\0") for name, text in streams.items()}
-    fat, body_, first = [0xFFFFFFFD, end], b"", {}
-    for name, text in data.items():
-        first[name] = len(fat)
-        fat += [len(fat) + n + 1 for n in range(7)] + [end]
-        body_ += text
-
-    def entry(name, kind, child, right, start, size):
-        raw = name.encode("utf-16-le")
-        return raw.ljust(64, b"\0") + struct.pack("<HBBIII16xI8x8xIQ", len(raw) + 2, kind, 1, none, right, child, 0, start, size)
-    names = sorted(data, key=lambda n: (len(n), n.upper()))
-    folder = entry("Root Entry", 5, 1, none, end, 0)
-    for n, name in enumerate(names):
-        folder += entry(name, 2, none, n + 2 if n + 1 < len(names) else none, first[name], 4096)
-    folder = folder.ljust(512, b"\0")[:512]
-    head = (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(16) + struct.pack("<HHHHH6xIIIIIIIII", 0x3E, 3, 0xFFFE, 9, 6, 0, 1, 1, 0, 4096, end, 0, end, 0)
-            + struct.pack("<109I", 0, *[free] * 108))
-    return head + struct.pack("<128I", *fat, *[free] * (128 - len(fat))) + folder + body_
 
 
 def _zip(parts):
@@ -49,18 +26,18 @@ def _zip(parts):
 
 
 def _word(flags):
-    return _ole({"WordDocument": struct.pack("<HHHHHH", 0xA5EC, 193, 0, 0, 0, flags)})
+    return ole({"WordDocument": struct.pack("<HHHHHH", 0xA5EC, 193, 0, 0, 0, flags)})
 
 
 def _excel(*records):
-    return _ole({"Workbook": struct.pack("<HH", 0x809, 4) + bytes(4) + b"".join(struct.pack("<HH", r, 2) + bytes(2) for r in records)})
+    return ole({"Workbook": struct.pack("<HH", 0x809, 4) + bytes(4) + b"".join(struct.pack("<HH", r, 2) + bytes(2) for r in records)})
 
 
-LOCKED = {"a.docx": _ole({"EncryptedPackage": b"x", "EncryptionInfo": b"x"}), "a.doc": _word(0x1100), "a.xls": _excel(0x2F, 0xE1),
+LOCKED = {"a.docx": ole({"EncryptedPackage": b"x", "EncryptionInfo": b"x"}), "a.doc": _word(0x1100), "a.xls": _excel(0x2F, 0xE1),
           "a.odt": _zip({"META-INF/manifest.xml": "<manifest:manifest><manifest:encryption-data/></manifest:manifest>"})}
 OPEN = {"a.doc": _word(0x1000), "a.xls": _excel(0xE1, 0x2F2F, 0x85), "a.odt": _zip({"META-INF/manifest.xml": "<manifest:manifest/>"}),
         "a.docx": _zip({"word/document.xml": "encryption-data EncryptedPackage"}), "b.docx": NOISE, "c.docx": b"",
-        "d.doc": LOCKED["a.docx"][:700], "e.xls": _ole({"Workbook": b"\x09\x08"})}
+        "d.doc": LOCKED["a.docx"][:700], "e.xls": ole({"Workbook": b"\x09\x08"})}
 
 
 @pytest.mark.parametrize("name", LOCKED)
@@ -185,3 +162,19 @@ def test_the_log_has_the_cause_of_a_file_that_cannot_be_read(tmp_path, capfd, na
     with pytest.raises(Refusal) as error:
         rasterizer._run_isolated(work, str(tmp_path / name), str(tmp_path), 72, 72, *more)
     assert error.value.reason == "not_readable" and says not in str(error.value) and says in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("first, second, left, word", [
+    ("Error: source file could not be loaded", "Error: source file could not be loaded", 60, "not_readable"),
+    ("Error: source file could not be loaded", "ERROR 4 forking process", 60, "crashed"),
+    ("ERROR 4 forking process", "Error: source file could not be loaded", 60, "crashed"),
+    ("Error: source file could not be loaded", "", 9, "crashed")])
+def test_both_tries_must_say_that_a_file_cannot_be_read(tmp_path, first, second, left, word):
+    """With too few processes, LibreOffice said "could not be loaded" for 2 of 120 good files."""
+    program = tmp_path / "office"
+    program.write_text(f'#!/bin/sh\nif [ -e {tmp_path}/again ]; then echo "{second}" >&2; else touch {tmp_path}/again; echo "{first}" >&2; fi\nexit 1\n')
+    program.chmod(0o755)
+    (tmp_path / "a.docx").write_bytes(b"x")
+    with pytest.raises(Refusal) as error:
+        rasterizer.run_libreoffice("pdf", str(tmp_path / "a.docx"), str(tmp_path), timeout=left, binary=str(program))
+    assert error.value.reason == word

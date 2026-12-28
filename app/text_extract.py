@@ -12,6 +12,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from . import sent_name
 from .msg_extract import MAX_MAIL_DEPTH
 from .refusal import Refusal
 
@@ -156,7 +157,7 @@ def extract_rtf(path: str, output_dir: str) -> str:
             "The LibreOffice conversion gave no text file. The document was not converted. Make sure that the file "
             "opens, then convert it again.", "crashed"
         )
-    return Path(txt_path).read_text(encoding="utf-8", errors="replace")
+    return sent_name.put_back(Path(txt_path).read_text(encoding="utf-8", errors="replace"), path)
 
 
 def extract_html(path: str) -> str:

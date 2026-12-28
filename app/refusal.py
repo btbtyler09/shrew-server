@@ -1,5 +1,7 @@
 """What a caller reads when a document is refused, or when a part of it fails."""
+import errno
 import logging
+from contextlib import contextmanager
 
 logger = logging.getLogger("shrew.refusal")
 
@@ -40,6 +42,20 @@ def check_page_range(page_range: tuple[int, int] | None, pages: int) -> None:
     if page_range and pages and not page_range[0] <= min(page_range[1], pages):
         raise Refusal(f"Page range {page_range[0]}-{page_range[1]} is outside the document, which has {pages} pages. "
                       "Enter pages that the document has.", "wrong_pages")
+
+
+@contextmanager
+def the_file_is_the_cause(text: str):
+    """For a step that only takes the bytes of a file apart: a damaged file can raise any error there. An error of the
+    machine has a number, or is a MemoryError. Number 22: a damaged table names a place that no file has."""
+    try:
+        yield
+    except (Refusal, MemoryError):
+        raise
+    except Exception as e:
+        if getattr(e, "errno", None) not in (None, 0, errno.EINVAL):
+            raise
+        raise Refusal(text, "not_readable") from e
 
 
 def sentence(e: BaseException) -> str:

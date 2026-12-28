@@ -23,7 +23,6 @@ import tempfile
 import threading
 import time
 import zipfile
-from contextlib import contextmanager
 from pathlib import Path
 
 import pypdfium2
@@ -32,7 +31,7 @@ from PIL import Image, ImageStat
 from . import scratch as _scratch
 from . import undrawn
 from .password import has_password
-from .refusal import PASSWORD, Refusal
+from .refusal import PASSWORD, Refusal, the_file_is_the_cause
 
 logger = logging.getLogger("shrew.rasterizer")
 
@@ -127,12 +126,15 @@ class _PageWatch:
 
     def __init__(self):
         self.page, self.images, self.dims, self.total, self.killed = None, {}, {}, None, False
+        self.damaged: list[int] = []
         self.most_mb = min(_limit("SHREW_PAGE_MAX_MB", PAGE_MAX_MB_DEFAULT), _limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT))
         self.most_s = _limit("SHREW_PAGE_MAX_S", PAGE_MAX_S_DEFAULT)
 
     def told(self, pid: int, what: str, *values) -> None:
         if what == "pages":
             self.total = values[0]
+        elif what == "damaged":
+            self.damaged.append(values[0])
         elif what == "drawing":
             self.page, self.since, self.clock = values[0], _processor_s(pid), time.monotonic()
         else:
@@ -545,11 +547,17 @@ def _run_libreoffice(convert_to: str, src_path: str, outdir: str, timeout: float
     try:
         return _run_libreoffice_once(convert_to, src_path, outdir, timeout, binary, sizes)
     except _LibreOfficeCrash as e:
-        left = end - time.monotonic()
-        if left < 10:
-            raise
-        logger.warning("%s; trying once more", str(e).strip()[:300])
-    _run_libreoffice_once(convert_to, src_path, outdir, left, binary, sizes)
+        first, left = e, end - time.monotonic()
+    logger.warning("%s", str(first).strip()[:300])
+    if left >= 10:
+        logger.warning("trying once more")
+        try:
+            return _run_libreoffice_once(convert_to, src_path, outdir, left, binary, sizes)
+        except _LibreOfficeCrash as e:
+            if e.reason == first.reason:
+                raise
+    # It says sometimes that it cannot load a good file, when it gets no process from the system: both tries must say so.
+    raise _LibreOfficeCrash(str(first), "crashed") from first
 
 
 def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: float, binary: str,
@@ -657,12 +665,12 @@ def _copy_to_print(path: str, output_dir: str) -> str:
         source = word_file(path, output_dir)
         check_workbook_zip_size(source)
         if not (word_text.has_changes(source) or word_text.has_signs(source)
-                or word_text.has_first_line_bullets(source)):
+                or word_text.has_first_line_bullets(source) or word_text.shows_its_name(source)):
             return path
         folder = os.path.join(output_dir, "accepted")
         os.makedirs(folder, exist_ok=True)
         target = os.path.join(folder, os.path.basename(source))
-        word_text.accept_changes(source, target + ".part")
+        word_text.accept_changes(source, target + ".part", path)
         os.replace(target + ".part", target)
         return target
     except Exception as e:  # noqa: BLE001 - the pipeline names it; the pages must not be lost
@@ -803,17 +811,6 @@ def _smaller_picture(img) -> Image.Image:
     return smaller if smaller.mode == "RGB" else smaller.convert("RGB")
 
 
-@contextmanager
-def _file_is_the_cause():
-    """Pillow says with these errors that it cannot read a picture. An error of the system has a number."""
-    try:
-        yield
-    except (OSError, SyntaxError, EOFError) as e:
-        if getattr(e, "errno", None):
-            raise
-        raise Refusal(NOT_READABLE, "not_readable") from e
-
-
 def _image_worker(
     image_path: str,
     pages_dir: str,
@@ -834,7 +831,7 @@ def _image_worker(
     pillow_limit, Image.MAX_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS, None
     img = None
     try:
-        with _file_is_the_cause():
+        with the_file_is_the_cause(NOT_READABLE):
             img = Image.open(image_path)
         n_frames = getattr(img, "n_frames", 1)
         is_multipage_tiff = img.format == "TIFF" and n_frames > 1
@@ -863,12 +860,12 @@ def _image_worker(
 
         for frame_idx in range(n_frames):
             if n_frames > 1:
-                with _file_is_the_cause():
+                with the_file_is_the_cause(NOT_READABLE):
                     img.seek(frame_idx)
 
             page_no = frame_idx + 1
             check_picture_size(img.mode, *img.size, img.format)
-            with _file_is_the_cause():
+            with the_file_is_the_cause(NOT_READABLE):
                 frame = _page_picture(img)
             if max(img.size) > MAX_IMAGE_DIM:
                 logger.info(f"  Page {page_no}: resized to {frame.width}x{frame.height} (capped at {MAX_IMAGE_DIM}px)")
@@ -991,6 +988,10 @@ def _not_drawn(page: int, watch: _PageWatch, dpi: int) -> dict:
             "The other pages are not affected."}
 
 
+def _damaged(page: int) -> dict:
+    return {"page": page, "dpi": None, "note": f"Page {page} could not be drawn: it is damaged in the file. The other pages are not affected."}
+
+
 def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page_range: tuple[int, int] | None):
     """(PageImages, number of pages, {page: size}). One process draws all pages, and each drawing has
     its limits. A page that reaches one is drawn again alone, so the memory that earlier pages left
@@ -1011,6 +1012,7 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
                 stopped = following if following <= (pages[1] or total) else None
         images.update({n: (Path(d), Path(h)) for n, (d, h) in found.items()})
         dims.update(sizes)
+        notes.extend(_damaged(n) for n in watch.damaged)
         return stopped, total, watch
 
     with RASTERIZE_LOCK:
@@ -1075,12 +1077,15 @@ def _cost_worker(pdf_path: str, page: int, dpi: int, most_mb: float, most_s: flo
 _COST_MB, _PNG_BYTES_A_PIXEL = 512, 9
 
 
+_NO_SIZE = 612.0, 792.0
+
+
 def _size_without_reading(pdf_path: str, page: int) -> tuple[float, float]:
     """The size of a page whose content is not read."""
     try:
         return _run_isolated("_size_worker", pdf_path, page, timeout=60.0)
     except RuntimeError:
-        return 612.0, 792.0
+        return _NO_SIZE
 
 
 def _size_worker(pdf_path: str, page: int) -> tuple[float, float]:
@@ -1098,13 +1103,20 @@ def _open_pdf(path: str):
     except pypdfium2.PdfiumError as e:
         if e.err_code == pypdfium2.raw.FPDF_ERR_PASSWORD:
             raise Refusal(PASSWORD, "password") from e
-        if e.err_code == pypdfium2.raw.FPDF_ERR_FORMAT:
-            raise Refusal(NOT_READABLE, "not_readable") from e
-        raise
+        if e.err_code == pypdfium2.raw.FPDF_ERR_FILE:       # the machine: the file is not there, or cannot be opened
+            raise
+        raise Refusal(NOT_READABLE, "not_readable") from e
 
 
 NOT_READABLE = ("The file cannot be read, so it was not converted. It is damaged, or it is a file of another kind. "
                 "Open it in its program, save it again, then send the new file.")
+
+
+def _page_size(doc, index: int) -> tuple[float, float]:
+    try:
+        return doc.get_page_size(index)
+    except pypdfium2.PdfiumError:       # a damaged page has no size
+        return _NO_SIZE
 
 
 def _raster_worker(
@@ -1144,12 +1156,19 @@ def _raster_worker(
         for page_idx in range(pages[0] - 1, min(pages[1] or total_pages, total_pages)):
             page_no = page_idx + 1  # 1-indexed
             if not (start <= page_idx < end):
-                dims[page_no] = doc.get_page_size(page_idx)
+                dims[page_no] = _page_size(doc, page_idx)
                 _tell("done", page_no, dims[page_no], None)
                 continue
             _tell("drawing", page_no)
             _test_faults(page_no, kept)
-            page = doc[page_idx]
+            try:
+                page = doc[page_idx]
+            except pypdfium2.PdfiumError as e:      # the entry of this page is damaged: the others must not be lost
+                logger.warning("page %d: %s", page_no, e)
+                dims[page_no] = _page_size(doc, page_idx)
+                _tell("damaged", page_no)
+                _tell("done", page_no, dims[page_no], None)
+                continue
             try:
                 w, h = page.get_size()
                 dims[page_no] = (w, h)

@@ -9,6 +9,9 @@
 - **The end by `SHREW_CONVERT_DEADLINE_S` is 500 with `timed_out`**, when the caller still waits. Before, it was 499.
 - **`SHREW_WORKBOOK_MAX_S` counts processor time**, so a busy machine does not refuse a workbook. After twice this time on the clock, the reading ends too.
 - **Each 503 has a word:** `model_backend_unavailable`, or `not_ready` with `Retry-After: 10` while the server starts.
+- **A Word or OpenDocument file that shows its own file name keeps it.** Many documents print their name in the footer. The page had the name and the folder of the temporary file on the server, and the name that the author saw was lost. In `.doc` and `.rtf`, the page now has the name of the file that you sent.
+- **`metadata.file_path` is the name of the file that you sent**, without a folder. Before, it was the path of the temporary file. A `.xls` that is a text (an export) has this name as its sheet name, as in Excel.
+- **A damaged mail, workbook or PDF is refused with `not_readable`.** Some of them ended as an error in the server. A mail with one damaged date is read; before, it was refused. A damaged `.xls` does not come back as a text without sense.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.
 
 ## v0.6.6 — 2026-12-29

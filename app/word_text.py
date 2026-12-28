@@ -18,7 +18,7 @@ import shutil
 import xml.parsers.expat
 import zipfile
 
-from . import ooxml, symbols
+from . import ooxml, sent_name, symbols
 from .refusal import Refusal
 
 _CHANGE = re.compile(rb"<(?:[\w.-]+:)?(?:del|ins|moveFrom|moveTo|changed-region)[\s/>]")
@@ -44,6 +44,30 @@ def _read(z: zipfile.ZipFile, name: str) -> bytes:
 def has_changes(path: str) -> bool:
     with zipfile.ZipFile(path) as z:
         return any(_CHANGE.search(_read(z, name)) for name in _parts(z))
+
+
+# The command that prints the name of the file. Without it, LibreOffice prints the text that stands in the file: the name
+# that the author saw. With it, LibreOffice prints our name for the file, and our folder.
+_NAME_COMMAND = re.compile(rb"\bFILENAME\b", re.IGNORECASE)
+_IN_A_FIELD = re.compile(rb"<(?:[\w.-]+:)?(?:instrText\b[^<>]*>[^<>]*|fldSimple\b[^<>]*\binstr=[\"'][^\"'<>]*)")
+_ODT_NAME = re.compile(rb"<(/?)text:file-name\b[^<>]*?(/?)>")
+_BEFORE = 1000                      # so much of the part before the word is looked at: a hostile part must not take minutes
+
+
+def _is_a_command(m: re.Match) -> bool:
+    before = m.string[max(0, m.start() - _BEFORE):m.start()]
+    end = before.rfind(b"<")
+    return end >= 0 and bool(_IN_A_FIELD.fullmatch(before, end))
+
+
+def _with_stored_name(data: bytes) -> bytes:
+    data = _NAME_COMMAND.sub(lambda m: b"SHOWN" if _is_a_command(m) else m[0], data)
+    return _ODT_NAME.sub(rb"<\1text:span\2>", data)
+
+
+def shows_its_name(path: str) -> bool:
+    with zipfile.ZipFile(path) as z:
+        return any(_with_stored_name(data) != data for data in (_read(z, name) for name in _parts(z)))
 
 
 def has_signs(path: str) -> bool:
@@ -106,14 +130,15 @@ def has_first_line_bullets(path: str) -> bool:
         return any(with_hanging_bullets(data) != data for data in (_read(z, name) for name in _parts(z)))
 
 
-def accept_changes(source: str, target: str) -> None:
+def accept_changes(source: str, target: str, sent: str = "") -> None:
     """Write a copy of the file with its text as it is after the changes, with the
-    letters of symbol fonts as signs, and with a space after each bullet."""
+    letters of symbol fonts as signs, with a space after each bullet, and with the
+    file name that stands in it. ``sent``: the file that was sent, see sent_name.py."""
     with zipfile.ZipFile(source) as z, zipfile.ZipFile(target, "w") as out:
         parts = set(_parts(z))
         for info in z.infolist():
             if info.filename in parts:
-                data = _read(z, info.filename)
+                data = sent_name.put_back_xml(_with_stored_name(_read(z, info.filename)), sent)
                 out.writestr(info, with_hanging_bullets(symbols.with_signs(_accepted(data) if _CHANGE.search(data) else data)))
                 continue
             with z.open(info) as old, out.open(copy.copy(info), "w") as new:       # a picture can be of any size

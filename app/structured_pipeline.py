@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, table_place, titles, undrawn, word_text
+from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, sent_name, table_place, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -523,7 +523,7 @@ def build_structured_json(doc: dict, total_pages: int, contract: str = V04) -> d
     metadata = dict(doc["metadata"])
     metadata["type"] = doc["metadata"].get("doc_type")
     metadata["id"] = doc["doc_id"]
-    metadata["file_path"] = doc["file_path"]
+    metadata["file_path"] = sent_name.of(doc["file_path"])
     metadata["source_pages"] = total_pages
     metadata["num_chunks"] = len(doc["chunks"])
 

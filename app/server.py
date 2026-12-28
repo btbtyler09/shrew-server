@@ -31,7 +31,7 @@ from starlette.background import BackgroundTask
 
 from . import __version__
 from . import concurrency as _leases
-from . import page_store
+from . import page_store, sent_name
 from . import scratch as _scratch
 
 # Route EVERY temp file (our uploads/output dirs, Starlette's multipart spool,
@@ -852,6 +852,7 @@ def _give_memory_back(wait: float = 10.0) -> None:
 
 
 def _remove(tmp_path: str, output_dir: str | None, lease=None) -> None:
+    sent_name.forget(tmp_path)
     if lease is not None:
         lease.release()
     if os.path.exists(tmp_path):
@@ -865,6 +866,7 @@ def _take_in(upload: UploadFile) -> tuple:
     """(upload, work folder, lease, file class) of a new request."""
     tmp_path, output_dir = _save_upload(upload), None
     try:
+        sent_name.keep(tmp_path, upload.filename)
         output_dir = tempfile.mkdtemp(prefix="shrew_")
         # Activity lease: queued now, running when the pipeline gate is acquired,
         # released by whichever clean-up runs.

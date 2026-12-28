@@ -740,7 +740,7 @@ Convert a document to markdown + structured JSON.
   "metadata": {
     "title": "...", "authors": ["..."], "organization": "...",
     "year": 2024, "doc_type": "research_paper",
-    "type": "pdf", "id": "...", "file_path": "...",
+    "type": "pdf", "id": "...", "file_path": "report.pdf",
     "source_pages": 12, "num_chunks": 34
   },
   "summary": "Document-level summary assembled from per-page summaries.",
@@ -945,7 +945,7 @@ Notes on the shape:
   columns are included and named (`processing_log.workbook.sheets[]`).
 - `processing_log.page_notes` names each page that was drawn with less than the usual
   resolution, because it needs too much memory or time: `page`, `dpi`, and `note`, a sentence
-  for the reader. `dpi` is `null` when the page could not be drawn; then it has the text of the
+  for the reader. `dpi` is `null` when the page could not be drawn, also because it is damaged in the file; then it has the text of the
   file, or it is in `failed_page_numbers`.
 - `processing_log.content_cut` lists what is not in the answer, and is empty
   when nothing is cut: `{"sheet", "what", "kept", "total"}`, where `what` is
@@ -1036,6 +1036,8 @@ same file with the same settings is refused again, so do not send it again. With
 | 503 | `model_backend_unavailable` | The model server does not answer |
 | 503 | `not_ready` | The server starts. The answer has `Retry-After: 10` |
 | 507 | `scratch_full` | The scratch space is full |
+
+Known limit: a password on an old PowerPoint file (`.ppt`) is not recognized. Its `reason` is `not_readable` or `crashed`.
 
 A refusal without `reason` is a request that is not valid (400, 422) or an error in the server (500). The log of the server has the
 cause of each refusal. `/v1/convert/stream` checks the request first and gives these codes too. After its start, the code is 200, and
