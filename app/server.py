@@ -358,6 +358,10 @@ async def lifespan(app: FastAPI):
     logger.info(f"  VLM concurrency: {_config.vlm_concurrency}")
     logger.info(f"  Pipeline concurrency: {_config.pipeline_concurrency}")
     logger.info("=" * 60)
+    from .rasterizer import limits_too_large
+    too_large = limits_too_large(places=workers * (2 if SMALL_FILE_MB > 0 else 1))
+    if too_large:
+        logger.warning(too_large)
 
     # The heron-101 figure detector is a LEGACY-pipeline dependency only —
     # the structured path gets figure bboxes from the OCR model itself. Load

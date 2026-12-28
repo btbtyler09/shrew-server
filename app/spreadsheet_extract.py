@@ -916,17 +916,24 @@ def extract_spreadsheet_media(path: str, output_dir: str,
     Returns [{"path", "sheet", "index"}]; files land in output_dir/figures/.
     ``cuts`` receives one record when the workbook has more than ``max_images``.
     """
-    path = _as_xlsx(path, output_dir)
+    path, in_file = _as_xlsx(path, output_dir), 0
     try:
         check_workbook_zip_size(path)
         in_file = _picture_count(path)
         if not in_file:
             return []               # saves a second load, which is slow for a big workbook
-        wb = load_book(path)
+        out, cut = _in_its_place(path, "_read_media", path, output_dir, max_images, in_file)
     except Exception as e:
         logger.warning(f"media extraction: could not load workbook: {e}")
-        return []
+        out, cut = [], [{"sheet": None, "what": "images", "kept": 0, "total": in_file}] if in_file else []
+    if cuts is not None:
+        cuts += cut
+    return out
 
+
+def _read_media(path: str, output_dir: str, max_images: int, in_file: int) -> tuple[list[dict], list[dict]]:
+    """(pictures, cuts) of extract_spreadsheet_media."""
+    wb, cuts = load_book(path), []
     fig_dir = os.path.join(output_dir, "figures")
     out: list[dict] = []
     try:
@@ -936,11 +943,10 @@ def extract_spreadsheet_media(path: str, output_dir: str,
                     logger.warning(
                         f"workbook carries more than {max_images} embedded images; "
                         f"extracting the first {max_images} only")
-                    if cuts is not None:
-                        cuts.append({"sheet": None, "what": "images", "kept": max_images,
-                                     "total": max(in_file, sum(len(getattr(w, "_images", None) or [])
-                                                               for w in wb.worksheets))})
-                    return out
+                    cuts.append({"sheet": None, "what": "images", "kept": max_images,
+                                 "total": max(in_file, sum(len(getattr(w, "_images", None) or [])
+                                                           for w in wb.worksheets))})
+                    return out, cuts
                 try:
                     data = img._data()
                 except Exception as e:
@@ -971,9 +977,9 @@ def extract_spreadsheet_media(path: str, output_dir: str,
                 out.append({"path": fpath, "sheet": ws.title, "index": len(out)})
         # Pictures that openpyxl does not give: a format such as EMF, or a picture
         # in a page header. (One picture file can stand on more than one sheet.)
-        if cuts is not None and len(out) < in_file:
+        if len(out) < in_file:
             cuts.append({"sheet": None, "what": "images", "kept": len(out), "total": in_file})
-        return out
+        return out, cuts
     finally:
         wb.close()
 
@@ -989,15 +995,37 @@ def read_workbook(path: str, output_dir: str) -> list[Sheet]:
         work_path = _convert_to_xlsx(path, output_dir)
 
     check_workbook_zip_size(work_path)
+    return _in_its_place(work_path, "_read_sheets", work_path, os.path.basename(path))
+
+
+# A workbook with more XML than this is read in a process of its own: 29 MB of memory for each MB, and 0.4 s. A new process needs 0.1 s.
+OWN_PROCESS_MB = 5
+
+
+def _in_its_place(path: str, function: str, *args):
+    """The result of the function, for a large workbook from a process of its own."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            size = sum(i.file_size for i in z.infolist() if i.filename.endswith((".xml", ".vml")))
+    except (zipfile.BadZipFile, OSError):       # the function has its own error for this
+        size = 0
+    if size <= OWN_PROCESS_MB * 2 ** 20:
+        return globals()[function](*args)
+    from .rasterizer import read_large_workbook
+    return read_large_workbook(function, *args)
+
+
+def _read_sheets(work_path: str, name: str) -> list[Sheet]:
     try:
         wb = load_book(work_path, data_only=True)
     except Exception as e:
         raise RuntimeError(
-            f"The workbook {os.path.basename(path)} was not opened: {e}. Open it in Excel, save it again, "
+            f"The workbook {name} was not opened: {e}. Open it in Excel, save it again, "
             "then convert the new file."
         )
     if not wb.sheetnames:               # an empty answer would look like an empty file
-        raise RuntimeError(f"The workbook {os.path.basename(path)} was not converted: no sheet could be read. "
+        raise RuntimeError(f"The workbook {name} was not converted: no sheet could be read. "
                            "Open it in Excel, save it again, then convert the new file.")
     formulas = _formula_texts(work_path) if _has_formula_without_value(work_path) else {}
 

@@ -87,6 +87,8 @@ RASTER_TIMEOUT_S_DEFAULT = 1800.0
 # The most memory that the process of one document may use. A small file can be made to
 # need any amount. The largest picture that is accepted needs 2,400 MB.
 RASTER_MAX_MB_DEFAULT = 4096.0
+# The same for the reading of a workbook, and its time.
+WORKBOOK_MAX_MB_DEFAULT, WORKBOOK_MAX_S_DEFAULT = 4096.0, 300.0
 _LOOK_AT_MEMORY_S = 0.25
 
 
@@ -154,9 +156,38 @@ def _own_memory_mb(pid: int) -> float:
         return 0.0
 
 
-def _wait_for_result(recv, pid: int, timeout: float, watch: _PageWatch | None = None):
+class _Work:
+    """What a process does: its memory limit, and the sentences for the user when it does not come to an end."""
+
+    def __init__(self, timeout: float):
+        self.most_mb = _limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT)
+        self.too_much = (f"The document needs more than {self.most_mb:,.0f} MB of memory. It was not converted. Other documents are not "
+                         "affected. Save the file again from its source, or increase SHREW_RASTER_MAX_MB.")
+        self.too_slow = (f"Rasterization timed out after {timeout:.0f}s. The document was not converted. Other documents "
+                         "are not affected. Increase SHREW_RASTER_TIMEOUT_S, or split the document.")
+
+    def crashed(self, code) -> str:
+        return (f"Rasterization crashed (exit code {code}). The document was not converted. Possibly it "
+                "is a malformed PDF. Save the PDF again from its source, then convert the new file.")
+
+
+class _WorkbookWork(_Work):
+    def __init__(self, timeout: float):
+        self.most_mb = _limit("SHREW_WORKBOOK_MAX_MB", WORKBOOK_MAX_MB_DEFAULT)
+        self.too_much = (f"The workbook needs more than {self.most_mb:,.0f} MB of memory. It was not converted. Other documents are not "
+                         "affected. Split the workbook, or increase SHREW_WORKBOOK_MAX_MB on the server.")
+        self.too_slow = (f"The workbook was not read after {timeout:g} s. It was not converted. Other documents are not affected. "
+                         "Split the workbook, or increase SHREW_WORKBOOK_MAX_S on the server.")
+
+    def crashed(self, code) -> str:
+        return (f"The reading of the workbook ended without a result (exit code {code}). It was not converted. Possibly the server "
+                "had no memory left. Convert it again, or split the workbook.")
+
+
+def _wait_for_result(recv, pid: int, timeout: float, watch: _PageWatch | None = None, work: _Work | None = None):
     """What the process has sent at its end, or None after `timeout`. EOFError: it ended without a word."""
-    limit = _limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT)
+    work = work or _Work(timeout)
+    limit = work.most_mb
     step = _LOOK_AT_PAGE_S if watch else _LOOK_AT_MEMORY_S if limit < math.inf else timeout
     looked = time.monotonic()
     end = looked + timeout
@@ -174,9 +205,7 @@ def _wait_for_result(recv, pid: int, timeout: float, watch: _PageWatch | None = 
         used = _own_memory_mb(pid)
         if used > limit:
             logger.warning("the process of a document used %.0f MB of memory; it is stopped", used)
-            raise RuntimeError(
-                f"The document needs more than {limit:,.0f} MB of memory. It was not converted. Other documents are not "
-                "affected. Save the file again from its source, or increase SHREW_RASTER_MAX_MB.")
+            raise RuntimeError(work.too_much)
         if time.monotonic() >= end:
             return None
 
@@ -231,7 +260,7 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
         conn.close()
 
 
-def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout: float | None = None):
+def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout: float | None = None, kind: type[_Work] = _Work):
     """Run a module-level rasterizer function in an isolated worker process.
 
     Returns its result, or raises RuntimeError if the worker segfaults, hangs
@@ -246,6 +275,7 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
 
         if timeout is None:
             timeout = float(os.environ.get("SHREW_RASTER_TIMEOUT_S", RASTER_TIMEOUT_S_DEFAULT))
+        work = kind(timeout)
         recv, send = _MP_CTX.Pipe(duplex=False)
         proc = _MP_CTX.Process(
             target=_isolated_entry, args=(send, fn_name, args), daemon=True)
@@ -253,20 +283,16 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
         send.close()  # parent keeps only the read end
         try:
             try:
-                message = _wait_for_result(recv, proc.pid, timeout, watch)
+                message = _wait_for_result(recv, proc.pid, timeout, watch, work)
             except EOFError:
                 # Worker died before sending — native crash (segfault) path.
                 proc.join(5)
                 if watch and watch.total is not None and proc.exitcode == -signal.SIGKILL:
                     watch.killed = True                 # the system had no memory left
                     raise _PageStopped from None
-                raise RuntimeError(
-                    f"Rasterization crashed (exit code {proc.exitcode}). The document was not converted. Possibly it "
-                    "is a malformed PDF. Save the PDF again from its source, then convert the new file.") from None
+                raise RuntimeError(work.crashed(proc.exitcode)) from None
             if message is None:
-                raise RuntimeError(
-                    f"Rasterization timed out after {timeout:.0f}s. The document was not converted. Other documents "
-                    "are not affected. Increase SHREW_RASTER_TIMEOUT_S, or split the document.")
+                raise RuntimeError(work.too_slow)
             status, payload = message
             if status == "refused":
                 raise PictureTooLarge(payload)
@@ -282,6 +308,45 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
             if proc.is_alive():  # terminate ignored (stuck in native code)
                 proc.kill()
                 proc.join(5)
+
+
+
+def read_large_workbook(fn_name: str, *args):
+    """A function of spreadsheet_extract in a process of its own, with SHREW_WORKBOOK_MAX_MB and SHREW_WORKBOOK_MAX_S.
+    It has the place of a drawing, so not more than two such processes use memory at the same time."""
+    timeout = min(_limit("SHREW_WORKBOOK_MAX_S", WORKBOOK_MAX_S_DEFAULT), 1e6)
+    kind, result = _run_isolated("_workbook_worker", fn_name, args, timeout=timeout, kind=_WorkbookWork)
+    if kind:
+        raise (ValueError if kind == "ValueError" else RuntimeError)(result)
+    return result
+
+
+def _workbook_worker(fn_name: str, args: tuple):
+    """("", result), or (kind of the error, its sentence)."""
+    from . import spreadsheet_extract
+    try:
+        return "", getattr(spreadsheet_extract, fn_name)(*args)
+    except Exception as e:  # noqa: BLE001 - the server raises it again
+        return type(e).__name__, str(e)
+
+
+_CONTAINER_MEMORY = "/sys/fs/cgroup/memory.max"
+
+
+def limits_too_large(places: int) -> str | None:
+    """A sentence when ``places`` processes can together use more memory than the container has."""
+    try:
+        with open(_CONTAINER_MEMORY, encoding="ascii") as f:
+            has = int(f.read()) / 2 ** 20
+    except (OSError, ValueError):               # no container, or no limit ("max")
+        return None
+    largest = max(_limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT), _limit("SHREW_WORKBOOK_MAX_MB", WORKBOOK_MAX_MB_DEFAULT))
+    if places * largest <= has:
+        return None
+    uses = f"{places} x {largest:,.0f} MB" if largest < math.inf else "memory without a limit"
+    return (f"The memory limit of the container is {has:,.0f} MB, and very large documents can use {uses}. The system can then end the "
+            "server. Set SHREW_RASTER_MAX_MB and SHREW_WORKBOOK_MAX_MB to a smaller value, or give the container more memory.")
+
 
 # Long-edge ceiling for a rendered page, in pixels. A fixed DPI is blind to the
 # page's physical size: a poster-sized page (or one with corrupt MediaBox

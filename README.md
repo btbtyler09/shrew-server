@@ -418,8 +418,10 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_PAGE_MAX_MB` | The most memory in MB that the drawing of one PDF page may use. A page that needs more is drawn smaller, down to 72 dpi, or not at all; the other pages are converted. `processing_log.page_notes` names it. The smaller one of this value and `SHREW_RASTER_MAX_MB` counts. `0` = no limit | `2048` |
 | `SHREW_PAGE_MAX_S` | The same for the processor time of one drawing, in seconds | `30` |
 | `SHREW_RASTER_MAX_MB` | The most memory in MB that the drawing of one document may use. A document that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
+| `SHREW_WORKBOOK_MAX_MB` | The most memory in MB that the reading of one workbook may use. A workbook with more than 5 MB of XML is read in a process of its own. One that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
+| `SHREW_WORKBOOK_MAX_S` | The most time for it, in seconds. `0` = no limit | `300` |
 | `IMAGE_MAX_MB` | The most memory in MB that the reading of a picture file with more than 178,956,970 points may need. A larger one is refused with its size | `1200` |
-| `SHREW_MEM_LIMIT` | Docker Compose only: the memory limit of the container, with its tmpfs | `16g` |
+| `SHREW_MEM_LIMIT` | Docker Compose only: the memory limit of the container, with its tmpfs. For a container with `6g`, set `SHREW_RASTER_MAX_MB=2500` and `SHREW_WORKBOOK_MAX_MB=2500`: two such processes can run at the same time. When the values do not fit, the server says so in its log at the start | `16g` |
 | `SHREW_VLLM_URL` | URL of Doc Processing model (set automatically by compose) | — |
 | `SHREW_ASYNC_STAGE3` | Run extraction tasks in parallel (set automatically by compose) | — |
 | `VLM_TIMEOUT_MARGIN` | Multiplier for adaptive timeout threshold (for example `1.5` = 50% above observed max) | `1.5` |
