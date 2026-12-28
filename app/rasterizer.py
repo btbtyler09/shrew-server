@@ -838,7 +838,7 @@ class PageImages(dict):
 
 
 def drawn_smaller(page: int, dpi: int, asked: int) -> dict:
-    return {"page": page, "dpi": dpi, "note": f"Page {page} was drawn at {dpi} dpi, because it needs too much memory or time "
+    return {"page": page, "dpi": dpi, "note": f"Page {page} was drawn at {dpi or 'less than 1'} dpi, because it needs too much memory or time "
             f"at {asked} dpi." + (" Small text on it can be unreadable." if dpi < _READABLE_DPI else "")}
 
 

@@ -183,7 +183,8 @@ def test_a_very_large_sheet_is_named_when_the_size_of_the_picture_lowers_the_dpi
 
 @pytest.mark.parametrize("dpi,sentence", [
     (150, "Page 7 was drawn at 150 dpi, because it needs too much memory or time at 200 dpi."),
-    (86, "Page 7 was drawn at 86 dpi, because it needs too much memory or time at 200 dpi. Small text on it can be unreadable.")])
+    (86, "Page 7 was drawn at 86 dpi, because it needs too much memory or time at 200 dpi. Small text on it can be unreadable."),
+    (0, "Page 7 was drawn at less than 1 dpi, because it needs too much memory or time at 200 dpi. Small text on it can be unreadable.")])
 def test_the_sentence_for_a_smaller_page(dpi, sentence):
     assert rasterizer.drawn_smaller(7, dpi, 200) == {"page": 7, "dpi": dpi, "note": sentence}
 
