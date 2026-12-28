@@ -211,3 +211,29 @@ def test_a_damaged_page_after_a_page_that_was_stopped(tmp_path, monkeypatch):
     monkeypatch.setenv("SHREW_RASTER_TEST_KILL", f"2 {tmp_path}/once")
     images, total, sizes = rasterizer.prepare_pages(str(path), str(tmp_path), 50, 50)
     assert total == 3 and [note["page"] for note in images.notes] == [1, 3] and set(images) == {2} and set(sizes) == {1, 2, 3}
+
+
+@pytest.mark.parametrize("line, shown", [
+    (b"From: a@", "**From:** a@"), (b"From: Some Body <a@", "**From:** Some Body <a@"),
+    (b"From: =?utf-8?q?J=C3=B6rg?= <a@", "**From:** J\u00f6rg <a@"), (b"Date: 99 xx", "**Date:** 99 xx"),
+    (b"Cc: Pump Team; a@b.org", "**Cc:** Pump Team; a@b.org"),                      # not damaged, but no list for Python
+    (b"To: x@y.org, b@,\r\n Pump Team <c@z.org>", "**To:** x@y.org, b@, Pump Team <c@z.org>"),
+    (b"To: A <a@b.org>,\r\n B <b@c.org>", "**To:** A <a@b.org>, B <b@c.org>"), (b"From: Pump Team", '**From:** "Pump Team"')])
+def test_a_line_at_the_head_of_a_mail_loses_nothing(tmp_path, line, shown):
+    """Python 3.11 ends with an error for "a@", and 3.13 leaves it out: then the line comes as it stands."""
+    from app.text_extract import extract_eml
+    (tmp_path / "a.eml").write_bytes(line + b"\r\nContent-Type: text/plain\r\n\r\nThe pump is open.\r\n")
+    text = extract_eml(str(tmp_path / "a.eml"))
+    assert shown in text.splitlines() and "The pump is open." in text
+
+
+def test_a_mail_that_no_reader_can_take_apart(tmp_path, monkeypatch):
+    from app import text_extract
+
+    def broken(*args):
+        raise IndexError("string index out of range")
+    monkeypatch.setattr(text_extract, "_walk_mail", broken)
+    (tmp_path / "a.eml").write_bytes(EML)
+    with pytest.raises(Refusal) as error:
+        text_extract.extract_eml(str(tmp_path / "a.eml"))
+    assert error.value.reason == "not_readable"

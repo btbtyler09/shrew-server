@@ -13,8 +13,8 @@ import subprocess
 from pathlib import Path
 
 from . import sent_name
-from .msg_extract import MAX_MAIL_DEPTH
-from .refusal import Refusal
+from .msg_extract import MAX_MAIL_DEPTH, NOT_OPENED as MAIL_NOT_OPENED
+from .refusal import Refusal, the_file_is_the_cause
 
 logger = logging.getLogger("shrew.text_extract")
 
@@ -394,7 +394,7 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: lis
     if kind in ("message/rfc822", "message/global"):
         inner = part.get_payload(0) if part.is_multipart() else None
         if inner is None or depth >= MAX_MAIL_DEPTH:
-            title = (inner.get("subject") if inner is not None else None) or name or "mail without a subject"
+            title = (_header(inner, "subject") if inner is not None else None) or name or "mail without a subject"
             mails.append(_mail_not_converted(title))
         else:
             mails.append(_attached_mail(_convert_mail(inner, depth + 1)))
@@ -420,6 +420,23 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: lis
     return []
 
 
+def _header(msg, name: str) -> str | None:
+    """A line of the head of a mail. Python leaves out an address that it cannot take apart
+    ("a@", "Team; a@b.org"), or ends with an error (3.11): then the line as it stands."""
+    try:
+        value = msg.get(name)
+        if not getattr(value, "defects", None):
+            return value
+    except Exception:  # noqa: BLE001 - one damaged line must not cost the mail
+        value = ""
+    raw = next(text for key, text in msg.raw_items() if key.lower() == name)
+    try:                                    # as a line without a structure: only its encoded words are read
+        line = str(msg.policy.header_factory("subject", " ".join(raw.split())))
+    except Exception:  # noqa: BLE001
+        line = raw.encode("utf-8", "replace").decode()
+    return value if set(re.findall(r"\w+", line)) <= set(re.findall(r"\w+", value)) and value else line
+
+
 def _convert_mail(msg, depth: int) -> str:
     names: list[str] = []
     mails: list[str] = []
@@ -427,11 +444,7 @@ def _convert_mail(msg, depth: int) -> str:
     texts = _walk_mail(msg, depth, names, mails, others)
     body = _with_other_text(_as_markdown(texts), others)
     preamble = _format_email_preamble(
-        msg.get("subject"),
-        msg.get("from"),
-        msg.get("to"),
-        msg.get("cc"),
-        msg.get("date"),
+        *(_header(msg, name) for name in ("subject", "from", "to", "cc", "date")),
         names,
     )
     return _mail_text(preamble, body, mails)
@@ -443,9 +456,8 @@ def extract_eml(path: str) -> str:
     from email import policy
     from email.parser import BytesParser
 
-    with open(path, "rb") as f:
-        msg = BytesParser(policy=policy.default).parse(f)
-    return _convert_mail(msg, 0)
+    with the_file_is_the_cause(MAIL_NOT_OPENED), open(path, "rb") as f:
+        return _convert_mail(BytesParser(policy=policy.default).parse(f), 0)
 
 
 def extract_msg(path: str) -> str:
