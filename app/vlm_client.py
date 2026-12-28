@@ -526,7 +526,10 @@ class VLMClient:
                 for item in resp.json().get("data", [])
                 if isinstance(item, dict)
             }
-            if self.model and self.model not in model_ids:
+            if not self.model:
+                self._mark_readiness(key, False)
+                return "hard", "model not set"
+            if self.model not in model_ids:
                 logger.warning(f"Readiness probe: model '{self.model}' not in {model_ids}")
                 self._mark_readiness(key, False)
                 self.not_served = bool(model_ids)

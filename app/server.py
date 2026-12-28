@@ -153,6 +153,8 @@ _vlm_pool = None
 # that a silent model server holds none of the common pool.
 _ready_pool = _ThreadPoolExecutor(max_workers=4, thread_name_prefix="shrew-ready")
 _ready_asked: dict = {}
+_model_name_asked = None
+_model_name_lock = threading.Lock()
 HEALTH_WAIT_S = 1.0     # /health does not wait longer for a silent model server
 
 
@@ -164,9 +166,13 @@ async def _is_ready(vlm, wait_s: float | None = None) -> bool:
     key = (vlm.base_url, vlm.model)
     asked = _ready_asked.get(key)
     if asked is None or asked[0] is not loop or asked[1].done():
-        asked = _ready_asked[key] = (loop, loop.run_in_executor(_ready_pool, vlm.is_ready))
+        asked = _ready_asked[key] = (loop, loop.run_in_executor(_ready_pool, vlm.is_ready), vlm)
     try:
-        return await asyncio.wait_for(asyncio.shield(asked[1]), wait_s)
+        ready = await asyncio.wait_for(asyncio.shield(asked[1]), wait_s)
+        # The first client runs the probe; share its definite model fault with waiters.
+        if not ready and getattr(asked[2], "not_served", False):
+            vlm.not_served = True
+        return ready
     except asyncio.TimeoutError:
         known = vlm.readiness_snapshot()
         return bool(known.get("ever_ok")) and not known.get("transport_errors", {}).get("tripped")
@@ -207,10 +213,24 @@ def _ask_for_model() -> bool:
     return True
 
 
+def _model_name_question():
+    """Submit one question, or return the question already running."""
+    global _model_name_asked
+    with _model_name_lock:
+        if _model_name_asked is None or _model_name_asked.done():
+            _model_name_asked = _ready_pool.submit(_ask_for_model)
+        return _model_name_asked
+
+
+async def _ask_for_model_shared():
+    asked = _model_name_question()
+    return await asyncio.shield(asyncio.wrap_future(asked))
+
+
 async def _model_name() -> None:
     """The model server did not answer at the start of this server: ask it now."""
     if not _config.vlm_model:
-        if not await asyncio.get_running_loop().run_in_executor(_ready_pool, _ask_for_model):
+        if not await _ask_for_model_shared():
             raise HTTPException(status_code=503, detail=MODEL_SERVER_DOWN)
     if not _config.vlm_model:
         raise HTTPException(
@@ -406,7 +426,7 @@ async def lifespan(app: FastAPI):
         while True:
             try:
                 if not _config.vlm_model or _served_max_model_len is None and time.time() - start < 3600:
-                    await loop.run_in_executor(_ready_pool, _ask_for_model)
+                    await _ask_for_model_shared()
                 probe = VLMClient(base_url=_config.vlm_url, model=_config.vlm_model,
                                   api_key=_config.api_key)
                 await loop.run_in_executor(_ready_pool, probe.probe)
@@ -574,8 +594,13 @@ async def health():
     concurrency = await _concurrency_health()
     scratch, _ = await _from_folder("scratch", _scratch.status, {})
     unavailable = []
+    if not _config.vlm_model:
+        try:
+            await asyncio.wait_for(_model_name(), HEALTH_WAIT_S)
+        except (HTTPException, asyncio.TimeoutError):
+            pass
     vlm = VLMClient(base_url=_config.vlm_url, model=_config.vlm_model, api_key=_config.api_key)
-    if not await _is_ready(vlm, HEALTH_WAIT_S):
+    if not _config.vlm_model or not await _is_ready(vlm, HEALTH_WAIT_S):
         unavailable.append("vlm")
     if _config.shrew_vllm_url:
         shrew_vlm = VLMClient(base_url=_config.shrew_vllm_url, model="Qwen3.5-2B")
