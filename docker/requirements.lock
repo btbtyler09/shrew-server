@@ -15,7 +15,7 @@ cuda-pathfinder==1.8.2
 cuda-toolkit==13.0.3.0
 et_xmlfile==2.0.0
 fastapi==0.141.1
-filelock==4.2.1
+filelock==4.3.0
 fsspec==2026.9.0
 h11==0.16.0
 hf-xet==1.6.0

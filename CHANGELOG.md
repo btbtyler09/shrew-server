@@ -14,6 +14,7 @@
 - **A chart whose cells are empty has its values.** An Excel file keeps a copy of the values in the chart. It is used now when the cells of the chart are empty; before, only when their sheet was missing.
 - **A large grey picture with transparency needs less memory.** It stays grey until it is made smaller, as other grey pictures do. The result is the same.
 - **When the model does not answer for a section, its text stands in the answer once.** Before, the end of the section before it stood there a second time.
+- **filelock 4.3.0** in place of 4.2.1. It repairs 30 findings of the scanners, 5 medium and 25 low.
 
 ## v0.6.4 — 2026-12-29
 
