@@ -635,6 +635,18 @@ def _on_paper(img) -> Image.Image:
     return paper
 
 
+def _grey_on_paper(img) -> Image.Image:
+    """The same as _on_paper for a picture in black, white and grey, but it stays grey: one byte for each point, not nine."""
+    clear = img.info.get("transparency")
+    grey = img.convert("L") if img.mode == "1" else img
+    if clear is None:
+        return grey
+    counts = grey.histogram()
+    counts[clear] = 0
+    light = sum(counts) and sum(v * n for v, n in enumerate(counts)) / sum(counts) > 200
+    return grey.point([(0 if light else 255) if v == clear else v for v in range(256)])
+
+
 def _page_picture(img) -> Image.Image:
     """The picture as a viewer shows it, in RGB, at most MAX_IMAGE_DIM long."""
     page = _smaller_picture(img)
@@ -650,10 +662,7 @@ def _smaller_picture(img) -> Image.Image:
     if max(w, h) <= MAX_IMAGE_DIM:
         page = _on_paper(img)
         return page.copy() if page is img else page     # the caller closes the file
-    if img.mode in ("1", "L") and "transparency" not in img.info:
-        source = img.convert("L") if img.mode == "1" else img
-    else:
-        source = _on_paper(img)
+    source = _grey_on_paper(img) if img.mode in ("1", "L") else _on_paper(img)
     if w * h > _PILLOW_MAX_PIXELS:  # resize would need half of the memory of the picture once more
         source = source.reduce(max(2, max(w, h) // MAX_IMAGE_DIM))
         w, h = source.size

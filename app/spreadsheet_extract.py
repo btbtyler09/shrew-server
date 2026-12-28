@@ -604,8 +604,16 @@ def _points(wb, source, last_rows: dict[str, dict[int, int]]) -> int:
             for (r, c), cell in getattr(wb[name], "_cells", {}).items():
                 if cell.value is not None and r > last.get(c, 0):
                     last[c] = r
-        return max(((min(r, r2) - r1) * (c2 - c1 + 1) + c - c1 + 1
-                    for c, r in last_rows[name].items() if c1 <= c <= c2 and r >= r1), default=0)
+        points = []
+        for c, r in last_rows[name].items():
+            if not c1 <= c <= c2:
+                continue
+            if r > r2:                  # below the chart; its own last value is mostly in its last row
+                cells = getattr(wb[name], "_cells", {})
+                r = next((row for row in range(r2, r1 - 1, -1) if (row, c) in cells and cells[row, c].value is not None), 0)
+            if r1 <= r <= r2:
+                points.append((r - r1) * (c2 - c1 + 1) + c - c1 + 1)
+        return max(points, default=0)
     stored = [getattr(ref, "numCache", None) or getattr(ref, "strCache", None), getattr(source, "numLit", None),
               getattr(source, "strLit", None)]
     levels = getattr(getattr(source, "multiLvlStrRef", None), "multiLvlStrCache", None)

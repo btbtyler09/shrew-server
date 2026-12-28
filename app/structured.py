@@ -53,10 +53,13 @@ def _section_document(
             "section_index": 0,
             "total_sections": 1,
             "token_count": total_tokens,
+            "overlap": "",
         }]
 
     paragraphs = content.split("\n\n")
     sections = []
+    overlaps = []
+    next_overlap = ""
     current_paras = []
     current_tokens = 0
 
@@ -66,6 +69,7 @@ def _section_document(
         if current_tokens + para_tokens > max_tokens and current_paras:
             # Save current section
             sections.append("\n\n".join(current_paras))
+            overlaps.append(next_overlap)
 
             # Build overlap from end of current section
             overlap_paras = []
@@ -79,12 +83,14 @@ def _section_document(
 
             current_paras = overlap_paras
             current_tokens = overlap_tok
+            next_overlap = "\n\n".join(overlap_paras)
 
         current_paras.append(para)
         current_tokens += para_tokens
 
     if current_paras:
         sections.append("\n\n".join(current_paras))
+        overlaps.append(next_overlap)
 
     return [
         {
@@ -92,6 +98,7 @@ def _section_document(
             "section_index": i,
             "total_sections": len(sections),
             "token_count": _approx_tokens(section),
+            "overlap": overlaps[i],
         }
         for i, section in enumerate(sections)
     ]
@@ -521,7 +528,13 @@ def chunk_one_section(
                 logger.error(f"Fallback also failed for {label}: {e3}")
                 chunks = []
 
-    own_text = re.sub(r"</?page \d+>\n?", "", content).strip()
+    fallback_content = content
+    if not is_first:
+        overlap = section.get("overlap", "")
+        if overlap and content.startswith(overlap):
+            fallback_content = content[len(overlap):]
+        # If a caller changed the prefix, keep all of it rather than guess.
+    own_text = re.sub(r"</?page \d+>\n?", "", fallback_content).strip()
     if not chunks and own_text:
         logger.warning(f"  {label} is one chunk with its own text")
         chunks = [{"title": None, "content": own_text, "keywords": [], "section_type": "technical_content"}]

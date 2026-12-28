@@ -227,6 +227,7 @@ class _StreamingSectioner:
         self.overlap_tokens = overlap_tokens
         self._paras: list[str] = []
         self._tokens: int = 0
+        self._overlap = ""
 
     def _emit_current(self) -> dict:
         content = "\n\n".join(self._paras)
@@ -235,6 +236,7 @@ class _StreamingSectioner:
             "section_index": -1,  # caller assigns
             "total_sections": -1,
             "token_count": self._tokens,
+            "overlap": self._overlap,
         }
         # Seed next section with overlap from end of current
         overlap_paras: list[str] = []
@@ -247,6 +249,7 @@ class _StreamingSectioner:
             overlap_tok += pt
         self._paras = overlap_paras
         self._tokens = overlap_tok
+        self._overlap = "\n\n".join(overlap_paras)
         return section
 
     def add_text(self, text: str) -> list[dict]:
@@ -273,9 +276,11 @@ class _StreamingSectioner:
             "section_index": -1,
             "total_sections": -1,
             "token_count": self._tokens,
+            "overlap": self._overlap,
         }
         self._paras = []
         self._tokens = 0
+        self._overlap = ""
         return [section]
 
 
