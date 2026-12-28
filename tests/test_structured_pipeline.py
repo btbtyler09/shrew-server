@@ -975,19 +975,26 @@ def test_refiner_passes_a_bounded_timeout(tmp_path):
 
 def test_transport_failure_on_one_page_does_not_crash_the_doc(tmp_path):
     """A timeout/connection-reset on a single page call must produce a
-    page-level failure record (§5.2), never a doc-level exception."""
-    class TimeoutClient:
+    page-level failure record (§5.2), never a doc-level exception. (No answer
+    for any page is an outage: see test_refusal_words.)"""
+    class OneTimeout:
         model = "shrew-ocr-preview"
-        def chat_completion(self, *a, **k):
-            raise TimeoutError("read timed out")
+        calls = 0
 
-    doc_path = tmp_path / "doc.png"
-    Image.new("RGB", (1700, 2200), "white").save(doc_path)
+        def chat_completion(self, *a, **k):
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError("read timed out")
+            return {"choices": [{"finish_reason": "stop", "message": {"content": GOOD_PAGE_JSON}}]}
+
+    doc_path = tmp_path / "doc.tif"
+    page = Image.new("RGB", (1700, 2200), "white")
+    page.save(doc_path, save_all=True, append_images=[page])
     result = run_structured_pipeline(
-        str(doc_path), str(tmp_path / "out"), _make_config(), client=TimeoutClient(),
+        str(doc_path), str(tmp_path / "out"), _make_config(), client=OneTimeout(),
     )
     assert result.processing_log["failed_pages"] == 1
-    assert result.structured_json["semantic_chunks"] == []
+    assert result.structured_json["semantic_chunks"]
 
 
 def _table_page(caption, chunks=()):
