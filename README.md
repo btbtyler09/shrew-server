@@ -1034,6 +1034,7 @@ same file with the same settings is refused again, so do not send it again. With
 | 500 | `timed_out` | A time limit on the clock: a busy machine can be the cause |
 | 500 | `crashed` | A process ended without a result |
 | 503 | `model_backend_unavailable` | The model server does not answer |
+| 503 | `not_ready` | The server starts. The answer has `Retry-After: 10` |
 | 507 | `scratch_full` | The scratch space is full |
 
 A refusal without `reason` is a request that is not valid (400, 422) or an error in the server (500). The log of the server has the

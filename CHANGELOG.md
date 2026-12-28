@@ -8,6 +8,7 @@
 - **`pages` that are all outside of the document give 422.** Before, the answer was 200 without text (500 in the old pipeline). A range that only ends after the last page is good, as before.
 - **The end by `SHREW_CONVERT_DEADLINE_S` is 500 with `timed_out`**, when the caller still waits. Before, it was 499.
 - **`SHREW_WORKBOOK_MAX_S` counts processor time**, so a busy machine does not refuse a workbook. After twice this time on the clock, the reading ends too.
+- **Each 503 has a word:** `model_backend_unavailable`, or `not_ready` with `Retry-After: 10` while the server starts.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.
 
 ## v0.6.6 — 2026-12-29

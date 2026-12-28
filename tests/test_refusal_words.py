@@ -239,3 +239,19 @@ def test_pages_beyond_the_end_still_return_the_real_pages(api_client, monkeypatc
     assert answer["processing_log"]["total_pages"] == 3
     for label in labels.values():
         assert label in answer["markdown"]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_server_that_starts_says_when_to_come_back(api_client, monkeypatch, route):  # noqa: F811
+    monkeypatch.setattr(server, "_config", None)
+    answer = api_client.post(route, files={"file": ("doc.png", _png())})
+    assert answer.status_code == 503 and answer.json()["reason"] == "not_ready" and answer.headers["Retry-After"] == "10"
+    assert answer.json()["error"] == answer.json()["detail"]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_no_time_is_given_when_the_model_server_is_away(api_client, route):  # noqa: F811
+    """It can be off for hours, and a client would call the server busy."""
+    FakeVLMClient.ready = False
+    answer = api_client.post(route, files={"file": ("doc.png", _png())})
+    assert answer.status_code == 503 and "Retry-After" not in answer.headers

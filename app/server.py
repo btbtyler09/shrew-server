@@ -86,6 +86,7 @@ from .vlm_client import VLMClient
 
 logger = logging.getLogger("shrew.server")
 
+NOT_READY = "The server is not ready. Try again in some minutes."
 MODEL_SERVER_DOWN = "There is no answer from the model server at the moment. Try again in some minutes."
 DOC_MODEL_SERVER_DOWN = "There is no answer from the Doc Processing model server at the moment. Try again in some minutes."
 
@@ -475,7 +476,9 @@ async def _refused(request: Request, exc: Refusal):
 
 
 def _refusal(e: Refusal) -> JSONResponse:
-    return JSONResponse(status_code=e.code, content=body(str(e), e.reason))
+    # Only for the start of the server: a model server can be off for hours.
+    later = {"Retry-After": "10"} if e.reason == "not_ready" else None
+    return JSONResponse(status_code=e.code, content=body(str(e), e.reason), headers=later)
 
 
 async def _wrong_field(request: Request, exc: RequestValidationError):
@@ -982,7 +985,7 @@ async def convert(
     skip_extraction = skip_extraction or skip_stage3  # skip_stage3: deprecated alias
     """Convert a document to markdown + structured JSON."""
     if _config is None:
-        raise HTTPException(status_code=503, detail="The server is not ready. Try again in some minutes.")
+        raise Refusal(NOT_READY, "not_ready")
     summary_mode, summary_max_chars = _validate_summary_params(summary_mode, summary_max_chars)
     decode = _validate_decode_params(temperature, retry_temperature, seed_policy, retry_enforce,
                                      contract, figure_check, heading_fix)
@@ -1207,7 +1210,7 @@ async def convert_stream(
     skip_extraction = skip_extraction or skip_stage3  # skip_stage3: deprecated alias
     """Convert a document with SSE streaming progress."""
     if _config is None:
-        raise HTTPException(status_code=503, detail="The server is not ready. Try again in some minutes.")
+        raise Refusal(NOT_READY, "not_ready")
     summary_mode, summary_max_chars = _validate_summary_params(summary_mode, summary_max_chars)
     decode = _validate_decode_params(temperature, retry_temperature, seed_policy, retry_enforce,
                                      contract, figure_check, heading_fix)
