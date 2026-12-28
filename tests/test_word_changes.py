@@ -198,3 +198,31 @@ def test_libreoffice_shows_the_new_number_only(tmp_path, kind):
     pdf = rasterizer.convert_office_to_pdf(str(path), str(tmp_path / "out"))
     text = rasterizer.extract_pdf_text(pdf)
     assert "Set the torque to 54 N·m." in text and "45" not in text
+
+
+def test_a_large_picture_part_is_not_read_into_memory(tmp_path):
+    import tracemalloc
+    source = docx(tmp_path / "a.docx", para(run("Flow is "), deleted("45"), inserted("54")))
+    with zipfile.ZipFile(source, "a", zipfile.ZIP_DEFLATED) as z, z.open("word/media/image1.bmp", "w") as part:
+        for _ in range(60):
+            part.write(bytes(2 ** 20))
+    tracemalloc.start()
+    try:
+        word_text.accept_changes(str(source), str(tmp_path / "b.docx"))
+        most = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert most < 10 * 2 ** 20
+    with zipfile.ZipFile(source) as before, zipfile.ZipFile(tmp_path / "b.docx") as after:
+        assert after.testzip() is None and before.namelist() == after.namelist()
+        old, new = (z.getinfo("word/media/image1.bmp") for z in (before, after))
+        assert (old.file_size, old.CRC, old.compress_type) == (new.file_size, new.CRC, new.compress_type)
+
+
+def test_a_file_that_is_too_large_when_unpacked_is_not_copied(tmp_path, monkeypatch, caplog):
+    from app import spreadsheet_extract
+    source = docx(tmp_path / "a.docx", para(run("Flow is "), deleted("45"), inserted("54")), {"word/notes.xml": "<a>" + "b" * 2 ** 21 + "</a>"})
+    monkeypatch.setattr(spreadsheet_extract, "SPREADSHEET_MAX_UNCOMPRESSED_MB", 1)
+    monkeypatch.setattr(word_text, "has_changes", lambda path: pytest.fail("the file was read"))
+    assert rasterizer._copy_to_print(str(source), str(tmp_path)) == str(source)
+    assert not rasterizer.changes_were_accepted(str(tmp_path)) and "no copy without tracked changes" in caplog.text

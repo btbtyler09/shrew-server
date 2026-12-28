@@ -4,6 +4,7 @@
 
 - **The text comparison opens only the requested pages and has a memory limit.** With `pages`, it also opened the other pages of the PDF. Each page now has the limits of its drawing (`SHREW_PAGE_MAX_MB`, `SHREW_PAGE_MAX_S`).
 - **A comparison that failed is named.** `processing_log.fidelity.not_compared` is then a sentence. Before, the answer looked like that of a scan, which has no text to compare with.
+- **The copy of a Word, PowerPoint or OpenDocument file without its tracked changes needs less memory.** Pictures and other parts go through in small pieces. The size limit of an unpacked file (`SPREADSHEET_MAX_UNCOMPRESSED_MB`) holds here too. A larger file is printed as it is, and `content_cut` names it as before.
 
 ## v0.6.5 — 2026-12-29
 

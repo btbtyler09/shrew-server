@@ -11,8 +11,10 @@ XML library loses them.
 
 from __future__ import annotations
 
+import copy
 import io
 import re
+import shutil
 import xml.parsers.expat
 import zipfile
 
@@ -109,10 +111,12 @@ def accept_changes(source: str, target: str) -> None:
     with zipfile.ZipFile(source) as z, zipfile.ZipFile(target, "w") as out:
         parts = set(_parts(z))
         for info in z.infolist():
-            data = _read(z, info.filename) if info.filename in parts else z.read(info)
             if info.filename in parts:
-                data = with_hanging_bullets(symbols.with_signs(_accepted(data) if _CHANGE.search(data) else data))
-            out.writestr(info, data)
+                data = _read(z, info.filename)
+                out.writestr(info, with_hanging_bullets(symbols.with_signs(_accepted(data) if _CHANGE.search(data) else data)))
+                continue
+            with z.open(info) as old, out.open(copy.copy(info), "w") as new:       # a picture can be of any size
+                shutil.copyfileobj(old, new)
 
 
 def _accepted(xml_bytes: bytes) -> bytes:

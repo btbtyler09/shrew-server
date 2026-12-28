@@ -529,12 +529,14 @@ def _copy_to_print(path: str, output_dir: str) -> str:
     """The file, or a copy: with the text as it is after the tracked changes, and
     with the signs that are stored as a letter in a symbol font."""
     from . import symbols, word_text
+    from .spreadsheet_extract import check_workbook_zip_size
     try:
         if path.lower().endswith(".ppt"):
             with open(path, "rb") as f:
                 if not symbols.names_a_font(f.read()):
                     return path
         source = word_file(path, output_dir)
+        check_workbook_zip_size(source)
         if not (word_text.has_changes(source) or word_text.has_signs(source)
                 or word_text.has_first_line_bullets(source)):
             return path
