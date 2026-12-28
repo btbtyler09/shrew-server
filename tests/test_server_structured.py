@@ -139,7 +139,7 @@ def test_convert_skip_stage3_omits_stage3_keys_and_tables(api_client):
 
 @pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/convert/stream"])
 def test_empty_answers_have_a_reason_of_their_own_and_are_no_outage(api_client, monkeypatch, endpoint):
-    """loader2 holds its whole queue when Shrew is away; one strange document must not do that."""
+    """A caller holds its whole queue when Shrew is away; one strange document must not do that."""
     from app.structured_pipeline import ModelEmptyAnswersError
 
     def run(*args, **kwargs):

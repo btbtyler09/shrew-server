@@ -75,7 +75,7 @@ Rules common to all modes:
 Knobs:
     SHREW_DOC_SUMMARY_MAX_CHARS  hard budget in CHARACTERS (default 4000).
         Characters, not tokens, because every consumer measures the field in
-        characters (loader2 caps at ~4k chars; DB rows; rerank inputs are
+        characters (a caller caps at ~4k chars; DB rows; rerank inputs are
         truncated by length before tokenization) and because the token count
         of the same string differs across the model, the reranker and the
         embedder. 4000 chars is ~1,000-1,300 tokens of English (~2.5-4k of

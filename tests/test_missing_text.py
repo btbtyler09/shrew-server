@@ -209,7 +209,7 @@ def test_the_added_line_stands_before_the_next_page(tmp_path):
     assert text.index(BODY[-1]) < text.index(DATE) < text.index(second[0])
 
 
-# ---- the model answers, but with nothing (contract with loader2: this is a fault
+# ---- the model answers, but with nothing (contract with the callers: this is a fault
 # of one document, never "the model server is away")
 
 SECOND = [f"Pump {n} delivers {n * 13} litres at {n * 17} bar." for n in range(1, 20)]
