@@ -78,6 +78,7 @@ def test_pictures_that_cannot_be_read_are_named(tmp_path, monkeypatch):
 def test_a_workbook_over_the_limits_is_refused_with_a_sentence(tmp_path, monkeypatch):
     path = book(tmp_path / "a.xlsx", rows=60000)
     only_in_a_new_process(monkeypatch)
+    monkeypatch.setenv("SPREADSHEET_MAX_ROWS", "1000000")        # the cells of these rows are kept
     monkeypatch.setenv("SHREW_WORKBOOK_MAX_MB", "120")
     with pytest.raises(RuntimeError, match=r"^The workbook needs more than 120 MB of memory\. It was not converted\. Other documents are not "
                                            r"affected\. .*SHREW_WORKBOOK_MAX_MB"):

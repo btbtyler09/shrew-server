@@ -20,7 +20,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 from openpyxl.cell.rich_text import CellRichText
 from openpyxl.styles.numbers import is_date_format
@@ -76,32 +76,136 @@ def _usual_names(path: str):
     return copy
 
 
+# Rows after the row limit whose cells are kept, for a chart that begins below a title.
+ROWS_AFTER_THE_CUT = 1000
+
+
+class _LateRow(NamedTuple):
+    """What is known of a row after the last kept one: the columns with a cell, with a value, with a text, and the marked ones."""
+    cells: tuple[int, ...]
+    values: tuple[int, ...]
+    texts: tuple[int, ...]
+    marked: tuple[int, ...]             # see the two functions for load_book
+
+
+class _Cells(dict):
+    """The cells of one sheet, {(row, column): cell}. A cell needs 400 bytes and more. When enough rows for the limit
+    are read, the rows after them give a _LateRow only. ``wanted``: cells after them that a chart needs."""
+
+    def __init__(self, mark, last: int | None = None, wanted: set[tuple[int, int]] = frozenset()):
+        self.mark, self.last, self.wanted = mark, last, wanted
+        self._late: dict[int, _LateRow] = {}
+        self.missing: set[tuple[int, int]] = set()
+        self.made: set[tuple[int, int]] = set()     # cells that are not in the file, for a link or a note
+        self.strange = False            # rows or cells twice, or not in their order: the sheet must be read as a whole
+        self._rows: set[int] = set()
+        self._same: dict[_LateRow, _LateRow] = {}
+        self._row, self._parts = 0, ([], [], [], [])
+
+    def __setitem__(self, place, cell):
+        """Only the reader of the file comes here, cell after cell. All others use ``put``."""
+        r, c = place
+        if self.last is None and r not in self._rows and (self.mark(place, cell) or _cell_text(cell).strip()):
+            self._rows.add(r)
+            if len(self._rows) >= SPREADSHEET_MAX_ROWS:
+                self.last = max(self._rows) + ROWS_AFTER_THE_CUT
+        if self.last is None or r <= self.last:
+            self.strange |= self._row > 0
+            return self.put(place, cell)
+        if place in self.wanted:
+            self.put(place, cell)
+        if r != self._row:
+            self._close()
+            self.strange |= r < self._row
+            self._row = r
+        cells, values, texts, marked = self._parts
+        self.strange |= bool(cells) and c <= cells[-1]
+        cells.append(c)
+        if cell.value is not None:
+            values.append(c)
+            if _cell_text(cell).strip():
+                texts.append(c)
+        if self.mark(place, cell):
+            marked.append(c)
+
+    def put(self, place, cell):
+        super().__setitem__(place, cell)
+
+    def _close(self):
+        """The row that is being read has ended. Most rows have the same columns, so they share one record."""
+        if self._parts[0]:
+            self.strange |= self._row in self._late
+            row = _LateRow(*map(tuple, self._parts))
+            self._late[self._row] = self._same.setdefault(row, row)
+            self._parts = ([], [], [], [])
+
+    @property
+    def late(self) -> dict[int, _LateRow]:
+        self._close()
+        return self._late
+
+    def without(self, r: int, columns: list[int]):
+        row = self._late[r]
+        self._late[r] = _LateRow(row.cells, *(tuple(c for c in part if c not in columns) for part in row[1:]))
+
+
+class _NoCells(dict):
+    """For the pictures of a workbook: they need no cell."""
+
+    def __setitem__(self, place, cell):
+        pass
+
+    put, last = dict.__setitem__, 0
+
+
 @functools.cache
 def _sparse_worksheet():
     """openpyxl's Worksheet, but a merged area or a link over a range makes no new
     cells. openpyxl makes one for each place in it: 17 billion for a whole sheet."""
     from openpyxl.cell.cell import MergedCell
+    from openpyxl.utils.bound_dictionary import BoundDictionary
     from openpyxl.worksheet.worksheet import Worksheet
 
     class Sparse(Worksheet):
         _places = None                  # {row: its columns with a cell}
         _steps = 10_000_000             # areas that lie over each other end here
 
+        def use(self, cells):
+            """These cells instead of a plain dictionary, and no height or style of a row after the last kept one."""
+            class Rows(BoundDictionary):
+                def __setitem__(self, r, row):
+                    if cells.last is None or r <= cells.last:
+                        super().__setitem__(r, row)
+            self._cells, self.row_dimensions = cells, Rows("index", self.row_dimensions.default_factory)
+
+        def _add_cell(self, cell):
+            self._current_row = max(cell.row, self._current_row)
+            self._put((cell.row, cell.column), cell)
+            if hasattr(self._cells, "made"):
+                self._cells.made.add((cell.row, cell.column))
+
+        def _put(self, place, cell):
+            getattr(self._cells, "put", self._cells.__setitem__)(place, cell)
+
         def _clean_merge_range(self, area):
             """Only the first cell of a merged area is shown, so the others lose their value."""
             if self._places is None:
-                self._places = defaultdict(list)
+                self._places, late = defaultdict(list), getattr(self._cells, "late", {})
                 for r, c in sorted(self._cells):
-                    self._places[r].append(c)
-                self._rows = list(self._places)
+                    if r not in late:
+                        self._places[r].append(c)
+                self._places.update((r, row.cells) for r, row in late.items())
+                self._rows = sorted(self._places)
             for r in _between(self._rows, area.min_row, area.max_row):
                 inside = _between(self._places[r], area.min_col, area.max_col)
                 self._steps -= 1 + len(inside)
                 if self._steps < 0:
                     return
+                inside = [c for c in inside if (r, c) != (area.min_row, area.min_col)]
                 for c in inside:
-                    if (r, c) != (area.min_row, area.min_col):
-                        self._cells[r, c] = MergedCell(self, r, c)
+                    self._put((r, c), MergedCell(self, r, c))
+                if inside and r in getattr(self._cells, "late", ()):
+                    self._cells.without(r, inside)
 
         def __getitem__(self, key):
             return () if isinstance(key, str) and ":" in key else super().__getitem__(key)
@@ -113,12 +217,13 @@ def _between(numbers: list[int], first: int, last: int) -> list[int]:
     return numbers[bisect.bisect_left(numbers, first):bisect.bisect_right(numbers, last)]
 
 
-def load_book(path: str, data_only: bool = False):
+def load_book(path: str, data_only: bool = False, cells=None):
     """openpyxl's load_workbook without the pivot caches.
 
     A pivot cache is a hidden copy of the source rows of a pivot table. The server
     reads cells only, and in a budget workbook the caches took three quarters of
     the load time. The pivot table itself stands in the cells and is read.
+    ``cells``: a function that gives the store for the cells of the sheet with this name.
     """
     from openpyxl.reader.excel import ExcelReader
     from openpyxl.reader.workbook import WorkbookParser
@@ -142,6 +247,8 @@ def load_book(path: str, data_only: bool = False):
             def create_sheet(*args):
                 sheet = new_sheet(*args)
                 sheet.__class__ = _sparse_worksheet()
+                if cells:
+                    sheet.use(cells(sheet.title))
                 return sheet
             self.wb.create_sheet = create_sheet
 
@@ -426,20 +533,40 @@ def read_cells(ws, formulas: dict[tuple[int, int], str] | None = None, counts: C
     no_value = 0
     sheet = Sheet(ws.title, hidden=getattr(ws, "sheet_state", "visible") != "visible")
     cells: dict[int, dict[int, str]] = defaultdict(dict)
-    for (r, c), cell in getattr(ws, "_cells", {}).items():
-        text = _cell_text(cell)
-        if not text.strip() and (r, c) in formulas and cell.data_type != "str":     # "str": the result is an empty text
+    store = getattr(ws, "_cells", {})
+    late, wanted, made = getattr(store, "late", {}), getattr(store, "wanted", ()), getattr(store, "made", ())
+    late_notes, new_notes = [], []
+    for (r, c), cell in store.items():
+        row = late.get(r)
+        left_out = row is not None and c in row.cells and (r, c) not in wanted      # this cell was made for a link or a note
+        text = "" if left_out and c in row.values else _cell_text(cell)
+        if not text.strip() and not left_out and (r, c) in formulas and cell.data_type != "str":     # "str": the result is an empty text
             text = f"[no stored value: {formulas[r, c]}]"
             no_value += 1
         if text.strip():
             cells[r][c] = text
         if getattr(cell, "comment", None) is not None and (cell.comment.text or "").strip():
-            sheet.notes.append(f"{cell.coordinate}: {cell.comment.text.strip()}")
-            counts.size += len(sheet.notes[-1])
+            note = f"{cell.coordinate}: {cell.comment.text.strip()}"
+            counts.size += len(note)
+            if row is not None and c in row.cells:
+                late_notes.append((r, c, note))
+            else:
+                (new_notes if (r, c) in made else sheet.notes).append(note)
         counts.size += len(text)
         _check_unpacked(counts.size)           # the file can hold a text once and use it in many cells
 
-    rows, cols, sheet.cut = cut_grid(sorted(cells), sorted({c for row in cells.values() for c in row}))
+    have_text, columns = set(cells), {c for row in cells.values() for c in row}
+    for r, row in late.items():
+        marked = [c for c in row.marked if (r, c) not in store or store[r, c].value is None]
+        no_value += len(marked)
+        if row.texts or marked:
+            have_text.add(r)
+            columns.update(row.texts, marked)
+    sheet.notes += [note for *_, note in sorted(late_notes)] + new_notes        # the order of the cells in the file
+    rows, cols, sheet.cut = cut_grid(sorted(have_text), sorted(columns))
+    if late and rows and rows[-1] > store.last:         # merged areas have emptied rows before it
+        store.strange = True
+        return sheet
     for cut in sheet.cut:
         logger.warning("a sheet has %d %s with a value; the first %d are kept",
                        cut["total"], cut["what"], cut["kept"])
@@ -534,14 +661,26 @@ def _shared_formula_size(path: str) -> int:
     return total
 
 
-def _formula_texts(path: str) -> dict[str, dict[tuple[int, int], str]]:
+class _Formulas(dict):
+    """{(row, column): formula text} of one sheet. Of the rows after ``last`` only the places are known."""
+    late: dict[int, _LateRow] = {}
+    last: int | None = None
+    strange = False
+
+    def __contains__(self, place):
+        return super().__contains__(place) or place[0] in self.late and place[1] in self.late[place[0]].marked
+
+
+def _formula_texts(path: str, whole: bool = True) -> dict[str, dict[tuple[int, int], str]]:
     """{sheet: {(row, column): formula text}} for all formulas of a workbook."""
     _check_unpacked(_shared_formula_size(path))
     out: dict[str, dict[tuple[int, int], str]] = {}
-    wb = load_book(path)
+    wb = load_book(path, cells=None if whole else lambda title: _Cells(lambda place, cell: cell.data_type == "f"))
     try:
         for ws in wb.worksheets:
-            found = out.setdefault(ws.title, {})
+            found = out.setdefault(ws.title, _Formulas())
+            if not whole:
+                found.late, found.last, found.strange = ws._cells.late, ws._cells.last, ws._cells.strange
             for key, cell in ws._cells.items():
                 if cell.data_type == "f":
                     v = cell.value
@@ -585,9 +724,19 @@ def _resolve_values(wb, ref: str) -> list[Any] | None:
     if sheet_name not in wb.sheetnames:
         return None
     cells = getattr(wb[sheet_name], "_cells", {})
-    places = ((r, c) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1))
     # A reference can name a whole column or sheet; the limit is that of a data sheet.
-    return [getattr(cells.get(place), "value", None) for place in itertools.islice(places, SPREADSHEET_MAX_ROWS)]
+    places = list(itertools.islice(((r, c) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)), SPREADSHEET_MAX_ROWS))
+    late = getattr(cells, "late", None)
+    if late:
+        cells.missing.update((r, c) for r, c in places if r in late and c in late[r].values and (r, c) not in cells.wanted)
+    return [getattr(cells.get(place), "value", None) for place in places]
+
+
+def _places_with_value(ws):
+    """(row, column) of each cell with a value."""
+    cells = getattr(ws, "_cells", {})
+    yield from (place for place, cell in cells.items() if cell.value is not None)
+    yield from ((r, c) for r, row in getattr(cells, "late", {}).items() for c in row.values)
 
 
 def _points(wb, source, last_rows: dict[str, dict[int, int]]) -> int:
@@ -601,15 +750,15 @@ def _points(wb, source, last_rows: dict[str, dict[int, int]]) -> int:
             return 0
         if name not in last_rows:
             last = last_rows[name] = {}
-            for (r, c), cell in getattr(wb[name], "_cells", {}).items():
-                if cell.value is not None and r > last.get(c, 0):
+            for r, c in _places_with_value(wb[name]):
+                if r > last.get(c, 0):
                     last[c] = r
         last = {c: r for c, r in last_rows[name].items() if c1 <= c <= c2}
         below = {c for c, r in last.items() if r > r2}
         if below:                       # a value below the chart: find the last one inside
             last |= dict.fromkeys(below, 0)
-            for (r, c), cell in getattr(wb[name], "_cells", {}).items():
-                if c in below and last[c] < r <= r2 and cell.value is not None:
+            for r, c in _places_with_value(wb[name]):
+                if c in below and last[c] < r <= r2:
                     last[c] = r
         points = max(((r - r1) * (c2 - c1 + 1) + c - c1 + 1 for c, r in last.items() if r >= r1), default=0)
         if points:
@@ -933,7 +1082,7 @@ def extract_spreadsheet_media(path: str, output_dir: str,
 
 def _read_media(path: str, output_dir: str, max_images: int, in_file: int) -> tuple[list[dict], list[dict]]:
     """(pictures, cuts) of extract_spreadsheet_media."""
-    wb, cuts = load_book(path), []
+    wb, cuts = load_book(path, cells=lambda title: _NoCells()), []
     fig_dir = os.path.join(output_dir, "figures")
     out: list[dict] = []
     try:
@@ -1016,9 +1165,43 @@ def _in_its_place(path: str, function: str, *args):
     return read_large_workbook(function, *args)
 
 
-def _read_sheets(work_path: str, name: str) -> list[Sheet]:
+def _read_sheets(work_path: str, name: str, whole: bool = False) -> list[Sheet]:
+    """``whole``: with a cell object for each cell of the file. Else the rows after the limit are only counted, which gives
+    the same sheets with less memory. When a sheet needs more of them, it is read once more with these cells, or whole."""
+    if not whole:
+        try:
+            formulas, wanted = _formulas_without_value(work_path, whole=False), defaultdict(set)
+        except Exception:  # noqa: BLE001 - the whole reading has the right error for it
+            whole = True
+    for _ in range(0 if whole else 4):
+        sheets, stores = _read_once(work_path, name, formulas, wanted)
+        if any(f.strange for f in formulas.values()) or any(cells.strange for cells in stores.values()):
+            break
+        missing = {title: cells.missing for title, cells in stores.items() if cells.missing}
+        if not missing:
+            return sheets
+        for title, places in missing.items():
+            wanted[title] |= places
+    return _read_once(work_path, name)[0]
+
+
+def _formulas_without_value(work_path: str, whole: bool) -> dict[str, dict[tuple[int, int], str]]:
+    return _formula_texts(work_path, whole) if _has_formula_without_value(work_path) else {}
+
+
+def _read_once(work_path: str, name: str, formulas: dict | None = None, wanted: dict | None = None) -> tuple[list[Sheet], dict[str, _Cells]]:
+    """(the sheets, the cells of each). ``wanted``: {sheet: cells after the last kept row that are necessary}, None: all."""
+    stores: dict[str, _Cells] = {}
+
+    def cells(title):
+        known = formulas.get(title)
+        mark = ((lambda place, cell: cell.data_type != "str" and place in known and not _cell_text(cell).strip()) if known is not None
+                else lambda place, cell: False)
+        stores[title] = _Cells(mark, getattr(known, "last", None), wanted.get(title, frozenset()))
+        return stores[title]
+
     try:
-        wb = load_book(work_path, data_only=True)
+        wb = load_book(work_path, data_only=True, cells=None if wanted is None else cells)
     except Exception as e:
         raise RuntimeError(
             f"The workbook {name} was not opened: {e}. Open it in Excel, save it again, "
@@ -1027,7 +1210,8 @@ def _read_sheets(work_path: str, name: str) -> list[Sheet]:
     if not wb.sheetnames:               # an empty answer would look like an empty file
         raise RuntimeError(f"The workbook {name} was not converted: no sheet could be read. "
                            "Open it in Excel, save it again, then convert the new file.")
-    formulas = _formula_texts(work_path) if _has_formula_without_value(work_path) else {}
+    if formulas is None:
+        formulas = _formulas_without_value(work_path, whole=True)
 
     try:
         pictures = _pictures_in_cells(work_path)
@@ -1063,7 +1247,7 @@ def _read_sheets(work_path: str, name: str) -> list[Sheet]:
     pivots = _pivot_data_without_source(work_path, [s.name for s in sheets])
     if pivots:
         sheets[-1].cut.append({"sheet": None, "what": "pivot_data", "kept": 0, "total": pivots})
-    return sheets
+    return sheets, stores
 
 
 def _pivot_data_without_source(path: str, sheet_names: list[str]) -> int:

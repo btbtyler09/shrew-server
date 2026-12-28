@@ -88,7 +88,7 @@ RASTER_TIMEOUT_S_DEFAULT = 1800.0
 # need any amount. The largest picture that is accepted needs 2,400 MB.
 RASTER_MAX_MB_DEFAULT = 4096.0
 # The same for the reading of a workbook, and its time.
-WORKBOOK_MAX_MB_DEFAULT, WORKBOOK_MAX_S_DEFAULT = 4096.0, 300.0
+WORKBOOK_MAX_MB_DEFAULT, WORKBOOK_MAX_S_DEFAULT = 4096.0, 1800.0
 _LOOK_AT_MEMORY_S = 0.25
 
 
