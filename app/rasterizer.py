@@ -141,7 +141,7 @@ class _PageWatch:
             return
         mb, seconds = _own_memory_mb(pid), _processor_s(pid) - self.since
         if mb > self.most_mb or seconds > self.most_s or time.monotonic() - self.clock > _PAGE_HANGS * self.most_s:
-            logger.warning("page %d: the drawing used %.0f MB and %.0f s; it is stopped", self.page, mb, seconds)
+            logger.warning("page %d: its process used %.0f MB and %.0f s; it is stopped", self.page, mb, seconds)
             raise _PageStopped
 
 
@@ -846,10 +846,13 @@ def drawn_smaller(page: int, dpi: int, asked: int) -> dict:
             f"at {asked} dpi." + (" Small text on it can be unreadable." if dpi < _READABLE_DPI else "")}
 
 
-def _not_drawn(page: int, watch: _PageWatch, dpi: int) -> dict:
+def _needs(watch: _PageWatch) -> str:
     limits = [f"{watch.most_mb:,.0f} MB of memory"] * (watch.most_mb < math.inf) + [f"{watch.most_s:.0f} s"] * (watch.most_s < math.inf)
-    needs = "more than " + " or ".join(limits) if limits else "more memory than the server has"
-    return {"page": page, "dpi": None, "note": f"Page {page} could not be drawn: it needs {needs}, also at {dpi} dpi. "
+    return "more than " + " or ".join(limits) if limits else "more memory than the server has"
+
+
+def _not_drawn(page: int, watch: _PageWatch, dpi: int) -> dict:
+    return {"page": page, "dpi": None, "note": f"Page {page} could not be drawn: it needs {_needs(watch)}, also at {dpi} dpi. "
             "The other pages are not affected."}
 
 
@@ -1068,7 +1071,7 @@ def _dims_worker(pdf_path: str) -> tuple[int, dict[int, tuple[float, float]]]:
         doc.close()
 
 
-def _pdftext_worker(pdf_path: str, skip: list[int] = ()) -> list[str]:
+def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None = None) -> list[str]:
     """Text-layer extraction (no rendering). Same lifetime rules as
     _raster_worker: textpage closes before its page, pages before the doc.
     Born-digital PDFs (LibreOffice exports included) carry a text layer;
@@ -1078,9 +1081,10 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = ()) -> list[str]:
     try:
         parts = []
         for i in range(len(doc)):
-            if i + 1 in skip:
+            if i + 1 in skip or (only is not None and i + 1 not in only):
                 parts.append("")
                 continue
+            _tell("drawing", i + 1)
             page = doc[i]
             try:
                 textpage = page.get_textpage()
@@ -1090,6 +1094,7 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = ()) -> list[str]:
                     textpage.close()
             finally:
                 page.close()
+            _tell("done", i + 1, None, None)
         return parts
     finally:
         doc.close()
@@ -1399,18 +1404,23 @@ def extract_pdf_lines(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]
     return _run_isolated("_pdflines_worker", pdf_path, page_numbers)
 
 
-def extract_pdf_text(pdf_path: str, skip=()) -> str:
+def extract_pdf_text(pdf_path: str, only=None) -> str:
     """Extract the PDF's embedded text layer (crash-isolated).
 
     Returns "" for scanned PDFs (no text layer). Used by the fidelity
     cross-check, never as a content source — the model output stays canonical.
     """
-    return "\n".join(extract_pdf_pages(pdf_path, skip))
+    return "\n".join(extract_pdf_pages(pdf_path, only=only))
 
 
-def extract_pdf_pages(pdf_path: str, skip=()) -> list[str]:
-    """The embedded text of each page (crash-isolated). "" for the pages in ``skip``: they are not opened."""
-    return _run_isolated("_pdftext_worker", pdf_path, list(skip))
+def extract_pdf_pages(pdf_path: str, skip=(), only=None) -> list[str]:
+    """The embedded text of each page (crash-isolated). "" for the pages in ``skip``, and with ``only`` for all
+    others than these: they are not opened. A page may use as much memory and time as its drawing."""
+    watch = _PageWatch()
+    try:
+        return _run_isolated("_pdftext_worker", pdf_path, list(skip), None if only is None else list(only), watch=watch)
+    except _PageStopped:
+        raise RuntimeError(f"The text of page {watch.page} needs {_needs(watch)}.") from None
 
 
 def rasterize_pages(

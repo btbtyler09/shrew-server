@@ -1489,7 +1489,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                 "chunk_id": f"p{first}_pictures", "pages": [first], "page": first, "title": None,
                 "content": f"Only {cut['kept']} of {cut['total']} pictures of this workbook are in this answer.",
                 "keywords": [], "section_type": "other"})
-    fidelity_report = _fidelity_check(doc, file_path, output_dir, input_class, _not_readable(page_results))
+    fidelity_report = _fidelity_check(
+        doc, file_path, output_dir, input_class, sorted({pr["page"] for pr in page_results} - {*_not_readable(page_results)}))
     if input_class == "office":
         notes, notes_cut = _speaker_notes(file_path, output_dir, page_results)
         remarks, remarks_cut = _changes_and_comments(file_path, output_dir, page_results)
@@ -2000,7 +2001,7 @@ def _insert_chunk(chunks: list[dict], chunk: dict) -> None:
     chunks.insert(at, chunk)
 
 
-def _fidelity_check(doc, file_path, output_dir, input_class, skip=()) -> dict | None:
+def _fidelity_check(doc, file_path, output_dir, input_class, only=None) -> dict | None:
     """Cross-check model output against the source's deterministic text layer,
     and apply evidence-backed identifier corrections to the doc in place.
 
@@ -2020,11 +2021,11 @@ def _fidelity_check(doc, file_path, output_dir, input_class, skip=()) -> dict | 
         return None
     try:
         from .fidelity import apply_corrections, check_document
-        source_text = rasterizer.extract_pdf_text(src_pdf, skip)
+        source_text = rasterizer.extract_pdf_text(src_pdf, only)
         report = check_document(doc, source_text)
         if report is not None:
             report["corrected"] = apply_corrections(doc, report)
         return report
     except Exception as e:  # noqa: BLE001 — advisory layer, never fatal
         logger.warning(f"fidelity check skipped: {e}")
-        return None
+        return {"not_compared": "The text of this document was not compared with the text of its file: the comparison failed."}

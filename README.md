@@ -990,6 +990,9 @@ Notes on the shape:
   of the page has the pieces only as one word, and one piece is no word of its own, they
   are joined, also for PDFs with a text layer. `joined` lists each one. Numbers are
   never joined, and a scan has no text to compare with.
+  `not_compared`: the comparison failed, for example because a page needs too much
+  memory. It is a sentence, and `flagged` is absent. For a scan or a picture there is
+  nothing to compare with, and `not_compared` is absent too.
   `SHREW_FIDELITY_CORRECT=0` keeps flags but disables correction;
   `SHREW_FIDELITY=0` disables the whole layer.
 

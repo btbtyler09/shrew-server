@@ -1,6 +1,7 @@
 """One page that needs too much memory or time does not stop its document."""
 import hashlib
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -14,7 +15,8 @@ from app import rasterizer
 
 
 def pdf(path, *pages):
-    """pages: (width, height, content, number of 16 MB pictures) in points."""
+    """pages: (width, height, content, number of 16 MB pictures) in points. "/D Do" in a content: 2 ** 23 letters
+    from 23 blocks that each draw the next one two times."""
     objects = [b"<</Type/Catalog/Pages 2 0 R>>", b""]
     picture = zlib.compress(bytes(2400 * 2300 * 3), 9)
     kids = []
@@ -27,10 +29,13 @@ def pdf(path, *pages):
         return b"<<%s/Length %d>>stream\n%s\nendstream" % (head, len(data), data)
     font = add(b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
     see_through = add(b"<</Type/ExtGState/ca .5/BM/Multiply>>")
+    doubled = add(stream(b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</F %d 0 R>>>>" % font, b"BT /F 9 Tf (a) Tj ET"))
+    for _ in range(23):
+        doubled = add(stream(b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</XObject<</D %d 0 R>>>>" % doubled, b"/D Do /D Do"))
     for width, height, content, pictures in pages:
         names = b"".join(b"/P%d %d 0 R" % (i, add(stream(
             b"/Type/XObject/Subtype/Image/Width 2400/Height 2300/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode", picture)))
-            for i in range(pictures))
+            for i in range(pictures)) + b"/D %d 0 R" % doubled
         draw = b"".join(b"q 20 0 0 20 %d 20 cm /P%d Do Q " % (20 * i, i) for i in range(pictures))
         body = add(stream(b"", draw + content))
         kids.append(add(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]/Contents %d 0 R/Resources<</Font<</F %d 0 R>>"
@@ -55,6 +60,9 @@ NORMAL = (612, 792, words(b"The pump is tested."), 0)
 PICTURES = (612, 792, words(b"The valve is closed."), 24)                       # some 380 MB, also as a small picture
 LARGE = (2592, 2592, b"/G gs 0 0 2592 2592 re f " * 3 + words(b"Large sheet."), 0)    # 36 million pixels at 200 dpi
 SLOW = (612, 792, b"/G gs 1 0 0 rg " + b"0 0 612 792 re f " * 400, 0)
+
+
+DOUBLED = (612, 792, b"/D Do", 0)
 
 
 def prints(images):
@@ -247,7 +255,7 @@ class Client:
         return {"choices": [{"finish_reason": "stop", "message": {"content": reply("The pump is tested.")}}]}
 
 
-def run(tmp_path, monkeypatch, *pages):
+def run(tmp_path, monkeypatch, *pages, **config):
     from app.models import PipelineConfig
     from app.server import _build_response
     from app.structured_pipeline import run_structured_pipeline
@@ -256,7 +264,7 @@ def run(tmp_path, monkeypatch, *pages):
     (tmp_path / "out").mkdir()
     client = Client()
     result = run_structured_pipeline(pdf(tmp_path / "plant.pdf", *pages), str(tmp_path / "out"),
-                                     PipelineConfig(), client=client)
+                                     PipelineConfig(**config), client=client)
     return client, _build_response(result, True)
 
 
@@ -282,6 +290,40 @@ def test_a_document_without_one_page_that_can_be_drawn_or_read_is_an_error(tmp_p
 def test_a_normal_document_has_no_note(tmp_path, monkeypatch):
     _, answer = run(tmp_path, monkeypatch, NORMAL)
     assert answer["processing_log"]["page_notes"] == []
+
+
+def test_the_text_comparison_opens_only_the_requested_pages(tmp_path, monkeypatch):
+    began = time.monotonic()
+    monkeypatch.setenv("SHREW_RASTER_MAX_MB", "1000")
+    _, answer = run(tmp_path, monkeypatch, DOUBLED, NORMAL, DOUBLED, page_range=(2, 2))
+    assert "The pump is tested." in answer["markdown"] and answer["processing_log"]["page_notes"] == []
+    assert answer["processing_log"]["fidelity"]["flagged"] == [] and "not_compared" not in answer["processing_log"]["fidelity"]
+    assert time.monotonic() - began < 15
+
+
+def test_a_comparison_that_was_left_out_is_named(tmp_path, monkeypatch):
+    def stopped(*a):
+        raise RuntimeError("The text of page 1 needs more than 250 MB of memory or 30 s.")
+    monkeypatch.setattr(rasterizer, "extract_pdf_text", stopped)
+    _, answer = run(tmp_path, monkeypatch, NORMAL)
+    assert "The pump is tested." in answer["markdown"]
+    assert answer["processing_log"]["fidelity"]["not_compared"].startswith("The text of this document was not compared")
+    assert "flagged" not in answer["processing_log"]["fidelity"]
+
+
+def test_the_text_comparison_has_the_limits_of_the_drawing(tmp_path, monkeypatch, caplog):
+    path = pdf(tmp_path / "b.pdf", NORMAL, DOUBLED)
+    monkeypatch.setenv("SHREW_RASTER_MAX_MB", "1000")
+    monkeypatch.setenv("SHREW_PAGE_MAX_MB", "250")
+    with pytest.raises(RuntimeError, match="page 2 needs more than 250 MB of memory or 30 s"):
+        rasterizer.extract_pdf_text(path)
+    used = [int(m) for m in re.findall(r"used (\d+) MB", caplog.text)]
+    assert len(used) == 1 and used[0] < 900
+    monkeypatch.setenv("SHREW_PAGE_MAX_MB", "900")
+    monkeypatch.setenv("SHREW_PAGE_MAX_S", "0.2")
+    with pytest.raises(RuntimeError, match="page 2 needs more than 900 MB of memory or 0 s"):
+        rasterizer.extract_pdf_text(path)
+    assert rasterizer.extract_pdf_pages(path, only=[1]) == ["The pump is tested.", ""]
 
 
 def test_the_old_pipeline_gives_no_document_with_a_page_less(tmp_path, monkeypatch):

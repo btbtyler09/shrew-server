@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.6 — not released
+
+- **The text comparison opens only the requested pages and has a memory limit.** With `pages`, it also opened the other pages of the PDF. Each page now has the limits of its drawing (`SHREW_PAGE_MAX_MB`, `SHREW_PAGE_MAX_S`).
+- **A comparison that failed is named.** `processing_log.fidelity.not_compared` is then a sentence. Before, the answer looked like that of a scan, which has no text to compare with.
+
 ## v0.6.5 — 2026-12-29
 
 - **One oversized page does not stop its document.** Each drawing of a PDF page now has its own limits: 2,048 MB of memory and 30 s of processor time (`SHREW_PAGE_MAX_MB`, `SHREW_PAGE_MAX_S`). A page that reaches one is drawn again alone, then smaller, down to 72 dpi. If it cannot be drawn at all, it gets the text of the file, and the other pages are converted as usual. Before, the whole document ended with an error. New field `processing_log.page_notes`, with a sentence for each such page. Very large sheets (longer than 60 inches) are named there too, because their picture has less than 100 dpi. The old pipeline still ends with an error. New package: `pypdf`.
