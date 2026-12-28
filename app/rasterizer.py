@@ -182,6 +182,12 @@ def _tell(*what) -> None:
     """Say something to the server while the work goes on. Set in the drawing process only."""
 
 
+def _end_with_the_server() -> None:
+    """When the server process is killed, nobody waits for the drawing, and nobody stops it at its limits."""
+    multiprocessing.parent_process().join()
+    os._exit(1)
+
+
 def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
     """Worker-process entry: run a rasterizer function and pipe back the result.
 
@@ -194,6 +200,7 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
+    threading.Thread(target=_end_with_the_server, daemon=True).start()
     # Test-only fault injection: spawn children inherit os.environ, and a
     # fresh import can't see pytest monkeypatches — env vars are the only
     # practical way to make the worker crash/hang on demand in tests.

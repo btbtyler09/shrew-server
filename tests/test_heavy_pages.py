@@ -1,5 +1,10 @@
 """One page that needs too much memory or time does not stop its document."""
 import hashlib
+import os
+import signal
+import subprocess
+import sys
+import time
 import zlib
 
 import pytest
@@ -121,6 +126,42 @@ def test_a_process_that_is_killed_from_outside_loses_no_page(tmp_path, monkeypat
     assert (tmp_path / "killed").exists() and sorted(images) == list(range(1, 8)) and images.notes == []
     drawn = (tmp_path / "drawn").read_text().split()
     assert [drawn.count(str(n)) for n in range(1, 8)] == [1, 1, 1, 2, 1, 1, 1]
+
+
+def test_the_drawing_ends_when_the_server_process_is_killed(tmp_path):
+    """Else it goes on with the page, and nobody waits for the picture or stops it."""
+    path = pdf(tmp_path / "b.pdf", (612, 792, b"/G gs 1 0 0 rg " + b"0 0 612 792 re f " * 20000, 0))
+    code = "import sys; from app import rasterizer; rasterizer.prepare_pages(sys.argv[1], sys.argv[2])"
+    server = subprocess.Popen([sys.executable, "-c", code, path, str(tmp_path / "out")], env={**os.environ, "SHREW_RASTER_TEST_LOG": str(tmp_path / "log")})
+    try:
+        _until(lambda: (tmp_path / "log").exists(), 30)
+        [drawing] = [pid for pid in _children(server.pid) if b"spawn_main" in _command(pid)]
+    finally:
+        server.kill()
+        server.wait()
+    try:
+        _until(lambda: b"spawn_main" not in _command(drawing), 8)
+    finally:
+        if b"spawn_main" in _command(drawing):
+            os.kill(drawing, signal.SIGKILL)
+
+
+def _until(done, seconds):
+    end = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < end, "it did not end in time"
+        time.sleep(0.05)
+
+
+def _children(pid):
+    return [int(p) for p in open(f"/proc/{pid}/task/{pid}/children").read().split()]
+
+
+def _command(pid):
+    try:
+        return open(f"/proc/{pid}/cmdline", "rb").read()
+    except OSError:
+        return b""
 
 
 def test_the_page_range_and_no_limit(tmp_path, monkeypatch):
