@@ -863,6 +863,9 @@ def run_pipeline(
         start_p, end_p = config.page_range
     else:
         start_p, end_p = 1, total_pages
+    lacking = [note["note"] for note in getattr(page_images, "notes", []) if note["dpi"] is None]
+    if lacking:                         # this pipeline gives no document with a page less
+        raise RuntimeError(" ".join(["The document was not converted.", *lacking[:3]]))
     page_numbers = [n for n in range(start_p, min(end_p, total_pages) + 1) if n in page_images]
     if not page_numbers:
         raise ValueError(f"Page range {start_p}-{end_p} is outside the document, which has {total_pages} pages. "

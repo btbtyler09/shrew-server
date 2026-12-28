@@ -145,6 +145,7 @@ def _page_result(page_no: int, res: dict, bucket: str | None = None) -> dict:
         "attempts": res.get("attempts"),
         "model_calls": res.get("model_calls", res.get("attempts")),
         "bucket": bucket,
+        "not_drawn": res.get("not_drawn", False),
         # v0.5 per-page telemetry (processing_log.pages): the error text and the
         # per-call trail. Internal under v0.4 (never serialized there).
         "error": res.get("error"),
@@ -1263,6 +1264,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     workbook_report = cell_summary = None
     kept: list[tuple[str, bool]] = []       # pages in page_store: (name, was there already)
     cuts: list[dict] = []
+    page_notes: list[dict] = []
     spreadsheet_media: list[dict] = []
 
     if input_class in CELL_CLASSES:
@@ -1301,6 +1303,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
 
         page_numbers = sorted(page_images.keys())
         n_pages = len(page_numbers)
+        page_notes = getattr(page_images, "notes", [])
         if input_class == "image":
             cuts = cut_pages(page_images, total_pages)
 
@@ -1360,7 +1363,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         trace.phase("transcribe_done")
 
         # Collect in ascending page order regardless of completion order.
-        page_results = [page_results_map[pno] for pno in page_numbers]
+        # A page without a picture goes nowhere near the model; it can still get the file's own text.
+        page_results_map.update({note["page"]: _page_result(note["page"], {
+            "ok": False, "data": None, "status": "failed", "error": note["note"], "attempts": 0, "not_drawn": True})
+            for note in page_notes if note["dpi"] is None})
+        page_results = [page_results_map[pno] for pno in sorted(page_results_map)]
         hires_images = {n: str(hires) for n, (disp, hires) in page_images.items()}
 
     # Before pages are joined: is all text of the file in the page that has it?
@@ -1382,6 +1389,12 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         page_results, file_path, output_dir, input_class, ask_again, config.vlm_concurrency)
     if not added_chunks:
         _stop_without_content(page_results, hires_images)
+    if page_notes and not any(pr["ok"] for pr in page_results) and all(pr.get("not_drawn") for pr in page_results):
+        raise RuntimeError(" ".join(["The document was not converted.", *(note["note"] for note in page_notes[:3])]))
+    without_text = _not_readable(page_results)
+    added_chunks += [{"chunk_id": f"p{note['page']}_not_drawn", "pages": [note["page"]], "page": note["page"], "title": None,
+                      "content": f"[{note['note']}]", "keywords": [], "section_type": "other"}
+                     for note in page_notes if note["page"] in without_text]
     exact = input_class in TEXT_CLASSES and input_class not in CELL_CLASSES
     if exact:
         for pr in page_results:
@@ -1476,7 +1489,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                 "chunk_id": f"p{first}_pictures", "pages": [first], "page": first, "title": None,
                 "content": f"Only {cut['kept']} of {cut['total']} pictures of this workbook are in this answer.",
                 "keywords": [], "section_type": "other"})
-    fidelity_report = _fidelity_check(doc, file_path, output_dir, input_class)
+    fidelity_report = _fidelity_check(doc, file_path, output_dir, input_class, _not_readable(page_results))
     if input_class == "office":
         notes, notes_cut = _speaker_notes(file_path, output_dir, page_results)
         remarks, remarks_cut = _changes_and_comments(file_path, output_dir, page_results)
@@ -1526,6 +1539,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         "fallback_page_numbers": fallback_page_numbers(page_results),
         # What a limit cut away or the file does not hold; empty = nothing.
         "content_cut": cuts,
+        # Pages that were drawn smaller (dpi) or not at all (dpi null), each with a sentence for the reader.
+        "page_notes": page_notes,
         "modality": "text" if input_class in TEXT_CLASSES else "image",
         "gates": gate_metrics(page_results),
         # How the pages were decoded (temperature per rung, seed policy), so a
@@ -1602,7 +1617,13 @@ def _source_lines(page_results, file_path, output_dir, input_class) -> dict[int,
     pdf = _text_layer_pdf(file_path, output_dir, input_class)
     if pdf is None:
         return None
-    pages = rasterizer.extract_pdf_lines(pdf, [pr["page"] for pr in page_results])
+    pages = rasterizer.extract_pdf_lines(pdf, [pr["page"] for pr in page_results if not pr.get("not_drawn")])
+    for page in (pr["page"] for pr in page_results if pr.get("not_drawn")):
+        try:
+            pages.update(rasterizer.extract_pdf_lines(pdf, [page]))
+        except RuntimeError as e:       # its content alone can need all the memory
+            logger.warning("page %d: its own text cannot be read: %s", page, str(e).splitlines()[0])
+    pages = dict(sorted(pages.items()))
     coverage.single_margin_lines({n: p["lines"] for n, p in pages.items()})
     return pages
 
@@ -1898,6 +1919,11 @@ def _last_look(page_results, doc, figure_check_report) -> tuple[list[dict], list
     return [{"page": p["page"], "text": p["text"], "added": add and p.get("sure", True)} for p in lost], chunks
 
 
+def _not_readable(page_results) -> list[int]:
+    """Pages that were not drawn and whose text was not read. No other step opens them."""
+    return [pr["page"] for pr in page_results if pr.get("not_drawn") and not pr["ok"]]
+
+
 def _undrawn_letters(page_results, file_path, output_dir) -> list[dict]:
     """The paragraphs of an Office file with letters that no font of the image has (see undrawn)."""
     pdf = _text_layer_pdf(file_path, output_dir, "office")
@@ -1906,7 +1932,7 @@ def _undrawn_letters(page_results, file_path, output_dir) -> list[dict]:
     try:
         source = rasterizer.printed_file(file_path, output_dir)
         check_workbook_zip_size(source)
-        pages = dict(enumerate(rasterizer.extract_pdf_pages(pdf), start=1))
+        pages = dict(enumerate(rasterizer.extract_pdf_pages(pdf, _not_readable(page_results)), start=1))
         # A letter that the model read is on the picture, also when the text of the PDF lacks it.
         read = "\n".join(coverage.page_text(pr["data"]) for pr in page_results if pr["ok"])
         asked = {pr["page"] for pr in page_results}
@@ -1974,7 +2000,7 @@ def _insert_chunk(chunks: list[dict], chunk: dict) -> None:
     chunks.insert(at, chunk)
 
 
-def _fidelity_check(doc, file_path, output_dir, input_class) -> dict | None:
+def _fidelity_check(doc, file_path, output_dir, input_class, skip=()) -> dict | None:
     """Cross-check model output against the source's deterministic text layer,
     and apply evidence-backed identifier corrections to the doc in place.
 
@@ -1994,7 +2020,7 @@ def _fidelity_check(doc, file_path, output_dir, input_class) -> dict | None:
         return None
     try:
         from .fidelity import apply_corrections, check_document
-        source_text = rasterizer.extract_pdf_text(src_pdf)
+        source_text = rasterizer.extract_pdf_text(src_pdf, skip)
         report = check_document(doc, source_text)
         if report is not None:
             report["corrected"] = apply_corrections(doc, report)

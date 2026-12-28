@@ -415,6 +415,8 @@ Configure in `docker/.env` or pass with `-e`:
 | `VLM_CONCURRENCY` | Max in-flight VLM calls **across all uvicorn workers combined** (cross-process flock gate) | `4` |
 | `PIPELINE_CONCURRENCY` | Max concurrent document pipelines **per uvicorn worker** (one gate shared by `/v1/convert` and `/v1/convert/stream`). The documents that wait get their turn in the order of arrival | `3` |
 | `SHREW_SMALL_FILE_MB` | One more place **per uvicorn worker**, only for a file up to this size in MB. So a small file does not wait for minutes behind long documents. Its pages are drawn beside those of one long document. The number of model calls at once does not change. `0` = no such place | `1` |
+| `SHREW_PAGE_MAX_MB` | The most memory in MB that the drawing of one PDF page may use. A page that needs more is drawn smaller, down to 72 dpi, or not at all; the other pages are converted. `processing_log.page_notes` names it. The smaller one of this value and `SHREW_RASTER_MAX_MB` counts. `0` = no limit | `2048` |
+| `SHREW_PAGE_MAX_S` | The same for the processor time of one drawing, in seconds | `30` |
 | `SHREW_RASTER_MAX_MB` | The most memory in MB that the drawing of one document may use. A document that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
 | `IMAGE_MAX_MB` | The most memory in MB that the reading of a picture file with more than 178,956,970 points may need. A larger one is refused with its size | `1200` |
 | `SHREW_MEM_LIMIT` | Docker Compose only: the memory limit of the container, with its tmpfs | `16g` |
@@ -772,7 +774,7 @@ Convert a document to markdown + structured JSON.
     "total_pages": 12, "total_figures": 4, "total_time_seconds": 45.2,
     "modality": "image",
     "failed_pages": 0, "failed_page_numbers": [], "fallback_page_numbers": [],
-    "content_cut": [],
+    "content_cut": [], "page_notes": [],
     "missing_text": [{"page": 3, "text": "9.3 Inputs", "added": true}],
     "missing_text_lines": 1, "picture_text": [], "picture_text_lines": 0,
     "incomplete_pages": [], "not_compared_pages": [],
@@ -939,6 +941,10 @@ Notes on the shape:
   written as `[picture]`. In an .xls file, TRUE and FALSE of a formula are 1 and 0:
   LibreOffice does not keep the kind of the value. Hidden sheets, rows and
   columns are included and named (`processing_log.workbook.sheets[]`).
+- `processing_log.page_notes` names each page that was drawn with less than the usual
+  resolution, because it needs too much memory or time: `page`, `dpi`, and `note`, a sentence
+  for the reader. `dpi` is `null` when the page could not be drawn; then it has the text of the
+  file, or it is in `failed_page_numbers`.
 - `processing_log.content_cut` lists what is not in the answer, and is empty
   when nothing is cut: `{"sheet", "what", "kept", "total"}`, where `what` is
   `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000; with 12 columns, 10,000 rows give

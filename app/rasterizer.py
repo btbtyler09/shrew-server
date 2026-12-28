@@ -90,6 +90,61 @@ RASTER_MAX_MB_DEFAULT = 4096.0
 _LOOK_AT_MEMORY_S = 0.25
 
 
+# One drawing of a PDF page. Of 416 real pages, many of them maps and scans of large sheets, each can be
+# drawn with this, 14 of them with a lower dpi. The time is that of the processor: a busy machine refuses no page.
+PAGE_MAX_MB_DEFAULT, PAGE_MAX_S_DEFAULT = 2048.0, 30.0
+_PAGE_HANGS = 4                        # times PAGE_MAX_S by the clock: a page that hangs uses no processor
+_LOWEST_DPI, _READABLE_DPI = 72, 100
+_LOOK_AT_PAGE_S = 0.05
+
+
+class _PageStopped(Exception):
+    """The process was stopped while it drew a page: a limit, or the system had no memory left."""
+
+
+def _limit(name: str, default: float) -> float:
+    """A limit from the environment; 0 = none."""
+    return float(os.environ.get(name, default) or 0) or math.inf
+
+
+def _processor_s(pid: int) -> float:
+    """The processor time of a process. 0 when the system does not say it."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            times = f.read().rpartition(")")[2].split()
+        return (int(times[11]) + int(times[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+class _PageWatch:
+    """What a drawing process has told about its pages, and the limits of the present one."""
+
+    def __init__(self):
+        self.page, self.images, self.dims, self.total = None, {}, {}, None
+        self.most_mb = min(_limit("SHREW_PAGE_MAX_MB", PAGE_MAX_MB_DEFAULT), _limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT))
+        self.most_s = _limit("SHREW_PAGE_MAX_S", PAGE_MAX_S_DEFAULT)
+
+    def told(self, pid: int, what: str, *values) -> None:
+        if what == "pages":
+            self.total = values[0]
+        elif what == "drawing":
+            self.page, self.since, self.clock = values[0], _processor_s(pid), time.monotonic()
+        else:
+            page, size, images = values
+            self.page, self.dims[page] = None, size
+            if images:
+                self.images[page] = images
+
+    def look(self, pid: int) -> None:
+        if self.page is None:
+            return
+        mb, seconds = _own_memory_mb(pid), _processor_s(pid) - self.since
+        if mb > self.most_mb or seconds > self.most_s or time.monotonic() - self.clock > _PAGE_HANGS * self.most_s:
+            logger.warning("page %d: the drawing used %.0f MB and %.0f s; it is stopped", self.page, mb, seconds)
+            raise _PageStopped
+
+
 def _own_memory_mb(pid: int) -> float:
     """The memory of a process without files and tmpfs. 0 when the system does not say it."""
     try:
@@ -99,13 +154,20 @@ def _own_memory_mb(pid: int) -> float:
         return 0.0
 
 
-def _wait_for_result(recv, pid: int, timeout: float) -> bool:
-    """True when the process has sent something or has ended, False after `timeout`."""
-    limit = float(os.environ.get("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT) or 0)
-    if limit <= 0:
-        return recv.poll(timeout)
+def _wait_for_result(recv, pid: int, timeout: float, watch: _PageWatch | None = None):
+    """What the process has sent at its end, or None after `timeout`. EOFError: it ended without a word."""
+    limit = _limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT)
+    step = _LOOK_AT_PAGE_S if watch else _LOOK_AT_MEMORY_S if limit < math.inf else timeout
     end = time.monotonic() + timeout
-    while not recv.poll(max(0.0, min(_LOOK_AT_MEMORY_S, end - time.monotonic()))):
+    while True:
+        if recv.poll(max(0.0, min(step, end - time.monotonic()))):
+            message = recv.recv()
+            if message[0] != "told":
+                return message
+            watch.told(pid, *message[1])
+            continue
+        if watch:
+            watch.look(pid)
         used = _own_memory_mb(pid)
         if used > limit:
             logger.warning("the process of a document used %.0f MB of memory; it is stopped", used)
@@ -113,8 +175,11 @@ def _wait_for_result(recv, pid: int, timeout: float) -> bool:
                 f"The document needs more than {limit:,.0f} MB of memory. It was not converted. Other documents are not "
                 "affected. Save the file again from its source, or increase SHREW_RASTER_MAX_MB.")
         if time.monotonic() >= end:
-            return False
-    return True
+            return None
+
+
+def _tell(*what) -> None:
+    """Say something to the server while the work goes on. Set in the drawing process only."""
 
 
 def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
@@ -141,6 +206,9 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
         for _ in range(int(os.environ["SHREW_RASTER_TEST_MB"]) // 10):
             held.append(b"x" * 10_000_000)
             time.sleep(0.02)
+    global _tell
+    def _tell(*what):
+        conn.send(("told", what))
     try:
         result = globals()[fn_name](*args)
         conn.send(("ok", result))
@@ -153,38 +221,42 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
         conn.close()
 
 
-def _run_isolated(fn_name: str, *args):
+def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout: float | None = None):
     """Run a module-level rasterizer function in an isolated worker process.
 
     Returns its result, or raises RuntimeError if the worker segfaults, hangs
     past the timeout, or errors — the server process itself is never at risk.
     SHREW_RASTER_INPROC=1 skips the subprocess (debugging escape hatch; the
     crash containment is gone but the fixed close-ordering still applies).
+    With a ``watch``, raises _PageStopped when the present page needs too much.
     """
     with RASTERIZE_LOCK:
         if os.environ.get("SHREW_RASTER_INPROC") == "1":
             return globals()[fn_name](*args)
 
-        timeout = float(os.environ.get("SHREW_RASTER_TIMEOUT_S",
-                                       RASTER_TIMEOUT_S_DEFAULT))
+        if timeout is None:
+            timeout = float(os.environ.get("SHREW_RASTER_TIMEOUT_S", RASTER_TIMEOUT_S_DEFAULT))
         recv, send = _MP_CTX.Pipe(duplex=False)
         proc = _MP_CTX.Process(
             target=_isolated_entry, args=(send, fn_name, args), daemon=True)
         proc.start()
         send.close()  # parent keeps only the read end
         try:
-            if not _wait_for_result(recv, proc.pid, timeout):
-                raise RuntimeError(
-                    f"Rasterization timed out after {timeout:.0f}s. The document was not converted. Other documents "
-                    "are not affected. Increase SHREW_RASTER_TIMEOUT_S, or split the document.")
             try:
-                status, payload = recv.recv()
+                message = _wait_for_result(recv, proc.pid, timeout, watch)
             except EOFError:
                 # Worker died before sending — native crash (segfault) path.
                 proc.join(5)
+                if watch and watch.page is not None and proc.exitcode == -signal.SIGKILL:
+                    raise _PageStopped from None        # the system had no memory left
                 raise RuntimeError(
                     f"Rasterization crashed (exit code {proc.exitcode}). The document was not converted. Possibly it "
                     "is a malformed PDF. Save the PDF again from its source, then convert the new file.") from None
+            if message is None:
+                raise RuntimeError(
+                    f"Rasterization timed out after {timeout:.0f}s. The document was not converted. Other documents "
+                    "are not affected. Increase SHREW_RASTER_TIMEOUT_S, or split the document.")
+            status, payload = message
             if status == "refused":
                 raise PictureTooLarge(payload)
             if status == "err":
@@ -736,11 +808,123 @@ def prepare_pages(
     pages_dir = os.path.join(output_dir, "pages")
     os.makedirs(pages_dir, exist_ok=True)
     logger.info(f"Rasterizing {os.path.basename(file_path)} in isolated worker")
-    raw_images, total_pages, page_dims = _run_isolated(
-        "_raster_worker", file_path, pages_dir, low_dpi, high_dpi, page_range)
-    page_images = {n: (Path(d), Path(h)) for n, (d, h) in raw_images.items()}
+    page_images, total_pages, page_dims = _draw_pages(file_path, pages_dir, low_dpi, high_dpi, page_range)
     logger.info(f"Rasterized {len(page_images)} pages to {pages_dir}")
     return page_images, total_pages, page_dims
+
+
+class PageImages(dict):
+    """{page: (display, hires)}. ``notes`` names the pages that were drawn smaller or not at all."""
+
+    def __init__(self, images=(), notes=()):
+        super().__init__(images)
+        self.notes = list(notes)
+
+
+def drawn_smaller(page: int, dpi: int, asked: int) -> dict:
+    return {"page": page, "dpi": dpi, "note": f"Page {page} was drawn at {dpi} dpi, because it needs too much memory or time "
+            f"at {asked} dpi." + (" Small text on it can be unreadable." if dpi < _READABLE_DPI else "")}
+
+
+def _not_drawn(page: int, watch: _PageWatch, dpi: int) -> dict:
+    return {"page": page, "dpi": None, "note": f"Page {page} could not be drawn: it needs more than {watch.most_mb:,.0f} MB of "
+            f"memory or {watch.most_s:.0f} s, also at {dpi} dpi. The other pages are not affected."}
+
+
+def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page_range: tuple[int, int] | None):
+    """(PageImages, number of pages, {page: size}). One process draws all pages, and each drawing has
+    its limits. A page that reaches one is drawn again alone, so the memory that earlier pages left
+    behind does not count; if it still needs too much, smaller. The other pages go on in a new process."""
+    end = time.monotonic() + float(os.environ.get("SHREW_RASTER_TIMEOUT_S", RASTER_TIMEOUT_S_DEFAULT))
+    images, dims, notes, first = {}, {}, [], 1
+
+    def draw(low, high, pages):
+        """The page at which the process was stopped, or None, and what it has told."""
+        watch, stopped = _PageWatch(), None
+        try:
+            found, total, sizes = _run_isolated("_raster_worker", pdf_path, pages_dir, low, high, page_range, pages,
+                                                watch=watch, timeout=max(1.0, end - time.monotonic()))
+        except _PageStopped:
+            found, total, sizes, stopped = watch.images, watch.total, watch.dims, watch.page
+        images.update({n: (Path(d), Path(h)) for n, (d, h) in found.items()})
+        dims.update(sizes)
+        return stopped, total, watch
+
+    with RASTERIZE_LOCK:
+        while True:
+            stopped, total, watch = draw(low_dpi, high_dpi, (first, None))
+            if stopped is None:
+                break
+            alone = stopped == first or draw(low_dpi, high_dpi, (stopped, stopped))[0] is not None
+            if alone:
+                floor = min(_LOWEST_DPI, high_dpi)
+                advised = _advised_dpi(pdf_path, stopped, high_dpi, watch)
+                for dpi in dict.fromkeys((advised or floor, floor)):
+                    if draw(min(low_dpi, dpi), dpi, (stopped, stopped))[0] is None:
+                        notes.append(drawn_smaller(stopped, dpi, high_dpi))
+                        break
+                else:
+                    images.pop(stopped, None)
+                    dims[stopped] = _size_without_reading(pdf_path, stopped)
+                    notes.append(_not_drawn(stopped, watch, floor))
+            first = stopped + 1
+            if first > total:
+                break
+    named = {note["page"] for note in notes}
+    for page in images:
+        dpi = min(high_dpi, round(72 * RENDER_MAX_LONG_EDGE / max(*dims[page], 1)))
+        if dpi < min(high_dpi, _READABLE_DPI) and page not in named:
+            notes.append(drawn_smaller(page, dpi, high_dpi))
+    return PageImages(sorted(images.items()), sorted(notes, key=lambda note: note["page"])), total, dict(sorted(dims.items()))
+
+
+def _advised_dpi(pdf_path: str, page: int, dpi: int, watch: _PageWatch) -> int | None:
+    """The largest dpi at which the page stays below the limits, or None when nobody can say it."""
+    try:
+        return _run_isolated("_cost_worker", pdf_path, page, dpi, watch.most_mb, watch.most_s, timeout=15.0)
+    except RuntimeError as e:
+        logger.warning("page %d: no estimate of its cost: %s", page, str(e).splitlines()[0])
+        return None
+
+
+def _cost_worker(pdf_path: str, page: int, dpi: int, most_mb: float, most_s: float) -> int | None:
+    """See page_cost.py. It never opens the page with PDFium, which would need the memory already."""
+    import resource
+
+    from . import page_cost
+    resource.setrlimit(resource.RLIMIT_DATA, (_COST_MB * 2 ** 20,) * 2)
+    try:
+        facts = page_cost.look(pdf_path, page)
+    except page_cost.Refused:
+        return None
+    if facts["unsure"]:
+        return None
+
+    def fits(at):
+        at = min(at, 72 * RENDER_MAX_LONG_EDGE / max(facts["width"], facts["height"], 1))
+        cost, pixels = page_cost.estimate(facts, at), facts["width"] * facts["height"] * (at / 72) ** 2
+        mb = cost["mb"] + _PNG_BYTES_A_PIXEL * pixels / 2 ** 20
+        return mb * page_cost.SAFETY_MB <= most_mb and cost["seconds"] * page_cost.SAFETY_SECONDS <= most_s
+    return next((at for at in range(dpi - 1, _LOWEST_DPI - 1, -1) if fits(at)), None)
+
+
+_COST_MB, _PNG_BYTES_A_PIXEL = 512, 9
+
+
+def _size_without_reading(pdf_path: str, page: int) -> tuple[float, float]:
+    """The size of a page whose content is not read."""
+    try:
+        return _run_isolated("_size_worker", pdf_path, page, timeout=60.0)
+    except RuntimeError:
+        return 612.0, 792.0
+
+
+def _size_worker(pdf_path: str, page: int) -> tuple[float, float]:
+    doc = pypdfium2.PdfDocument(pdf_path)
+    try:
+        return doc.get_page_size(page - 1)
+    finally:
+        doc.close()
 
 
 def _raster_worker(
@@ -749,6 +933,7 @@ def _raster_worker(
     low_dpi: int,
     high_dpi: int,
     page_range: tuple[int, int] | None,
+    pages: tuple[int, int | None] = (1, None),
 ) -> tuple[dict[int, tuple[str, str]], int, dict[int, tuple[float, float]]]:
     """All PDFium work for one document: count, dims, and two-DPI renders.
 
@@ -759,11 +944,16 @@ def _raster_worker(
     doc.close(); their finalizers then touched a freed document — the
     production exit-139 segfault on large documents.
 
+    ``pages``: the first and the last page of this process. It tells the
+    server each page that it begins and ends (_PageWatch).
+
     Returns str paths (picklable across the process boundary).
     """
     doc = pypdfium2.PdfDocument(pdf_path)
+    kept = []
     try:
         total_pages = len(doc)
+        _tell("pages", total_pages)
         logger.info(
             f"Rasterizing {total_pages} pages from {os.path.basename(pdf_path)}")
         start = (page_range[0] - 1) if page_range else 0
@@ -771,14 +961,18 @@ def _raster_worker(
 
         result: dict[int, tuple[str, str]] = {}
         dims: dict[int, tuple[float, float]] = {}
-        for page_idx in range(total_pages):
+        for page_idx in range(pages[0] - 1, min(pages[1] or total_pages, total_pages)):
             page_no = page_idx + 1  # 1-indexed
+            if not (start <= page_idx < end):
+                dims[page_no] = doc.get_page_size(page_idx)
+                _tell("done", page_no, dims[page_no], None)
+                continue
+            _tell("drawing", page_no)
+            _test_faults(page_no, kept)
             page = doc[page_idx]
             try:
                 w, h = page.get_size()
                 dims[page_no] = (w, h)
-                if not (start <= page_idx < end):
-                    continue
 
                 display_path = os.path.join(
                     pages_dir, f"page_{page_no:04d}_display.png")
@@ -786,6 +980,7 @@ def _raster_worker(
                     pages_dir, f"page_{page_no:04d}_hires.png")
                 for out_path, dpi in ((display_path, low_dpi),
                                       (hires_path, high_dpi)):
+                    _tell("drawing", page_no)
                     bitmap = page.render(scale=_clamped_scale(page, dpi))
                     try:
                         # to_pil() may return a VIEW over the PDFium-owned
@@ -805,9 +1000,23 @@ def _raster_worker(
                     logger.info(f"  Rasterized page {page_no}/{total_pages}")
             finally:
                 page.close()
+            _tell("done", page_no, dims[page_no], result[page_no])
         return result, total_pages, dims
     finally:
         doc.close()
+
+
+def _test_faults(page_no: int, kept: list) -> None:
+    """For tests only, like SHREW_RASTER_TEST_CRASH: memory that stays, a process that the system kills, a list of drawings."""
+    if os.environ.get("SHREW_RASTER_TEST_LOG"):
+        with open(os.environ["SHREW_RASTER_TEST_LOG"], "a") as f:
+            f.write(f"{page_no}\n")
+    kept.append(b"x" * (int(os.environ.get("SHREW_RASTER_TEST_KEEP_MB", 0)) * 2 ** 20))
+    page, _, once = os.environ.get("SHREW_RASTER_TEST_KILL", "").partition(" ")
+    if page == str(page_no) and not os.path.exists(once):
+        open(once, "w").close()
+        time.sleep(0.2)                 # what was told is read
+        os.kill(os.getpid(), signal.SIGKILL)
 
 
 def _dims_worker(pdf_path: str) -> tuple[int, dict[int, tuple[float, float]]]:
@@ -827,7 +1036,7 @@ def _dims_worker(pdf_path: str) -> tuple[int, dict[int, tuple[float, float]]]:
         doc.close()
 
 
-def _pdftext_worker(pdf_path: str) -> list[str]:
+def _pdftext_worker(pdf_path: str, skip: list[int] = ()) -> list[str]:
     """Text-layer extraction (no rendering). Same lifetime rules as
     _raster_worker: textpage closes before its page, pages before the doc.
     Born-digital PDFs (LibreOffice exports included) carry a text layer;
@@ -837,6 +1046,9 @@ def _pdftext_worker(pdf_path: str) -> list[str]:
     try:
         parts = []
         for i in range(len(doc)):
+            if i + 1 in skip:
+                parts.append("")
+                continue
             page = doc[i]
             try:
                 textpage = page.get_textpage()
@@ -1155,18 +1367,18 @@ def extract_pdf_lines(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]
     return _run_isolated("_pdflines_worker", pdf_path, page_numbers)
 
 
-def extract_pdf_text(pdf_path: str) -> str:
+def extract_pdf_text(pdf_path: str, skip=()) -> str:
     """Extract the PDF's embedded text layer (crash-isolated).
 
     Returns "" for scanned PDFs (no text layer). Used by the fidelity
     cross-check, never as a content source — the model output stays canonical.
     """
-    return "\n".join(extract_pdf_pages(pdf_path))
+    return "\n".join(extract_pdf_pages(pdf_path, skip))
 
 
-def extract_pdf_pages(pdf_path: str) -> list[str]:
-    """The embedded text of each page (crash-isolated)."""
-    return _run_isolated("_pdftext_worker", pdf_path)
+def extract_pdf_pages(pdf_path: str, skip=()) -> list[str]:
+    """The embedded text of each page (crash-isolated). "" for the pages in ``skip``: they are not opened."""
+    return _run_isolated("_pdftext_worker", pdf_path, list(skip))
 
 
 def rasterize_pages(
@@ -1190,10 +1402,9 @@ def rasterize_pages(
     """
     pages_dir = os.path.join(output_dir, "pages")
     os.makedirs(pages_dir, exist_ok=True)
-    raw_images, _total, _dims = _run_isolated(
-        "_raster_worker", pdf_path, pages_dir, low_dpi, high_dpi, page_range)
-    logger.info(f"Rasterized {len(raw_images)} pages to {pages_dir}")
-    return {n: (Path(d), Path(h)) for n, (d, h) in raw_images.items()}
+    page_images, _total, _dims = _draw_pages(pdf_path, pages_dir, low_dpi, high_dpi, page_range)
+    logger.info(f"Rasterized {len(page_images)} pages to {pages_dir}")
+    return page_images
 
 
 def get_page_count_and_dims(pdf_path: str) -> tuple[int, dict[int, tuple[float, float]]]:
