@@ -93,6 +93,25 @@ def test_a_page_is_not_heavy_because_of_the_pages_before_it(tmp_path, monkeypatc
     assert sorted(images) == [1, 2, 3, 4, 5, 6] and images.notes == []
 
 
+def test_a_long_book_with_large_scans_has_no_note(tmp_path, monkeypatch):
+    """Together the scans need 2.6 GB, each page only 64 MB."""
+    monkeypatch.setenv("SHREW_PAGE_MAX_MB", "300")
+    monkeypatch.setenv("SHREW_RASTER_TEST_LOG", str(tmp_path / "drawn"))
+    images, _, _ = rasterizer.prepare_pages(pdf(tmp_path / "b.pdf", *[(612, 792, words(b"Scan."), 4)] * 40), str(tmp_path / "b"))
+    assert sorted(images) == list(range(1, 41)) and images.notes == []
+    assert (tmp_path / "drawn").read_text().split() == [str(n) for n in range(1, 41)]       # each page one time
+
+
+@pytest.mark.parametrize("mb,s,sentence", [
+    ("0", "30", "it needs more than 30 s, also"), ("2048", "0", "it needs more than 2,048 MB of memory, also"),
+    ("0", "0", "it needs more memory than the server has, also")])
+def test_the_sentence_names_only_the_limits_that_are_set(monkeypatch, mb, s, sentence):
+    monkeypatch.setenv("SHREW_PAGE_MAX_MB", mb)
+    monkeypatch.setenv("SHREW_PAGE_MAX_S", s)
+    monkeypatch.setenv("SHREW_RASTER_MAX_MB", "0")
+    assert sentence in rasterizer._not_drawn(3, rasterizer._PageWatch(), 72)["note"]
+
+
 def test_a_process_that_is_killed_from_outside_loses_no_page(tmp_path, monkeypatch):
     """The system stops a process when the container has no memory left. The pages before it are drawn once."""
     path = pdf(tmp_path / "b.pdf", *[NORMAL] * 7)

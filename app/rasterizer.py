@@ -836,8 +836,10 @@ def drawn_smaller(page: int, dpi: int, asked: int) -> dict:
 
 
 def _not_drawn(page: int, watch: _PageWatch, dpi: int) -> dict:
-    return {"page": page, "dpi": None, "note": f"Page {page} could not be drawn: it needs more than {watch.most_mb:,.0f} MB of "
-            f"memory or {watch.most_s:.0f} s, also at {dpi} dpi. The other pages are not affected."}
+    limits = [f"{watch.most_mb:,.0f} MB of memory"] * (watch.most_mb < math.inf) + [f"{watch.most_s:.0f} s"] * (watch.most_s < math.inf)
+    needs = "more than " + " or ".join(limits) if limits else "more memory than the server has"
+    return {"page": page, "dpi": None, "note": f"Page {page} could not be drawn: it needs {needs}, also at {dpi} dpi. "
+            "The other pages are not affected."}
 
 
 def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page_range: tuple[int, int] | None):
