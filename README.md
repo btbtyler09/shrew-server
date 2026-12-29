@@ -853,7 +853,12 @@ Notes on the shape:
   - The values of PDF form fields (text, lists) are compared too, each in its line
     ("Shaft length 32.5 mm") or with the label at its left ("Rated flow: 73.25").
     Check boxes and radio buttons are on the page picture only. The model does not
-    always write which box is set. Hidden fields and passwords are left out.
+    always write which box is set. A box that is set but has no drawing of its own in
+    the file can look empty on the picture: check such a form in the original file.
+    Hidden fields and password fields are left out, also of the picture.
+    When the drawing of a field shows another text than its value, only the drawing
+    counts. Some drawings cannot be compared (text in hex, or a font with its own
+    numbers for the letters). There the value counts, also when the drawing is older.
   - `missing_text` names each line that the model left out (at most 500;
     `missing_text_lines` is the full count). `"added": true`: the line is in
     the answer. **Added lines stand at the end of their page, not in their
