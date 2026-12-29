@@ -52,3 +52,7 @@ def test_the_comparison_sees_two_joined_numbers(tmp_path):
     read(tmp_path, "(Steel bolts M12 and nuts, number of boxes ) Tj 60 Tc (30) Tj 0 Tc ( for each site) Tj")
     said = "Steel bolts M12 and nuts, number of boxes 3 0 for each site"
     assert _convert(tmp_path / "a.pdf", tmp_path, Client(_reply([said])))["processing_log"]["missing_text"] == []
+
+
+def test_a_soft_hyphen_between_small_letters_is_a_divided_word():
+    assert rasterizer.clean_line("map\xadpings of P\xad101 and X\xadray") == "mappings of P-101 and X-ray"

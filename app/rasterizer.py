@@ -1583,8 +1583,8 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None 
 _HEADER_END, _FOOTER_START = 0.05, 0.93
 
 
-# Some files call their hyphen a soft hyphen: "SS-2541" has U+00AD in the text of PDFium.
-_HYPHEN = re.compile("(?<=[^\\W_])\u00ad(?=[^\\W_])")
+# Some files call their hyphen a soft hyphen: "SS-2541" has U+00AD in the text of PDFium. Between two small letters it can be a divided word.
+_HYPHEN = re.compile("(?<=[^\\W_])\u00ad(?=[0-9A-Z])|(?<=[0-9A-Z])\u00ad(?=[^\\W_])")
 # A gap between two letters, as a share of their height, that is a space. In a word with wide spacing ("N O T E S") only the
 # very wide one is: the columns of a table that the file writes as one string. PDFium has joined these since 5.7.0.
 _WIDE_GAP, _VERY_WIDE_GAP = 0.4, 1.5
@@ -1900,12 +1900,12 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             current.append((index, char))
                             continue
                         if first is not None:
-                            current = _with_gaps(textpage, current)
+                            current = current if (mixed := scrambled(current)) else _with_gaps(textpage, current)
                             under = bool(over) and (covered(first) or covered(last))
                             behind += under
                             lines.append({"text": clean_line("".join(c for _, c in current)),
                                           "kind": "hidden" if under else kind(first),
-                                          "scrambled": scrambled(current),
+                                          "scrambled": mixed,
                                           "at": [round(1000 * v) for v in (*spot(first), *spot(last))],
                                           **({"chars": [(spot(i)[0], c) for i, c in current]} if values else {})})
                         current, first = [], None
