@@ -16,6 +16,7 @@
 - **One damaged page does not stop its PDF.** The other pages are converted, and `processing_log.page_notes` and the text name the damaged page. Before, the document was refused.
 - **A page with little text is not called good when the model server goes away.** When no page got an answer from the model server, the answer is 503 `model_backend_unavailable`. Before, a document with only a short line, or a blank scan, was 200 with "transcription unavailable" as its text.
 - **When the model server is away for some pages, the next try asks only for these.** The good pages stay in RAM after such an answer (a page has the status `transport_error`), with the same limits as after a break: `SHREW_KEEP_PAGES_HOURS`, `SHREW_KEEP_PAGES_MB`. Before, all pages were read again.
+- **A short break of the model server costs no page.** Before a document ends, the pages with a broken connection are asked for once more. For this, the server waits up to 60 seconds for the model server. A page that breaks the model server each time is still named in the answer. Pages that took too long are not asked for again.
 - **Progress events have `pages_failed`**, the number of failed pages so far. `pages_done` still counts them.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.
 

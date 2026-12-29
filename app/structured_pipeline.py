@@ -35,13 +35,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 
 from PIL import Image
+from urllib3.exceptions import NewConnectionError
 
 logger = logging.getLogger("shrew.structured_pipeline")
 
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, sent_name, table_place, titles, undrawn, word_text
+from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, second_look, sent_name, table_place, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -250,10 +251,11 @@ def _kept_or_asked(page_no: int, name: str | None, ask, client, bucket, kept: li
         _note_transport(client, ok=True)
     except Exception as e:
         _note_transport(client, ok=False)
-        return _page_result(page_no, {
+        reason = getattr(e.args[0] if e.args else None, "reason", None)
+        return {**_page_result(page_no, {
             "ok": False, "data": None, "status": "transport_error",
             "error": cause(e), "attempts": 0, "raw_len": 0,
-        }, bucket)
+        }, bucket), "unreached": isinstance(reason, NewConnectionError)}     # see second_look
     if page_store.keep(name, answer):
         kept.append((name, False))
     return result
@@ -1368,6 +1370,30 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                             f"converted. {TRY_AGAIN}")
                 else:
                     consecutive_transport = 0
+        lost = [pr for _, pr in sorted(page_results_map.items()) if second_look.is_lost(pr)]
+        if lost and hasattr(client, "probe"):
+            trace.phase("second_look")
+
+            def ask_lost(pno):
+                return _process_one_page(pno, page_images[pno][1], config, output_dir,
+                                         client, input_class, fallback_client, decode, doc_id, kept)
+
+            def show(left=len(lost)):
+                if progress is not None:
+                    progress.emit(85, f"Extracting pages ({n_pages}/{n_pages})..." + f" {left} to read again" * bool(left),
+                                  pages_done=n_pages, total_pages=n_pages,
+                                  pages_failed=sum(not pr["ok"] for pr in page_results_map.values()))
+
+            def save(pr):
+                page_results_map[pr["page"]] = pr
+                _trace_page(trace, pr["page"], pr, int((time.time() - submitted_at) * 1000))
+            second_look.look(lost, ask_lost, lambda: client.probe(timeout=3, do_inference=False)[0] == "ok",
+                             config.vlm_concurrency, save, show,
+                             progress.cancelled.wait if progress is not None else time.sleep,
+                             progress.is_cancelled if progress is not None else lambda: False)
+            if progress is not None and progress.is_cancelled():
+                raise CancelledException()
+            show(0)
         trace.phase("transcribe_done")
 
         # Collect in ascending page order regardless of completion order.
