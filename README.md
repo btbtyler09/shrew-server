@@ -920,6 +920,9 @@ Notes on the shape:
     **A page that is only a picture**, for example a drawing, is different: all
     its visible text in the file is added, so that a search finds the drawing by
     its number.
+    **Large sheets with very small text are read in part only.** On five sheets of 36 x 24 inches, the model read 38 % to 54 % of
+    the words on four of them and 75 % to 86 % on the fifth. Of the lost words, 91 % stood in lines that `missing_text` or
+    `picture_text` names. A scan has no text to compare with, so nothing is named there: check such a sheet against the original.
     **Limit:** in a scanned drawing, or in a drawing whose letters are lines, the tags in the drawing are not in
     the text, and no message says so.
   - `lost_in_document` (all files, also scans; only when it happens): text of a page that a later step lost,
