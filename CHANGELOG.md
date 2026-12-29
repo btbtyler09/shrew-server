@@ -24,6 +24,9 @@
 - **The line with the attachments of a mail is `**Attachments:** NAMES`.** Before, it had the words "content not converted" in brackets. They are not in the mail.
 - **The summary of a workbook without an answer of the model is only the list of its sheets.** The words "No summary was made." are gone; `doc_summary.mode_used` = `sheet_list` says it.
 - **A set check box or radio button without its mark in the answer is named.** The model writes the marks of some forms and leaves out those of others. `processing_log.missing_text` then has `"text": "☒ Seal is dry"` (a radio button: `◉`), with `"added": false`. The text of the answer stays as it is.
+- **PDFium 161 (pypdfium2 5.16.1) draws and reads the PDF pages.** Before: PDFium 153 (5.13.0). It has 13 security repairs.
+- **Two values of a PDF that stand far apart in one string are two values in its text.** "3 0" in two columns of a table was "30" in the text that the answer is compared with. A hyphen that the file calls a soft hyphen stays: "SS-2541".
+- **A part of an Office file with a DTD is not read.** Office programs do not write one. The pages are converted, and `processing_log.content_cut` names what is missing.
 - **Progress events have `pages_failed`**, the number of failed pages so far. `pages_done` still counts them.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.
 
