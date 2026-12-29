@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from . import changed_numbers
+from . import changed_numbers, lost_signs
 from .contract import envelope
 
 PRESENT, MISSING, DOUBTFUL = "present", "missing", "doubtful"
@@ -43,9 +43,7 @@ _MIN_JOINED = 8             # letters: shorter lines are only compared word by w
 
 
 # Formulas: the answer has LaTeX ("$W_2\\sigma$") where the file has "W2σ".
-_GREEK = {name: chr(0x3B1 + i) for i, name in enumerate(
-    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho - sigma tau upsilon phi chi psi omega".split())
-    if name != "-"}
+_GREEK = lost_signs.GREEK
 _LATEX_SIGN = {"times": "×", "pm": "±", "cdot": "·", "to": "→", "rightarrow": "→", "in": "∈", "approx": "≈", "leq": "≤", "geq": "≥"}
 _LATEX_NAMES = {**_GREEK, **{k.capitalize(): v for k, v in _GREEK.items()}, "varepsilon": "ε", "varphi": "φ", **_LATEX_SIGN, **dict.fromkeys(
     "mathcal mathbf mathbb mathrm mathit mathsf boldsymbol bm text textbf textit textrm operatorname left right frac dfrac tfrac "
@@ -423,7 +421,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     opened = _open_brackets(_TABLE.sub(lambda m: _TAG.sub(" ", m[0]), answer))
     index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer, [line["text"] for line in lines])
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
-    found, labels, seen, size, gone, written = [], [], set(), 0, 0, None
+    found, labels, seen, size, gone, written, signs = [], [], set(), 0, 0, None, None
     in_table, lost_rows, sentences = set(), {}, _sentences(lines)
     for table in _tables_called_figures(lines, data.get("figures") or []):
         in_table.update(i for row in table for i in row)
@@ -456,6 +454,9 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         if state == PRESENT and not inside and any(c.isdigit() for c in compare):
             written = written or changed_numbers.Page(answer)
             numbers = written.changed(compare) + (written.changed_units(compare, _UNITS) if other_unit else [])
+        if state == PRESENT and not inside and lost_signs.may_have(text):
+            signs = signs or lost_signs.Signs(answer)
+            numbers = numbers + signs.lost(text)
         elif state == DOUBTFUL and not inside and not index.has_units(compare):
             written = written or changed_numbers.Page(answer)
             numbers = written.changed_units(compare, _UNITS)

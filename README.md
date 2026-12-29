@@ -239,6 +239,8 @@ docker run -d --name shrew -p 8080:8080 \
   shrew-server:0.6.8-alpine
 ```
 
+- **Docker installed as a snap:** the container may not start with
+  `--security-opt no-new-privileges` ("operation not permitted"). Then leave this option out.
 - **A model server with a key:** `-e VLM_API_KEY=...`.
 - **A model server with a certificate of your own CA:** mount the CA file and name
   it: `-v /path/ca.pem:/ca.pem:ro -e REQUESTS_CA_BUNDLE=/ca.pem`.
@@ -855,6 +857,8 @@ Notes on the shape:
     Check boxes and radio buttons are on the page picture only. The model does not
     always write which box is set. A box that is set but has no drawing of its own in
     the file can look empty on the picture: check such a form in the original file.
+    A field with no drawing of its own, on a page that a program cut out of its form, is
+    not on the picture. The value of a text field there is still compared.
     Hidden fields and password fields are left out, also of the picture.
     When the drawing of a field shows another text than its value, only the drawing
     counts. Some drawings cannot be compared (text in hex, or a font with its own
@@ -873,7 +877,11 @@ Notes on the shape:
     ("0.1405 mm" in the file, "0.1405 in" in the answer: compare it with the file), or another decimal point,
     comma or minus sign. **Such an entry is no lost line, but a changed number.** It has one more field, `numbers`:
     `[{"file": "1.5", "answer": "15"}]` (`answer` is `null` when the number is not found). Show both to the reader: the
-    answer still has the model's number. "1,250" and "1250" are the same number. **Not each change is found.** We
+    answer still has the model's number. "1,250" and "1250" are the same number.
+    **A lost sign** is named in the same way: `[{"file": "≤ 36", "answer": "36"}]`. This holds for ≤ ≥ < > ± ≈ in front of
+    a number, Δ in front of a letter and Ω behind a number, when the same word or number stands beside it in the
+    answer. A sign that stands alone, or in front of a letter ("σ ≤ x"), is not compared.
+    **Not each change is found.** For the numbers, we
     took one decimal point out of good answers, 1,154 times: 957 were named. The number stood once on the page:
     567 of 567. The same number stood on the page again: 390 of 587, because the line is not always found as a
     whole (a formula in it is written in another way) or stands there twice. A scan has no text to compare
