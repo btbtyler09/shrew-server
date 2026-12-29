@@ -113,6 +113,7 @@ _LATEX = {**dict.fromkeys(("boxtimes", "checkmark", "CheckedBox", "XBox", "odot"
 _COMMAND = re.compile(r"\\([A-Za-z]+)")
 _BRACKETS = re.compile(r"\[ ?([xX\ue001\ue002]) ?\]|\( ?([xX\ue001\ue002]) ?\)|(\[ {0,3}\]|\( {0,3}\))")
 _CHECKED = re.compile(r"(?<![\w-])checked(?!\s*=\s*[\"']?false)", re.I)
+_SAID = {"checked", "selected", "ticked"}
 _NUMBER = re.compile(r"\d{1,3}|[a-wyz]|[ivx]{2,4}")
 _INPUT = re.compile(r"<input\b([^<>]{0,300})>", re.I)
 _NEW_LINE = re.compile(r"</?(?:tr|p|br|li|div|table|thead|tbody|h\d)\b[^<>]{0,300}>", re.I)
@@ -180,8 +181,14 @@ class _Answer:
                 return None if set(marks) - {_S, _W, _E} else _E if set(marks) == {_E} else _S
             return _S if word in (_S, _W, "x") else _E if word == _E else None
 
+        def said(start: int, stop: int) -> str | None:
+            """The state as a word: "Seal is dry: checked", "Not selected: Seal is dry". Nothing else stands there in the line."""
+            word = " ".join(self.words[start:stop]) if stop - start in (1, 2) else ""
+            return _S if word in _SAID else _E if word.removeprefix("not ") in _SAID or word.removeprefix("un") in _SAID else None
+
         top, bottom = self.line_of[first], self.line_of[last]
-        before, after = sign(first - 1, top), sign(last + 1, bottom)
+        before = sign(first - 1, top) or said(self.lines[top][0], first)
+        after = sign(last + 1, bottom) or said(last + 1, self.lines[bottom][1] + 1)
         if before is None and first and self.line_of[first - 1] == top and _NUMBER.fullmatch(self.words[first - 1]):
             before = sign(first - 2, top)               # "[x] 3. Seal is dry"
         begins, ends = self.words[self.lines[top][0]] in (_S, _W, _E), self.words[self.lines[bottom][1]] in (_S, _W, _E)
