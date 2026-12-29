@@ -33,6 +33,7 @@ def test_a_word_that_is_divided_at_the_end_of_a_line_has_no_hyphen(tmp_path):
 @pytest.mark.parametrize("body, right", [
     ("60 Tc (30) Tj 0 Tc ( kg) Tj", "3 0 kg"),                          # two columns of a table, one string
     ("(Total ) Tj 40 Tc (301) Tj", "Total 3 0 1"),
+    ("[(4) 3200 (3) 3200 (2) 3200 (1) 3200 (0)] TJ", "4 3 2 1 0"),     # a scale that the file writes from right to left
     ("(which) Tj 8 Tc (i) Tj 0 Tc (s) Tj", "whichi s"),                 # one wide gap: the letters stand apart
     ("(12.75 and 11.1 and 1,111) Tj", "12.75 and 11.1 and 1,111"),
     ("6 Tc (NOTES 2031) Tj", "NOTES 2031"),                             # a word with wide spacing stays a word

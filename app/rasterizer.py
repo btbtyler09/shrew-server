@@ -1900,12 +1900,12 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             current.append((index, char))
                             continue
                         if first is not None:
-                            current = current if (mixed := scrambled(current)) else _with_gaps(textpage, current)
+                            current = _with_gaps(textpage, current)
                             under = bool(over) and (covered(first) or covered(last))
                             behind += under
                             lines.append({"text": clean_line("".join(c for _, c in current)),
                                           "kind": "hidden" if under else kind(first),
-                                          "scrambled": mixed,
+                                          "scrambled": scrambled(current),
                                           "at": [round(1000 * v) for v in (*spot(first), *spot(last))],
                                           **({"chars": [(spot(i)[0], c) for i, c in current]} if values else {})})
                         current, first = [], None

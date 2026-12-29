@@ -498,7 +498,7 @@ def test_a_number_from_a_scrambled_formula_is_named_and_not_added(tmp_path):
     path = _pdf(tmp_path / "a.pdf", [[*BODY, SCRAMBLED]])
     answer = _convert(path, tmp_path, Client(_reply(BODY)))
     named = answer["processing_log"]["missing_text"]
-    assert named == [{"page": 1, "text": "20062.12", "added": False}]
+    assert named == [{"page": 1, "text": "200 62. 12", "added": False}]      # the pieces stand far apart on the page
     assert named[0]["text"] not in answer["markdown"]
 
 
