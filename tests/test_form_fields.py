@@ -57,9 +57,52 @@ def test_what_nobody_sees_is_not_on_the_picture(tmp_path, field):
 
 def test_a_password_is_nowhere(tmp_path):
     field = text_field("Pass", "SECRET-1", PLACE, PASSWORD, drawn=False)
-    assert min(drawn(tmp_path, form((["Data sheet"], [field]), need=True), [field])) > 0        # the stars
+    assert max(drawn(tmp_path, form((["Data sheet"], [field]), need=True), [field])) == 0
     path = str(tmp_path / "form.pdf")
     assert "SECRET" not in rasterizer.extract_pdf_text(path) + str(rasterizer.extract_pdf_lines(path, [1]))
+
+
+def _password(value, kind):
+    """A file that holds a password in the drawing of its field, in plain letters."""
+    field = text_field("Pass", value, PLACE, PASSWORD)
+    if kind == "flag on the parent":
+        kid = {**field, "dict": "/Parent 8 0 R /DA (/F1 12 Tf 0 g)"}
+        return form((["Data sheet"], [kid]), acroform="<< /Fields [8 0 R] /DR << /Font << /F1 3 0 R >> >> >>",
+                    extra_objects=[f"<< /FT /Tx /T (Pass) /V ({value}) /Ff {PASSWORD} /Kids [7 0 R] >>"])
+    parts = {"no form part": "null", "not in the list": "<< /Fields [] /DR << /Font << /F1 3 0 R >> >> >>"}
+    return form((["Data sheet"], [field, text_field("Tag", "P-4471-B", (200, 300, 460, 340))]), acroform=parts.get(kind),
+                page_extra="/Rotate 90" if kind == "turned" else "")
+
+
+@pytest.mark.parametrize("kind", ["plain", "turned", "no form part", "not in the list", "flag on the parent"])
+def test_a_password_in_the_drawing_of_its_field_is_not_on_the_picture(tmp_path, kind):
+    """The stored drawing can hold the letters. Two passwords of the same length give the same picture."""
+    pictures = []
+    for value in ("SECRET-1", "HIDDEN+2"):
+        (tmp_path / "form.pdf").write_bytes(_password(value, kind))
+        images, _, _ = rasterizer.prepare_pages(str(tmp_path / "form.pdf"), str(tmp_path / value))
+        pictures.append([pathlib.Path(p).read_bytes() for p in images[1]])
+        path = str(tmp_path / "form.pdf")
+        assert value not in rasterizer.extract_pdf_text(path) + str(rasterizer.extract_pdf_lines(path, [1]))
+    assert pictures[0] == pictures[1]
+
+
+def test_a_password_costs_no_other_field(tmp_path):
+    counts = drawn(tmp_path, _password("SECRET-1", "plain"), [text_field("Pass", "", PLACE), text_field("Tag", "", (200, 300, 460, 340))])
+    assert max(counts[:2]) == 0 and min(counts[2:]) > 20
+
+
+@pytest.mark.parametrize("part", [None, "null"], ids=["whole", "cut-out"])
+def test_a_page_is_opened_one_time_in_the_document_that_draws_it(tmp_path, monkeypatch, part):
+    """PDFium can draw a page in another way when the same document has opened it before."""
+    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
+    opened, real = [], rasterizer.pypdfium2.PdfDocument.get_page
+    monkeypatch.setattr(rasterizer.pypdfium2.PdfDocument, "get_page", lambda self, index: opened.append((self, index)) or real(self, index))
+    page = (["Data sheet"], [text_field("Tag", "P-4471-B", PLACE)])
+    (tmp_path / "form.pdf").write_bytes(form((["No field here"], []), page, page, acroform=part))
+    images, _, _ = rasterizer.prepare_pages(str(tmp_path / "form.pdf"), str(tmp_path / "out"))
+    assert len(images) == 3 and {index for _, index in opened} == {0, 1, 2}
+    assert len({(id(doc), index) for doc, index in opened}) == len(opened)
 
 
 def test_a_signed_form(tmp_path):
@@ -265,7 +308,7 @@ def test_when_the_drawing_shows_another_text_the_value_is_not_added(tmp_path, pa
 
 
 @pytest.mark.parametrize("look", [b"BT /F1 12 Tf 2 20 Td (P) Tj 20 0 Td (-) Tj 20 0 Td (4471-B) Tj ET", b"BT /F1 12 Tf 2 20 Td <502D343437312D42> Tj ET",
-                                  b"BT /F1 12 Tf 2 20 Td (P-44) Tj ET", b"0 0 1 rg 0 0 9 9 re f"], ids=["one-box-for-each-letter", "hex", "cut-off", "no-text"])
+                                  b"0 0 1 rg 0 0 9 9 re f"], ids=["one-box-for-each-letter", "hex", "no-text"])
 def test_a_drawing_that_shows_the_value_or_says_nothing(tmp_path, look):
     lines, text = lines_of(tmp_path, {**text_field("Tag", "P-4471-B", PLACE), "look": look})
     assert lines == ["P-4471-B"] and "P-4471-B" in text
@@ -308,3 +351,41 @@ def test_the_chosen_row_of_a_list_is_the_value(tmp_path):
     path = tmp_path / "form.pdf"
     path.write_bytes(form((["Data sheet"], [field]), need=True))
     assert [line["text"] for line in rasterizer.extract_pdf_lines(str(path), [1])[1]["lines"]] == ["Data sheet", "Pump 41"]
+
+
+@pytest.mark.parametrize("value, look, lines", [
+    ("112", "12", ["12"]), ("0.5", "5", ["5"]), ("-5", "5", ["5"]), ("0.5", "05", ["05"]),
+    ("1250 kN", "250 kN", []), ("P-1012", "101", []), ("not released", "released", []), ("P-10", "P-101", []), ("Valve 1", "Valve 12", []),
+    ("12.5 mm", "125 mm", []), ("PUMP 12", "PUMP", []), ("112 \xb0C", "12 \\260C", []), ("P-4471-B", "P-44", [])])
+def test_an_old_drawing_that_is_a_part_of_the_value(tmp_path, value, look, lines):
+    """Only what the reader sees counts: the value stands nowhere on the page."""
+    found, text = lines_of(tmp_path, {**text_field("Tag", value, PLACE), "look": f"BT /F1 12 Tf 2 20 Td ({look}) Tj ET".encode()})
+    assert found == lines and value not in text.split("\n")
+    assert look.replace("\\260", "") in text.split("Data sheet")[1]
+
+
+LONG = "PUMP HOUSE NORTH WITH THE FEEDER OF LINE 12 AND THE SPARE"
+
+
+@pytest.mark.parametrize("shown, whole", [(LONG, True), (LONG[:25], True), (LONG[:27], False), ("PUMP HOUSE", False)])
+def test_a_drawing_that_is_cut_because_the_box_is_small(tmp_path, shown, whole):
+    """The beginning of the value fills the box, and it ends between two words."""
+    field = {**text_field("Tag", LONG, (200, 500, 380, 520)), "look": f"BT /F1 12 Tf 2 5 Td ({shown}) Tj ET".encode()}
+    lines, text = lines_of(tmp_path, field)
+    assert lines == [LONG] * whole and (LONG in text) is whole
+
+
+@pytest.mark.parametrize("value, look, whole", [
+    ("Valve 1", b"BT /F1 12 Tf 2 26 Td (Valve 12) Tj 0 -14 Td (Pump 3) Tj ET", False), ("Valve 1", b"BT /F1 12 Tf 14 TL 2 26 Td (Pump 3) Tj T* [(Val) -9 (ve 1)] TJ ET", True),
+    ("Valve 1", b"BT /F1 12 Tf 1 0 0 1 2 26 Tm (Valve) Tj 34 0 Td (1) Tj 1 0 0 1 2 12 Tm (Valve 12) Tj ET", True)], ids=["other", "whole-line", "two-parts"])
+def test_the_chosen_row_is_a_whole_line_of_the_list(tmp_path, value, look, whole):
+    lines, _ = lines_of(tmp_path, {**choice("List", value, ["Valve 1", "Valve 12", "Pump 3"], PLACE), "look": look})
+    assert lines == [value] * whole
+
+
+@pytest.mark.parametrize("value, look", [
+    ("Stra\xdfe 5", b"(Stra\\337e 5) Tj"), ("Line (a) 7", b"(Line \\(a\\) 7) Tj"), ("First 71\nSecond 82", b"(First 71) Tj T* (Second 82) Tj"),
+    ("1,250.5 kN", b"(1,250.5 kN) Tj"), ("PUMP 12", b"(PUMP) Tj 40 0 Td (12) Tj"), ("PUMP 12", b"(PUMP ) Tj <3132> Tj")])
+def test_the_same_text_in_another_way_of_writing(tmp_path, value, look):
+    lines, _ = lines_of(tmp_path, {**text_field("Tag", value, PLACE), "look": b"BT /F1 12 Tf 14 TL 2 20 Td " + look + b" ET"})
+    assert lines == value.split("\n")

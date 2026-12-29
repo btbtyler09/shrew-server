@@ -1110,7 +1110,7 @@ def _raster_worker(
     doc = pypdfium2.PdfDocument(pdf_path)
     kept = []
     try:
-        form = _Form(doc, fields)
+        form = _Form(doc, pdf_path, fields)
         total_pages = len(doc)
         _tell("pages", total_pages)
         logger.info(
@@ -1168,10 +1168,10 @@ def _raster_worker(
 
 class _Form:
     """The form fields of a document. PDFium draws and reads their values only when the form is open, and only on pages
-    that are opened after it. Make it directly after the document."""
+    that are opened after it. Make it directly after the document. ``doc``: the document of the last page()."""
 
-    def __init__(self, doc, wanted: bool = True):
-        self.doc, self.wanted = doc, wanted
+    def __init__(self, doc, path: str, wanted: bool = True):
+        self.doc, self.path, self.wanted = doc, path, wanted
         if wanted and doc.get_formtype() != pypdfium2.raw.FORMTYPE_NONE:
             self._open()
 
@@ -1186,16 +1186,33 @@ class _Form:
 
     def page(self, index: int):
         """A page. Its file can have lost the form, when a program took the page out of a longer file. pypdfium2 asks
-        the file if there is a form; here the page has the answer."""
+        the file if there is a form; here the page has the answer. The document is opened again then: PDFium can draw
+        a page in another way when the same document has opened it before."""
         page = self.doc[index]
         if self.wanted and _has_fields(page):
             page.close()
+            self.doc = pypdfium2.PdfDocument(self.path)
             self.doc.get_formtype = lambda: pypdfium2.raw.FORMTYPE_ACRO_FORM
             self._open()
             page = self.doc[index]
         if self.doc.formenv:
             _test_form_crash(index + 1)
+            _hide_passwords(self.doc, page)
         return page
+
+
+def _hide_passwords(doc, page) -> None:
+    """The drawing of a password field in the file can hold the password in plain letters. Only in memory."""
+    raw = pypdfium2.raw
+    for note in _notes(page):
+        if raw.FPDFAnnot_GetSubtype(note) == raw.FPDF_ANNOT_WIDGET and _is_password(doc, note):
+            raw.FPDFAnnot_SetFlags(note, raw.FPDFAnnot_GetFlags(note) | 2)
+
+
+def _is_password(doc, note) -> bool:
+    raw = pypdfium2.raw
+    return (raw.FPDFAnnot_GetFormFieldType(doc.formenv, note) == raw.FPDF_FORMFIELD_TEXTFIELD
+            and bool(raw.FPDFAnnot_GetFormFieldFlags(doc.formenv, note) & _PASSWORD))
 
 
 def _notes(page):
@@ -1220,9 +1237,11 @@ def _test_form_crash(page_no: int) -> None:
         os.kill(os.getpid(), signal.SIGSEGV)
 
 
-# Widget flags: hidden, not on the screen. Field flag: password.
-_HIDDEN, _PASSWORD, _MOST_FIELDS = 2 | 32, 1 << 13, 5000
-_SHOWN = re.compile(r"\(((?:\\.|[^\\()])*)\)", re.S)
+# Widget flags: hidden, not on the screen. Field flags: several lines, password.
+_HIDDEN, _SEVERAL_LINES, _PASSWORD, _MOST_FIELDS = 2 | 32, 1 << 12, 1 << 13, 5000
+# In the drawing of a field: a text, a text in hex, a size, or a step to another place.
+_DRAWS = re.compile(r"\((?P<text>(?:\\.|[^\\()])*)\)|(?P<hex>(?<!<)<[0-9A-Fa-f\s]+>(?!>))|(?P<size>[\d.]+)\s+Tf\b"
+                    r"|(?P<up>-?[\d.]+)\s+T(?P<step>[dDm])\b|(?P<next>T\*|\bET\b)", re.S)
 
 
 def _wide(ask, *args) -> str:
@@ -1238,24 +1257,66 @@ def _wide(ask, *args) -> str:
 
 def _plain(text: str) -> str:
     """The letters and digits that each encoding of a font has at the same place."""
-    return re.sub(r"[^a-z0-9]", "", text.casefold())
+    return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def _seen(note, value: str) -> tuple[str, str]:
+def _with_signs(text: str) -> str:
+    """The same with the point, the comma and the minus sign of the numbers."""
+    return re.sub(r"[^a-z0-9.,-]|[.,-](?!\d)", "", re.sub("[\u2212\u2013\u2014]", "-", text.lower()))
+
+
+def _drawn_text(note) -> tuple[list[str], float, bool, bool]:
+    """(the lines of text in the drawing of a field, the size of its letters, "each sign is known", "a part is in hex")."""
+    raw = pypdfium2.raw
+    lines, size, height, in_hex = [""], 0.0, None, False
+    for part in _DRAWS.finditer(_wide(raw.FPDFAnnot_GetAP, note, raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL)):
+        if part["text"] is not None:
+            text = re.sub(r"\\[nrtbf]", " ", re.sub(r"\\\d{1,3}", "\0", part["text"]))
+            lines[-1] += re.sub(r"\\(.)", r"\1", text, flags=re.S)
+        elif part["hex"]:
+            in_hex = True
+        elif part["size"]:
+            size = float(part["size"])
+        elif part["next"] or part["step"] == "m" and part["up"] != height or part["step"] in "dD" and float(part["up"]):
+            lines.append("")
+        if part["step"] == "m":
+            height = part["up"]
+    known = not in_hex and all(line.isascii() and line.isprintable() for line in lines)
+    return [line.replace("\0", "").strip() for line in lines if line.strip("\0 ")], size, known, in_hex
+
+
+def _seen(note, value: str, flags: int, is_list: bool) -> tuple[str, str]:
     """(the text that stands on the page for sure, the text for the words of the file). The drawing of a field can show
     another text than its value: "$1,234.50" for 1234.5, or an old value. The reader and the model see the drawing."""
-    raw = pypdfium2.raw
-    look = "".join(_SHOWN.findall(_wide(raw.FPDFAnnot_GetAP, note, raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL)))
-    shown = re.sub(r"\\([()\\])", r"\1", re.sub(r"\\\d{3}", "", look)).strip()
-    if not _plain(shown) or not shown.isprintable():
+    lines, size, known, in_hex = _drawn_text(note)
+    shown = "\n".join(lines)
+    if not _plain(shown) or not shown.replace("\n", "").isprintable():
         return value, value                 # no text, or a font with its own numbers for the letters
-    if value.strip() and _plain(shown) in _plain(value):
+    if not value.strip():
+        return "", shown
+
+    def same(one: str, other: str) -> bool:
+        return _plain(one) == _plain(other) and (not known or _with_signs(one) == _with_signs(other))
+    if is_list:                             # it draws all rows
+        whole = all(any(same(row, line) for line in lines) for row in value.splitlines())
+    else:
+        whole = same(value, shown) or _is_cut(note, value, shown, size, flags, same)
+    if whole or in_hex and _plain(shown) in _plain(value):
         return value, value
     if re.fullmatch(r"\s*-?\d*[.,]?\d+\s*", value) and any(c.isdigit() for c in shown):
         return shown, shown
-    if value.strip() and all(_plain(line) in _plain(shown) for line in value.splitlines()):
-        return value, value
     return "", shown
+
+
+def _is_cut(note, value: str, shown: str, size: float, flags: int, same) -> bool:
+    """The drawing has the beginning of the value, up to the end of a word, and it fills the box."""
+    from ctypes import byref
+    rect = pypdfium2.raw.FS_RECTF()
+    if not size or not pypdfium2.raw.FPDFAnnot_GetRect(note, byref(rect)):
+        return False
+    rows = max(1, int(abs(rect.top - rect.bottom) / (1.2 * size))) if flags & _SEVERAL_LINES else 1
+    full = 0.5 * size * len(shown) >= 0.7 * abs(rect.right - rect.left) * rows
+    return full and any(same(value[:gap.start()], shown) for gap in re.finditer(r"(?<!\d)\s+|\s+(?!\d)", value))
 
 
 def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, float]]]:
@@ -1269,7 +1330,7 @@ def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, 
             continue
         kind, rect = raw.FPDFAnnot_GetFormFieldType(doc.formenv, note), raw.FS_RECTF()
         if kind == raw.FPDF_FORMFIELD_TEXTFIELD:
-            if raw.FPDFAnnot_GetFormFieldFlags(doc.formenv, note) & _PASSWORD:
+            if _is_password(doc, note):
                 continue
             value = _wide(raw.FPDFAnnot_GetFormFieldValue, doc.formenv, note)
         elif kind in (raw.FPDF_FORMFIELD_COMBOBOX, raw.FPDF_FORMFIELD_LISTBOX):
@@ -1279,7 +1340,7 @@ def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, 
                               ) or _wide(raw.FPDFAnnot_GetFormFieldValue, doc.formenv, note)
         else:
             continue
-        value, word = _seen(note, value)
+        value, word = _seen(note, value, raw.FPDFAnnot_GetFormFieldFlags(doc.formenv, note), kind == raw.FPDF_FORMFIELD_LISTBOX)
         if word.strip() and raw.FPDFAnnot_GetRect(note, byref(rect)):
             found.append((value, word, (min(rect.left, rect.right), min(rect.bottom, rect.top),
                                         max(rect.left, rect.right), max(rect.bottom, rect.top))))
@@ -1369,7 +1430,7 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None 
     "no deterministic source available"."""
     doc = pypdfium2.PdfDocument(pdf_path)
     try:
-        form = _Form(doc, fields)
+        form = _Form(doc, pdf_path, fields)
         parts = []
         for i in range(len(doc)):
             if i + 1 in skip or (only is not None and i + 1 not in only):
@@ -1380,7 +1441,7 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None 
             try:
                 textpage = page.get_textpage()
                 try:
-                    values = [word for _, word, _ in _field_values(doc, page)]
+                    values = [word for _, word, _ in _field_values(form.doc, page)]
                     parts.append("\n".join([textpage.get_text_bounded(), *values]))
                 finally:
                     textpage.close()
@@ -1596,7 +1657,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
     out: dict[int, dict] = {}
     doc = pypdfium2.PdfDocument(pdf_path)
     try:
-        form = _Form(doc, fields)
+        form = _Form(doc, pdf_path, fields)
         for number in page_numbers:
             if not 1 <= number <= len(doc):
                 continue
@@ -1660,7 +1721,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             return "white"
                     return "body" if _HEADER_END <= spot(index)[1] <= _FOOTER_START else "margin"
 
-                values = _field_values(doc, page)
+                values = _field_values(form.doc, page)
                 textpage = page.get_textpage()
                 try:
                     lines, current, first, last, behind = [], [], None, None, 0

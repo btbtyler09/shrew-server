@@ -852,7 +852,7 @@ Notes on the shape:
     Check boxes and radio buttons are on the page picture only. The model does not
     always write which box is set. A box that is set but has no drawing of its own in
     the file can look empty on the picture: check such a form in the original file.
-    Hidden fields and passwords are left out.
+    Hidden fields and password fields are left out, also of the picture.
   - `missing_text` names each line that the model left out (at most 500;
     `missing_text_lines` is the full count). `"added": true`: the line is in
     the answer. **Added lines stand at the end of their page, not in their
