@@ -165,12 +165,27 @@ def test_as_many_marks_as_boxes_at_another_place_are_no_loss():
 
 # --- the whole conversion ------------------------------------------------------------------------------------------
 
-def test_the_answer_names_the_boxes_and_adds_nothing(tmp_path):
+def test_the_answer_names_the_boxes_that_only_the_file_calls_set(tmp_path):
     items = [(72, 740, "PUMP CHECK SHEET"), (90, 700, "Seal is dry"), (90, 680, "Oil level is correct"), (90, 660, "Class B")]
-    (tmp_path / "f.pdf").write_bytes(form((words(items), [tick("a", True, 72, 698), tick("b", False, 72, 678), tick("c", True, 72, 658, radio=True)])))
+    empty = {"states": {"Yes": b"q Q", "Off": b"q Q"}}
+    boxes = [tick("a", True, 72, 698) | empty, tick("b", False, 72, 678), tick("c", True, 72, 658, radio=True) | empty]
+    (tmp_path / "f.pdf").write_bytes(form((words(items), boxes)))
     answer = _convert(tmp_path / "f.pdf", tmp_path, Client(_reply(["PUMP CHECK SHEET", "Seal is dry", "Oil level is correct", "Class B"])))
     log = answer["processing_log"]
     assert log["missing_text"] == [
         {"page": 1, "text": "☒ Seal is dry", "added": False, "numbers": [{"file": "☒ Seal is dry", "answer": "Seal is dry"}]},
         {"page": 1, "text": "◉ Class B", "added": False, "numbers": [{"file": "◉ Class B", "answer": "Class B"}]}]
     assert log["missing_text_lines"] == 2 and "☒" not in answer["markdown"] and "◉" not in answer["markdown"]
+
+
+@pytest.mark.parametrize("answer", ["Seal is dry: checked", "| Seal is dry | Selected |", "Seal is dry (ticked)", "Checked: Seal is dry", "- Seal is dry - **checked**"])
+def test_a_state_that_is_written_as_a_word_is_a_mark(answer):
+    assert set_boxes.lost([{"on": True, "radio": False, "label": "Seal is dry", "row": "", "marks": "", "line": 0}], answer) == []
+
+
+@pytest.mark.parametrize("answer, said", [
+    ("Seal is dry: unchecked", "☐ Seal is dry"), ("Seal is dry: not checked", "☐ Seal is dry"), ("Not selected: Seal is dry", "☐ Seal is dry"),
+    ("Seal is dry checked by the works manager", "Seal is dry"), ("The list was checked. Seal is dry", "Seal is dry")])
+def test_another_word_or_a_sentence_is_no_mark(answer, said):
+    found = set_boxes.lost([{"on": True, "radio": False, "label": "Seal is dry", "row": "", "marks": "", "line": 0}], answer)
+    assert found == [{"text": "☒ Seal is dry", "numbers": [{"file": "☒ Seal is dry", "answer": said}]}]

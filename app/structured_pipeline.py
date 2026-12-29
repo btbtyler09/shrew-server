@@ -1768,8 +1768,9 @@ def _use_own_text(pr: dict, text: str) -> None:
               data=cell_pages.text_page(text), page_image=True)
 
 
-def _boxes_without_mark(page_results, source: dict[int, dict]) -> list[dict]:
-    """The set check boxes and radio buttons of a form whose state is not in the answer. It is named, not added."""
+def _boxes_without_mark(page_results, source: dict[int, dict], add: bool = False) -> list[dict]:
+    """The set check boxes and radio buttons of a form whose state is not in the answer. With ``add``, the mark goes
+    into the text when the page shows it and its place is without doubt. The others are named."""
     out = []
     for pr in page_results:
         boxes = (source.get(pr["page"]) or {}).get("boxes")
@@ -1780,8 +1781,11 @@ def _boxes_without_mark(page_results, source: dict[int, dict]) -> list[dict]:
         except Exception as e:  # noqa: BLE001 - a check must never cost the document
             logger.warning("check boxes: a page cannot be compared: %s", type(e).__name__)
             continue
-        out += [{"page": pr["page"], "text": box["text"], "added": False,
-                 **({"numbers": box["numbers"]} if "numbers" in box else {})} for box in found]
+        lines = [line["text"] for line in source[pr["page"]].get("lines") or [] if line["kind"] != "hidden"]
+        for box in found:
+            added = add and "write" in box and set_boxes.write(pr["data"], lines, *box["write"])
+            out.append({"page": pr["page"], "text": box["text"], "added": added,
+                        **({"numbers": box["numbers"]} if "numbers" in box and not added else {})})
     return out
 
 
@@ -1927,7 +1931,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
             short.append(n)
         missing += [{"page": n, "text": line["text"], "added": add and line["sure"],
                      **({"numbers": line["numbers"]} if line.get("numbers") else {})} for line in check.lines]
-    missing = sorted([*missing, *_boxes_without_mark(page_results, source)], key=lambda line: line["page"])
+    missing = sorted([*missing, *_boxes_without_mark(page_results, source, add)], key=lambda line: line["page"])
     letters_report = {}
     lost = _undrawn_letters(page_results, file_path, output_dir) if input_class == "office" else []
     if lost:
