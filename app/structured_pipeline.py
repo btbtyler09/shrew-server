@@ -257,7 +257,7 @@ def _kept_or_asked(page_no: int, name: str | None, ask, client, bucket, kept: li
         return {**_page_result(page_no, {
             "ok": False, "data": None, "status": "transport_error",
             "error": cause(e), "attempts": 0, "raw_len": 0,
-        }, bucket), "unreached": refused or status in (503, 504), "retry_after": second_look.retry_after(e),
+        }, bucket), "unreached": refused or status in (503, 504), "retry_after": second_look.retry_after(e), "lost_at": time.monotonic(),
             "too_slow": status == 504 and time.monotonic() - start >= second_look.WAIT_S}     # see second_look
     if page_store.keep(name, answer):
         kept.append((name, False))

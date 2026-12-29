@@ -257,7 +257,7 @@ def test_a_gateway_that_finds_the_model_again(tmp_path, store, server, monkeypat
     _use_model(monkeypatch, model)
     result = _result(_post(client, route, _upload(tmp_path)), route)
     assert result["processing_log"]["failed_pages"] == 0 and len(result["semantic_chunks"]) == 4
-    assert "retry_after" not in json.dumps(result) and not list(store.glob("*.json"))
+    assert "retry_after" not in json.dumps(result) and "lost_at" not in json.dumps(result) and not list(store.glob("*.json"))
 
 
 @pytest.mark.parametrize("pages, reason", [(4, None), (2, "model_backend_unavailable")])

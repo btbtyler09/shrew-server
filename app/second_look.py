@@ -40,6 +40,8 @@ def look(lost: list[dict], ask, is_there, workers: int, save, sign, wait, stoppe
             seconds -= time.monotonic() - start
             left -= time.monotonic() - start
 
+    now = time.monotonic()
+    pause(max((pr["lost_at"] + pr["retry_after"] - now for pr in lost if pr.get("retry_after")), default=0))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         while refused or suspects:
             sign(len(refused) + len(suspects))
