@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import posixpath
 import xml.etree.ElementTree as ET
+import xml.parsers.expat
 import zipfile
 
 from .refusal import Refusal
@@ -19,11 +20,33 @@ def part_too_large() -> str:
             "Save the file again without very large objects, then convert it.")
 
 
+def no_dtd(*_args) -> None:
+    """For StartDoctypeDeclHandler: stops before the declarations are read. No Office program writes them."""
+    raise ET.ParseError("a part of the file has a DTD")
+
+
+class _Begun(Exception):
+    """The first element: what comes now is not a DTD."""
+
+
+def _check_head(data: bytes) -> None:
+    def begun(*_args) -> None:
+        raise _Begun
+    parser = xml.parsers.expat.ParserCreate()
+    parser.StartDoctypeDeclHandler, parser.StartElementHandler = no_dtd, begun
+    try:
+        parser.Parse(data, True)
+    except (_Begun, xml.parsers.expat.ExpatError):      # a damaged part: the reader says so
+        pass
+
+
 def read_part(z: zipfile.ZipFile, name: str):
     """The root element of one part of the file."""
     if z.getinfo(name).file_size > MAX_PART_BYTES:
         raise Refusal(part_too_large(), "file_too_large")
-    return ET.fromstring(z.read(name))
+    data = z.read(name)
+    _check_head(data)
+    return ET.fromstring(data)
 
 
 def named(element, name: str):

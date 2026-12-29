@@ -204,7 +204,7 @@ def _accepted(xml_bytes: bytes) -> bytes:
             if frame["deleted"] and not frame["section"]:
                 parent["waiting"] = ("join", (here, stop)) if frame["content"] else ("drop", (at, stop))
 
-    parser.StartElementHandler, parser.EndElementHandler = start, end
+    parser.StartElementHandler, parser.EndElementHandler, parser.StartDoctypeDeclHandler = start, end, ooxml.no_dtd
     parser.Parse(xml_bytes, True)
 
     out, pos = [], 0
