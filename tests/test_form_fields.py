@@ -1,5 +1,7 @@
 """The values of PDF form fields are on the page picture and in the text that the answer is compared with."""
 import logging
+import pathlib
+import re
 
 import pytest
 from PIL import Image
@@ -247,6 +249,56 @@ def test_a_word_in_the_middle_of_a_long_line_is_not_lost(tmp_path, store):
     text = text_of(result_of(tmp_path, [text_field("b", "Northwind", (240, y - 3, 330, y + 10))],
                              [*BODY[:20], "The maker is the company since the first day of the plant"], lines))
     assert "The maker is the company Northwind since the first day of the plant" in text
+
+
+def lines_of(tmp_path, *fields, **more):
+    path = tmp_path / "form.pdf"
+    path.write_bytes(form((["Data sheet"], fields), **more))
+    text = rasterizer.extract_pdf_pages(str(path))[0]
+    return [line["text"] for line in rasterizer.extract_pdf_lines(str(path), [1])[1]["lines"]][1:], text
+
+
+@pytest.mark.parametrize("part", [None, "null"], ids=["whole", "cut-out"])
+def test_when_the_drawing_shows_another_text_the_value_is_not_added(tmp_path, part):
+    lines, text = lines_of(tmp_path, {**text_field("Tag", "PUMP 12", PLACE), "look": b"BT /F1 12 Tf 2 20 Td [(OL) -20 (D 99)] TJ ET"}, acroform=part)
+    assert lines == [] and "OLD 99" in text and "PUMP 12" not in text
+
+
+@pytest.mark.parametrize("look", [b"BT /F1 12 Tf 2 20 Td (P) Tj 20 0 Td (-) Tj 20 0 Td (4471-B) Tj ET", b"BT /F1 12 Tf 2 20 Td <502D343437312D42> Tj ET",
+                                  b"BT /F1 12 Tf 2 20 Td (P-44) Tj ET", b"0 0 1 rg 0 0 9 9 re f"], ids=["one-box-for-each-letter", "hex", "cut-off", "no-text"])
+def test_a_drawing_that_shows_the_value_or_says_nothing(tmp_path, look):
+    lines, text = lines_of(tmp_path, {**text_field("Tag", "P-4471-B", PLACE), "look": look})
+    assert lines == ["P-4471-B"] and "P-4471-B" in text
+
+
+def test_hidden_fields_of_a_cut_out_page_stay_out(tmp_path):
+    fields = [{**text_field("a", "SECRET-1", PLACE), "f": 2}, {**text_field("b", "SECRET-2", (200, 400, 460, 440)), "f": 32},
+              {**text_field("c", "SECRET-3", (200, 300, 460, 340)), "f": 36}, text_field("d", "SECRET-4", (200, 200, 460, 240), PASSWORD, drawn=False)]
+    for part in (None, "null"):
+        assert max(drawn(tmp_path, form((["Data sheet"], [*fields, text_field("e", "Seen", (200, 100, 460, 140))]), acroform=part), fields[:3])) == 0
+        lines, text = lines_of(tmp_path, *fields, text_field("e", "Seen", (200, 100, 460, 140)), acroform=part)
+        assert lines == ["Seen"] and "SECRET" not in text
+
+
+FORMS = pathlib.Path(__file__).parent / "fixtures" / "forms"        # made-up files
+
+
+def test_a_cut_out_page_with_each_mark(tmp_path):
+    """Hidden, "no view", print only and a password beside fields that everybody sees."""
+    path = str(FORMS / "all-marks-no-form-entry.pdf")
+    images, _, _ = rasterizer.prepare_pages(path, str(tmp_path / "out"))
+    with Image.open(images[1][1]) as image:
+        def ink(top):
+            return sum(image.convert("L").crop([round(v * 200 / 72) for v in (152, top + 2, 368, top + 18)]).histogram()[:128])
+        assert min(ink(top) for top in (16, 44, 184)) > 20 and max(ink(top) for top in (72, 100, 128)) == 0
+    text = rasterizer.extract_pdf_text(path) + str(rasterizer.extract_pdf_lines(path, [1]))
+    assert "PUMP 12" in text and "SCREEN 5" in text and not re.search("SECRET [123]|KEY7", text)
+
+
+def test_a_check_box_without_a_state_and_a_drawing_that_is_not_there(tmp_path):
+    images, total, _ = rasterizer.prepare_pages(str(FORMS / "state-and-drawing-missing.pdf"), str(tmp_path / "out"))
+    assert total == len(images) == 1 and images.notes == []
+    assert "PUMP 12" in rasterizer.extract_pdf_text(str(FORMS / "state-and-drawing-missing.pdf"))
 
 
 def test_the_chosen_row_of_a_list_is_the_value(tmp_path):

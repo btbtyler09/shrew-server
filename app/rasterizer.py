@@ -1236,18 +1236,30 @@ def _wide(ask, *args) -> str:
     return bytes(buffer)[:size - 2].decode("utf-16-le", "replace")
 
 
-def _shown_number(note, value: str) -> str:
-    """A form can show the value 1234.5 as "$1,234.50". The reader sees the second one."""
+def _plain(text: str) -> str:
+    """The letters and digits that each encoding of a font has at the same place."""
+    return re.sub(r"[^a-z0-9]", "", text.casefold())
+
+
+def _seen(note, value: str) -> tuple[str, str]:
+    """(the text that stands on the page for sure, the text for the words of the file). The drawing of a field can show
+    another text than its value: "$1,234.50" for 1234.5, or an old value. The reader and the model see the drawing."""
     raw = pypdfium2.raw
-    if not re.fullmatch(r"\s*-?\d*[.,]?\d+\s*", value):
-        return value
-    look = _wide(raw.FPDFAnnot_GetAP, note, raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL)
-    shown = re.sub(r"\\([()\\])", r"\1", "".join(_SHOWN.findall(look))).strip()
-    return shown if shown.isprintable() and any(c.isdigit() for c in shown) else value
+    look = "".join(_SHOWN.findall(_wide(raw.FPDFAnnot_GetAP, note, raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL)))
+    shown = re.sub(r"\\([()\\])", r"\1", re.sub(r"\\\d{3}", "", look)).strip()
+    if not _plain(shown) or not shown.isprintable():
+        return value, value                 # no text, or a font with its own numbers for the letters
+    if value.strip() and _plain(shown) in _plain(value):
+        return value, value
+    if re.fullmatch(r"\s*-?\d*[.,]?\d+\s*", value) and any(c.isdigit() for c in shown):
+        return shown, shown
+    if value.strip() and all(_plain(line) in _plain(shown) for line in value.splitlines()):
+        return value, value
+    return "", shown
 
 
-def _field_values(doc, page) -> list[tuple[str, tuple[float, float, float, float]]]:
-    """The value and the rectangle of each text field and list that the page shows. No passwords."""
+def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, float]]]:
+    """The two texts of _seen and the rectangle for each text field and list that the page shows. No passwords."""
     from ctypes import byref
     raw, found = pypdfium2.raw, []
     if not doc.formenv:
@@ -1259,7 +1271,7 @@ def _field_values(doc, page) -> list[tuple[str, tuple[float, float, float, float
         if kind == raw.FPDF_FORMFIELD_TEXTFIELD:
             if raw.FPDFAnnot_GetFormFieldFlags(doc.formenv, note) & _PASSWORD:
                 continue
-            value = _shown_number(note, _wide(raw.FPDFAnnot_GetFormFieldValue, doc.formenv, note))
+            value = _wide(raw.FPDFAnnot_GetFormFieldValue, doc.formenv, note)
         elif kind in (raw.FPDF_FORMFIELD_COMBOBOX, raw.FPDF_FORMFIELD_LISTBOX):
             rows = range(min(max(raw.FPDFAnnot_GetOptionCount(doc.formenv, note), 0), _MOST_FIELDS))
             value = "\n".join(_wide(raw.FPDFAnnot_GetOptionLabel, doc.formenv, note, row) for row in rows
@@ -1267,9 +1279,10 @@ def _field_values(doc, page) -> list[tuple[str, tuple[float, float, float, float
                               ) or _wide(raw.FPDFAnnot_GetFormFieldValue, doc.formenv, note)
         else:
             continue
-        if value.strip() and raw.FPDFAnnot_GetRect(note, byref(rect)):
-            found.append((value, (min(rect.left, rect.right), min(rect.bottom, rect.top),
-                                  max(rect.left, rect.right), max(rect.bottom, rect.top))))
+        value, word = _seen(note, value)
+        if word.strip() and raw.FPDFAnnot_GetRect(note, byref(rect)):
+            found.append((value, word, (min(rect.left, rect.right), min(rect.bottom, rect.top),
+                                        max(rect.left, rect.right), max(rect.bottom, rect.top))))
     return found
 
 
@@ -1279,7 +1292,7 @@ def _add_field_lines(lines: list[dict], values: list, share) -> None:
 
     A field with text at both sides is a part of this line: "Shaft length 32.5 mm". Another one is a line of its own
     behind its label, or behind the last line above it; "text" then has the label too, and "own" the value alone."""
-    for value, (x0, y0, x1, y1) in values:
+    for value, _, (x0, y0, x1, y1) in values:
         corners = share(x0, y0), share(x1, y1)
         (left, right), (top, bottom) = (sorted(c[i] for c in corners) for i in (0, 1))
         texts = [text for text in map(clean_line, re.split(r"[\r\n\u2028\u2029]+", value)) if text]
@@ -1367,7 +1380,7 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None 
             try:
                 textpage = page.get_textpage()
                 try:
-                    values = [value for value, _ in _field_values(doc, page)]
+                    values = [word for _, word, _ in _field_values(doc, page)]
                     parts.append("\n".join([textpage.get_text_bounded(), *values]))
                 finally:
                     textpage.close()
