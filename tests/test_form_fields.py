@@ -333,7 +333,7 @@ def test_a_cut_out_page_with_each_mark(tmp_path):
     with Image.open(images[1][1]) as image:
         def ink(top):
             return sum(image.convert("L").crop([round(v * 200 / 72) for v in (152, top + 2, 368, top + 18)]).histogram()[:128])
-        assert min(ink(top) for top in (16, 44, 184)) > 20 and max(ink(top) for top in (72, 100, 128)) == 0
+        assert min(ink(top) for top in (16, 44)) > 20 and max(ink(top) for top in (72, 100, 128, 184, 212)) == 0
     text = rasterizer.extract_pdf_text(path) + str(rasterizer.extract_pdf_lines(path, [1]))
     assert "PUMP 12" in text and "SCREEN 5" in text and not re.search("SECRET [123]|KEY7", text)
 
