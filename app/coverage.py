@@ -514,7 +514,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         if state == PRESENT and not inside and lost_signs.may_have(text):
             signs = signs or lost_signs.Signs(answer)
             numbers = numbers + signs.lost(text)
-        if state == PRESENT and not inside:
+        if state == PRESENT and not inside and at not in sentences:         # one lost "the" of a sentence is no news
             numbers = numbers + index.fewer_times(compare)
         elif state == DOUBTFUL and not inside and not index.has_units(compare):
             written = written or changed_numbers.Page(answer)
