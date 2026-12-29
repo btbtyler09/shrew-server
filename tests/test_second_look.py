@@ -13,7 +13,7 @@ from app.pipeline import CancelledException
 from app.progress import ProgressReporter
 from tests.test_lost_pages import ROUTES, _events, _post, _result, _upload, _use_model
 from tests.test_missing_text import _pdf, _reply, production_contract  # noqa: F401
-from tests.test_page_store import answer, convert, server, store  # noqa: F401
+from tests.test_page_store import Model, answer, convert, server, store  # noqa: F401
 
 
 def refused():
@@ -217,3 +217,116 @@ def test_a_refused_connection_is_known(monkeypatch):
     closed = sp._kept_or_asked(1, None, ask, client, None, None)
     assert (cut["status"], cut.get("unreached")) == ("transport_error", False)
     assert (closed["status"], closed.get("unreached")) == ("transport_error", True)
+
+
+# ---- a gateway in front of the model: its list of models says "there", and the pages get an HTTP error
+
+def said(status, **headers):
+    reply = requests.Response()
+    reply.status_code = status
+    reply.headers.update({k.replace("_", "-"): v for k, v in headers.items()})
+    return requests.HTTPError(f"{status} Server Error", response=reply)
+
+
+class Gateway(Away):
+    """``until``: the pages get ``error`` for so many seconds after the first one."""
+
+    def __init__(self, until, error=lambda: said(503)):
+        super().__init__(away=3, back=1, error=error)
+        self.until, self.first, self.lost = until, None, []
+
+    def chat_completion(self, messages, extra_params=None, **kwargs):
+        if "image_url" not in str(messages):
+            raise refused()
+        with self.lock:
+            self.calls += 1
+            now = time.monotonic()
+            if self.calls >= self.away and now - (self.first or now) < self.until:
+                self.first = self.first or now
+                self.lost.append(now)
+                raise self.error()
+            return answer(_reply([f"Answer {self.calls}."]))
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("status", [503, 504])
+def test_a_gateway_that_finds_the_model_again(tmp_path, store, server, monkeypatch, route, status):
+    client, _ = server
+    monkeypatch.setattr(second_look, "PAUSE_S", 0.2)
+    model = Gateway(0.8, lambda: said(status))
+    _use_model(monkeypatch, model)
+    result = _result(_post(client, route, _upload(tmp_path)), route)
+    assert result["processing_log"]["failed_pages"] == 0 and len(result["semantic_chunks"]) == 4
+    assert "retry_after" not in json.dumps(result) and not list(store.glob("*.json"))
+
+
+@pytest.mark.parametrize("pages, reason", [(4, None), (2, "model_backend_unavailable")])
+def test_a_gateway_that_never_finds_the_model(tmp_path, monkeypatch, pages, reason):
+    monkeypatch.setattr(second_look, "PAUSE_S", 0.25)
+    model = Gateway(999)
+    model.away = 3 if reason is None else 1
+    path = _pdf(tmp_path / "a.pdf", [[] for _ in range(pages)], footer=False)
+    start = time.monotonic()
+    if reason:
+        with pytest.raises(sp.ModelBackendDownError):
+            convert(path, tmp_path, model)
+    else:
+        assert convert(path, tmp_path, model).processing_log["failed_page_numbers"] == [3, 4]
+    assert time.monotonic() - start < 8
+    asked = model.lost[2:]                                      # the first two were lost while the document was read
+    assert 3 <= len(asked) <= 5 and all(b - a >= 0.24 for a, b in zip(asked, asked[1:]))
+
+
+@pytest.mark.parametrize("retry_after, asked", [("0.4", 3), ("77", 1), ("Wed, 21 Oct 2065 07:28:00 GMT", 5), ("0", 5), ("nan", 5)])
+def test_retry_after_counts_but_not_past_the_limit(monkeypatch, retry_after, asked):
+    monkeypatch.setattr(second_look, "PAUSE_S", 0.25)
+    p = Pages()
+    p.ask = lambda page: p.asked.append(page) or {**p.lost(page, True), "retry_after": second_look.retry_after(said(503, Retry_After=retry_after))}
+    start = time.monotonic()
+    assert p.look([p.lost(1, True), p.lost(2, True)]) == []
+    assert 0.9 < time.monotonic() - start < 1.6 and asked <= len(p.asked) <= asked + 1
+
+
+def test_one_page_with_a_502_does_not_hold_the_others(tmp_path, monkeypatch):
+    monkeypatch.setattr(second_look, "PAUSE_S", 30.0)
+    monkeypatch.setattr(second_look, "WAIT_S", 60.0)
+    model = Gateway(0)
+    monkeypatch.setattr(Gateway, "chat_completion", _loses({2, 5}, lambda: said(502)))
+    start = time.monotonic()
+    log = convert(_pdf(tmp_path / "a.pdf", [[] for _ in range(4)], footer=False), tmp_path, model).processing_log
+    assert log["failed_page_numbers"] == [2] and model.calls == 5 and time.monotonic() - start < 10
+
+
+def test_a_caller_that_hangs_up_in_a_pause(tmp_path, monkeypatch):
+    monkeypatch.setattr(second_look, "PAUSE_S", 50.0)
+    monkeypatch.setattr(second_look, "WAIT_S", 60.0)
+    monkeypatch.setattr(second_look, "LOOK_S", 40.0)
+    progress, model = ProgressReporter(), Gateway(999)
+    threading.Timer(3, progress.cancel).start()
+    start = time.monotonic()
+    with pytest.raises(CancelledException):
+        convert(_pdf(tmp_path / "a.pdf", [[] for _ in range(4)], footer=False), tmp_path, model, progress)
+    assert time.monotonic() - start < 10 and len(model.lost) == 3
+
+
+def test_the_stream_shows_life_in_a_pause(monkeypatch):
+    monkeypatch.setattr(second_look, "PAUSE_S", 0.9)
+    p, signs = Pages(refuse=[1]), []
+    second_look.look([p.lost(1, True)], p.ask, lambda: True, 4, p.saved.append, lambda left: signs.append(time.monotonic()), time.sleep, lambda: False)
+    assert len(p.saved) == 1 and len(signs) > 10 and max(b - a for a, b in zip(signs, signs[1:])) < 0.4
+
+
+@pytest.mark.parametrize("status, seconds, again", [(504, 1.2, False), (504, 0, True), (503, 1.2, True)])
+def test_a_504_after_a_long_time_is_a_page_that_took_too_long(status, seconds, again):
+    def ask():
+        time.sleep(seconds)
+        raise said(status)
+    assert second_look.is_lost(sp._kept_or_asked(1, None, ask, Model(), None, None)) is again
+
+
+def test_a_question_without_an_answer_costs_its_own_time(monkeypatch):
+    monkeypatch.setattr(second_look, "PAUSE_S", 0.1)
+    p = Pages()
+    p.ask = lambda page: time.sleep(0.6) or p.asked.append(page) or p.lost(page, True)
+    p.look([p.lost(1, True)])
+    assert len(p.asked) == 2

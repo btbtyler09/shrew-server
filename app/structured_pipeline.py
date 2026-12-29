@@ -245,17 +245,20 @@ def _kept_or_asked(page_no: int, name: str | None, ask, client, bucket, kept: li
     if answer is not None:
         kept.append((name, True))
         return _page_result(page_no, answer, bucket)
+    start = time.monotonic()
     try:
         answer = ask()
         result = _page_result(page_no, answer, bucket)
         _note_transport(client, ok=True)
     except Exception as e:
         _note_transport(client, ok=False)
-        reason = getattr(e.args[0] if e.args else None, "reason", None)
+        refused = isinstance(getattr(e.args[0] if e.args else None, "reason", None), NewConnectionError)
+        status = getattr(getattr(e, "response", None), "status_code", None)
         return {**_page_result(page_no, {
             "ok": False, "data": None, "status": "transport_error",
             "error": cause(e), "attempts": 0, "raw_len": 0,
-        }, bucket), "unreached": isinstance(reason, NewConnectionError)}     # see second_look
+        }, bucket), "unreached": refused or status in (503, 504), "retry_after": second_look.retry_after(e),
+            "too_slow": status == 504 and time.monotonic() - start >= second_look.WAIT_S}     # see second_look
     if page_store.keep(name, answer):
         kept.append((name, False))
     return result
