@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.6.7 (not released)
+## v0.6.8 (not released)
 
 - **Error answers no longer contain internal details.**
 - **Each refusal has one word for its cause.** The new field `reason` stands in the JSON answer and in the `error` event of `/v1/convert/stream`. The README has the list. The same sentence stands in `error` and in `detail`.
@@ -19,6 +19,12 @@
 - **A short break of the model server costs no page.** Before a document ends, the pages with a broken connection are asked for again. For this, the server waits up to 60 seconds for the model server, also when a gateway in front of it answers 502, 503 or 504. A page that breaks the model server each time is still named in the answer. Pages that took too long are not asked for again.
 - **Progress events have `pages_failed`**, the number of failed pages so far. `pages_done` still counts them.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.
+
+## v0.6.7 — 2026-12-29
+
+- **The values of PDF form fields are read.** Before, the page picture showed a filled form with empty boxes, and no field of the answer said so. Text, lists, check boxes, radio buttons and the visible part of a signature are now on the picture. This also holds for values without a drawing of their own in the file, and for pages that a program took out of a longer form. Hidden fields stay hidden, and passwords are stars. The model does not always write which check box is set. Convert filled forms again that an earlier version converted.
+- **The values are compared with the answer.** A value of a text field or a list that the model left out is added with its line ("Shaft length 32.5 mm") or its label ("Rated flow: 73.25"). When the field shows another text than its value, only the text that it shows counts. A value that the model read well does not count as foreign to the file, and it is not corrected to a similar word of the page. When the model fails on a page, the text of the file that takes its place has the values too.
+- **A damaged form does not stop its document.** When the fields cannot be drawn, the page is drawn without their values, as before, and the log has a warning.
 
 ## v0.6.6 — 2026-12-29
 

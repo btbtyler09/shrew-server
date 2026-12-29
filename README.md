@@ -175,7 +175,7 @@ must have only one OpenCV: if you have your own build, or want Alpine's package,
 **1. Get the source of the release.** All commands below run in this folder.
 
 ```bash
-git clone --branch v0.6.6 --depth 1 https://github.com/btbtyler09/shrew-server
+git clone --branch v0.6.8 --depth 1 https://github.com/btbtyler09/shrew-server
 cd shrew-server
 ```
 
@@ -230,13 +230,13 @@ CMD ["/venv/bin/shrew", "serve"]
 start fails.
 
 ```bash
-docker build -f Dockerfile.alpine -t shrew-server:0.6.6-alpine .
+docker build -f Dockerfile.alpine -t shrew-server:0.6.8-alpine .
 docker run -d --name shrew -p 8080:8080 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --memory 16g --memory-swap 16g \
   --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=1g,mode=1777 \
   -e VLM_URL=http://<model server>:8000 -e VLM_MODEL=<served name> \
-  shrew-server:0.6.6-alpine
+  shrew-server:0.6.8-alpine
 ```
 
 - **A model server with a key:** `-e VLM_API_KEY=...`.
@@ -247,13 +247,13 @@ docker run -d --name shrew -p 8080:8080 \
 **4. Check the image.**
 
 ```bash
-curl -s localhost:8080/health          # "server_version": "0.6.6" and "status": "ok"
+curl -s localhost:8080/health          # "server_version": "0.6.8" and "status": "ok"
 docker exec shrew apk info -e -v glib gstreamer  # glib-2.88.4-r1, gstreamer-1.28.9-r0 or newer: CVE-2026-58016 and CVE-2026-111183 are repaired there
 docker exec shrew sh -c 'for l in ja zh-cn ko ar th hi; do echo $l $(fc-list :lang=$l | wc -l); done'   # no 0
 docker exec shrew sh -c 'find / -name "libavmedia*" ! -name libavmedialo.so; find /usr -path "*/gstreamer-1.0/*.so"' 2>/dev/null   # nothing
 docker exec shrew find / -name 'libavcodec*' 2>/dev/null   # nothing: no FFmpeg
-grype shrew-server:0.6.6-alpine --only-fixed --fail-on critical
-trivy image --severity HIGH,CRITICAL shrew-server:0.6.6-alpine     # the same with Trivy
+grype shrew-server:0.6.8-alpine --only-fixed --fail-on critical
+trivy image --severity HIGH,CRITICAL shrew-server:0.6.8-alpine     # the same with Trivy
 ```
 
 The OpenCV build prepares the page for the model, so it must give the same
@@ -381,8 +381,8 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.vulkan.yml 
   the server itself is in `app/__init__.py`; `/health` and each answer show it.
 
 ```bash
-docker build -f docker/Dockerfile.server -t shrew-server:0.6.6 \
-  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.6 .
+docker build -f docker/Dockerfile.server -t shrew-server:0.6.8 \
+  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.8 .
 ```
 
 ### Running without Compose
@@ -774,7 +774,7 @@ Convert a document to markdown + structured JSON.
       "caption": "...", "description": "...", "page": 2, "bbox": [557.1, 155.0, 830.0, 300.0]
     }
   ],
-  "server_version": "0.6.6", "model": "shrew", "contract": "v0.6",
+  "server_version": "0.6.8", "model": "shrew", "contract": "v0.6",
   "processing_log": {
     "total_pages": 12, "total_figures": 4, "total_time_seconds": 45.2,
     "modality": "image",
@@ -850,6 +850,10 @@ Notes on the shape:
   `"source": "file_text"` with the failure in `model_status`.
 - **Missing text** (PDFs with text of their own, office files):
   each page is compared with the file's own text before pages are joined.
+  - The values of PDF form fields (text, lists) are compared too, each in its line
+    ("Shaft length 32.5 mm") or with the label at its left ("Rated flow: 73.25").
+    Check boxes and radio buttons are on the page picture only. The model does not
+    always write which box is set. Hidden fields and passwords are left out.
   - `missing_text` names each line that the model left out (at most 500;
     `missing_text_lines` is the full count). `"added": true`: the line is in
     the answer. **Added lines stand at the end of their page, not in their

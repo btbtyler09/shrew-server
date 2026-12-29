@@ -159,6 +159,12 @@ class PageIndex:
             return PRESENT
         return DOUBTFUL
 
+    def has_lost(self, value: str) -> bool:
+        """The value of a form field is not on the page. The file has it exactly, so one number or one short word is a proof."""
+        parts = words(value)
+        return (self.state(value) == MISSING or any(c.isdigit() for c in value) and not self._has_numbers(parts)
+                or len(parts) <= 3 and any(part not in self.joined for part in parts))
+
     def _from_a_word_start(self, joined: str) -> bool:
         """The letters stand in the page, and not only as the end of a longer word: "Operable
         valves" is not in "Inoperable valves". The second half of a word that the file cuts is."""
@@ -444,7 +450,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
             continue
         seen.add((text, label))
         compare = _open_brackets(line.get("compare", text))
-        state = index.state(compare)
+        state = MISSING if any(index.has_lost(value) for value in line.get("values", ())) else index.state(compare)
         other_unit = state == PRESENT and not index.has_units(compare)
         numbers = []
         if state == PRESENT and not inside and any(c.isdigit() for c in compare):
@@ -466,7 +472,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
             found.append({"text": text, "sure": False, "at": at, "only_numbers": not other_unit,
                           **({"numbers": numbers} if numbers else {})})
         elif state != PRESENT:
-            formula = not only_picture and bool(_FORMULA.search(text))
+            formula = not only_picture and "values" not in line and bool(_FORMULA.search(text))
             lost = _has_lost_number(index, compare) if formula else state == MISSING or _is_lost_sentence(index, compare, at in sentences)
             sound = not line.get("scrambled") and (kind == "body" or only_picture and kind == "once")
             found.append({"text": text, "sure": sound and (only_picture or lost), "at": at, "formula": formula and sound,
@@ -528,5 +534,5 @@ def own_text(lines: list[dict]) -> str:
     or footer is left out, but not on a page without a sentence: on a drawing it
     is the title line."""
     drawing = not any(lines[i]["kind"] == "body" for i in _sentences(lines))
-    return "\n".join(line["text"] for line in lines if line["kind"] in ("body", "once")
+    return "\n".join(line.get("own", line["text"]) for line in lines if line["kind"] in ("body", "once")
                      or drawing and line["kind"] == "margin" and not _PAGE_NUMBER.search(line["text"]))
