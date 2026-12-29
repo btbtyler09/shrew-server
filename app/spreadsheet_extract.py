@@ -48,6 +48,8 @@ WORKBOOK_MAX_STYLES_MB = 40
 # KB can ask for that without end, so each has room for this many characters.
 _REPEAT_MAX_CHARS = 50_000_000
 _TITLE_AGAIN_CHARS = 300
+_CHART_NOT_READ = "This chart was not read. Open the file to see it."
+_CHART_DATA_TOO_LARGE = "The data of this chart is too large to repeat. It is in the source of the chart."
 _XML_TARGET = re.compile(rb"\sTarget\s*=\s*[\"']([^\"'<>]*\.xml)[\"']")
 
 
@@ -952,7 +954,7 @@ def _render_charts(wb, chart, counts: Counts) -> list[str]:
                 texts.append(_render_chart(wb, kind, counts, whole=chart, again=bool(texts)))
             except Exception as e:  # noqa: BLE001
                 logger.warning("a chart cannot be read: %s", type(e).__name__)
-                texts.append("### Chart\n\nThis chart was not read. Open the file to see it.")
+                texts.append(f"### Chart\n\n{_CHART_NOT_READ}")
     return texts
 
 
@@ -1008,7 +1010,7 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None, again: bo
                 map(_length, itertools.chain(values or (), categories or ())))
         if cost > counts.chart_room:
             logger.warning("the data of a chart is not repeated: it is too large")
-            lines += ["", "The data of this chart is too large to repeat. It is in the source of the chart."]
+            lines += ["", _CHART_DATA_TOO_LARGE]
             return "\n".join(lines)
         counts.chart_room -= cost
         counts.chart_points = max(counts.chart_points, *(_points(wb, getattr(s, part, None), counts.last_rows)
@@ -1265,6 +1267,13 @@ def _read_once(work_path: str, name: str, formulas: dict | None = None, wanted: 
                     cell.value = mark
             sheet = read_cells(ws, formulas.get(ws.title), counts)
             sheet.charts = [text for chart in (getattr(ws, "_charts", None) or []) for text in _render_charts(wb, chart, counts)]
+            total = len(sheet.charts)
+            unreadable = sum(text.endswith(f"### Chart\n\n{_CHART_NOT_READ}") for text in sheet.charts)
+            if unreadable:
+                sheet.cut.append({"what": "charts", "kept": total - unreadable, "total": total})
+            too_large = sum(text.endswith(f"\n{_CHART_DATA_TOO_LARGE}") for text in sheet.charts)
+            if too_large:
+                sheet.cut.append({"what": "chart_data", "kept": total - too_large, "total": total})
             if counts.chart_points > SPREADSHEET_MAX_ROWS:
                 logger.warning("a chart has %d points; the first %d are kept", counts.chart_points, SPREADSHEET_MAX_ROWS)
                 sheet.cut.append({"what": "chart_points", "kept": SPREADSHEET_MAX_ROWS, "total": counts.chart_points})
@@ -1406,6 +1415,8 @@ def cut_text(sheet: Sheet) -> list[str]:
     where = f"Sheet {sheet.name}: " if sheet.name else ""
     out = []
     for c in sheet.cut:
+        if c["what"] in {"charts", "chart_data"}:
+            continue       # the chart text already carries its own sentence
         if c["what"] == "pivot_data":
             out.append(f"{c['total']} pivot tables of this workbook have a hidden copy of data that is in no sheet. "
                        "That data is not in this text.")
@@ -1427,10 +1438,12 @@ def hidden_text(sheet: Sheet) -> str | None:
             f"and {sheet.hidden_columns} hidden columns.")
 
 
-def extract_spreadsheet(path: str, output_dir: str) -> str:
+def extract_spreadsheet(path: str, output_dir: str, cuts: list | None = None) -> str:
     """Extract a spreadsheet (.xlsx/.xlsm/.xls/.ods) to per-sheet markdown."""
     sections: list[str] = []
     sheets = read_workbook(path, output_dir)
+    if cuts is not None:
+        cuts.extend({"sheet": s.name, **c} for s in sheets for c in s.cut)
     pictures = _picture_count(_as_xlsx(path, output_dir))
     if pictures:
         sections.append(f"This workbook has {pictures} pictures. Their text is not in this text.")

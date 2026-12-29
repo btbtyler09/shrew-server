@@ -142,7 +142,7 @@ def test_a_word_file_with_changes_says_so_and_libreoffice_does_not_see_them(tmp_
     assert "## Tracked changes" in first and "The text here is the text after the changes." in first
     assert "## Comments" in second and "R. One, about “Order 88 seals”: Is this S0-O5B8 or 5?" in second and "R. Two: Yes." in second
     assert office == [("pdf", ".docx", False)]
-    assert answer["processing_log"]["content_cut"] == []
+    assert answer["processing_log"]["content_cut"] == [{"sheet": None, "what": "tracked_changes", "kept": 0, "total": 1}]
 
 
 def test_an_old_word_file_is_read_through_a_new_one(tmp_path, office):

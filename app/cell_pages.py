@@ -198,8 +198,8 @@ def digest(sheets: list[Sheet]) -> str:
 
 
 def sheet_list(sheets: list[Sheet]) -> str:
-    """The text in place of a summary when the model gave none. It says so."""
+    """The text in place of a summary when the model gave none. ``doc_summary.mode_used`` says so."""
     if len(sheets) == 1 and sheets[0].name is None:
-        return f"No summary was made. {_overview(sheets[0])}"
+        return _overview(sheets[0])
     names = [f"{s.name}{' (hidden)' if s.hidden else ''}: {len(s.rows)} rows" for s in sheets]
-    return f"No summary was made. List of the sheets: {'; '.join(names)}."
+    return f"List of the sheets: {'; '.join(names)}."

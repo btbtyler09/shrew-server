@@ -174,7 +174,7 @@ def test_an_attached_outlook_mail_is_converted(tmp_path):
 def test_an_attachment_without_a_file_name_is_named(tmp_path):
     out = convert_msg(tmp_path, {**message(text={0x1000: "a"}), **message(("__attach_version1.0_#00000000",), 8, text={0x3001: "Drawing 7"}),
                                  **message(("__attach_version1.0_#00000001",), 8)})
-    assert "**Attachments (content not converted):** Drawing 7, attachment without a name" in out
+    assert "**Attachments:** Drawing 7, attachment without a name" in out
 
 
 def test_mail_addresses_stand_beside_the_names(tmp_path):
@@ -247,7 +247,7 @@ PARTS = (b"Subject: Parts\nMIME-Version: 1.0\nContent-Type: multipart/mixed; bou
 def test_each_text_part_of_a_mail_is_kept(tmp_path):
     out = convert_eml(tmp_path, PARTS)
     assert out.index("first part 1") < out.index("second part 2") < out.index("third part 3")
-    assert "**Attachments (content not converted):** a.pdf, attachment without a name (application/pgp-encrypted)" in out
+    assert "**Attachments:** a.pdf, attachment without a name (application/pgp-encrypted)" in out
 
 
 def test_an_attachment_inside_the_part_that_is_not_taken_is_named(tmp_path):

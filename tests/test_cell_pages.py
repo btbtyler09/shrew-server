@@ -116,7 +116,7 @@ def test_one_chunk_for_each_sheet_and_no_table_in_a_chunk(book, tmp_path):
 def test_failed_summary_call_loses_no_cell_and_is_named(book, tmp_path, reply):
     answer = _convert(book, tmp_path, Client(reply))
     assert "Task 899" in answer["markdown"]
-    assert answer["summary"] == ("No summary was made. List of the sheets: R&D <plan>: 902 rows; "
+    assert answer["summary"] == ("List of the sheets: R&D <plan>: 902 rows; "
                                  "Rates (hidden): 2 rows; Blank: 0 rows.")
     report = answer["processing_log"]["doc_summary"]
     assert report["mode_used"] == "sheet_list" and report["error"]

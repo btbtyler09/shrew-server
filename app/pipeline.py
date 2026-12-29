@@ -713,7 +713,8 @@ def _run_text_pipeline(
         progress.emit(10, f"Reading {input_class} input...")
 
     extract_start = time.time()
-    clean_markdown = extract_text(input_path, input_class, output_dir)
+    cuts: list[dict] = []
+    clean_markdown = extract_text(input_path, input_class, output_dir, cuts=cuts)
     extract_time = time.time() - extract_start
     logger.info(
         f"Text extraction complete: {input_class}, "
@@ -783,6 +784,9 @@ def _run_text_pipeline(
         "output_dir": output_dir,
         "total_pages": n_pages,
         "total_figures": 0,
+        "failed_page_numbers": [],
+        "content_cut": cuts,
+        "page_notes": [],
         "raster_time_seconds": 0.0,
         "figure_init_seconds": 0.0,
         "process_time_seconds": extract_time,

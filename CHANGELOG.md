@@ -19,6 +19,10 @@
 - **A short break of the model server costs no page.** Before a document ends, the pages with a broken connection are asked for again. For this, the server waits up to 60 seconds for the model server, also when a gateway in front of it answers 502, 503 or 504. A page that breaks the model server each time is still named in the answer. Pages that took too long are not asked for again.
 - **Half an answer is not taken for a whole one.** A model server that stops can end its answers in the middle with code 200 (vLLM: `finish_reason` = `abort`, or an `error` object in the stream). The page is asked for again, as after a broken connection. Before, the old pipeline could store the half text as the page.
 - **A lost sign in front of a number is named.** "σ ≤ 36 MPa" in the file and "σ 36 MPa" in the answer: `processing_log.missing_text` names the line, with `"numbers": [{"file": "≤ 36", "answer": "36"}]`. The text of the answer stays as it is. Before, such a line counted as complete. A sign can be lost when its font is not in the PDF: then the page picture has a gap.
+- **Five losses that only a sentence in the text named are now in `processing_log.content_cut` too:** `charts`, `chart_data`, `mail_body`, `attached_mails` and `tracked_changes`. The sentences stay in the text.
+- **`pipeline_mode=raw` gives `content_cut` and `page_notes` for text files, mails and workbooks.** Before, a cut table had only its sentence in the text.
+- **The line with the attachments of a mail is `**Attachments:** NAMES`.** Before, it had the words "content not converted" in brackets. They are not in the mail.
+- **The summary of a workbook without an answer of the model is only the list of its sheets.** The words "No summary was made." are gone; `doc_summary.mode_used` = `sheet_list` says it.
 - **Progress events have `pages_failed`**, the number of failed pages so far. `pages_done` still counts them.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.
 

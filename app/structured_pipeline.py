@@ -1007,7 +1007,8 @@ def _raw_deterministic(file_path, output_dir, config, input_class,
     if progress is not None:
         progress.emit(10, f"Reading {input_class} input...")
 
-    clean_markdown = extract_text(file_path, input_class, output_dir)
+    cuts: list[dict] = []
+    clean_markdown = extract_text(file_path, input_class, output_dir, cuts=cuts)
 
     with open(os.path.join(output_dir, "clean.md"), "w", encoding="utf-8") as f:
         f.write(clean_markdown)
@@ -1021,6 +1022,8 @@ def _raw_deterministic(file_path, output_dir, config, input_class,
         "total_time_seconds": round(time.time() - start_time, 2),
         "failed_pages": 0,
         "failed_page_numbers": [],
+        "content_cut": cuts,
+        "page_notes": [],
         "modality": "deterministic",
         "gates": gate_metrics([]),
     })
@@ -1084,7 +1087,8 @@ def _select_text_blocks(blocks, page_range):
 
 
 def _extract_text_pages(file_path, output_dir, config, input_class, client, progress,
-                        decode=None, doc_id=None, pagination: dict | None = None, kept=None):
+                        decode=None, doc_id=None, pagination: dict | None = None, kept=None,
+                        cuts: list | None = None):
     """Text modality: deterministic extractor -> paginate -> per-page model call.
 
     Honors config.page_range (1-indexed inclusive) exactly like the image
@@ -1098,7 +1102,7 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
     if progress is not None:
         progress.emit(5, f"Reading {input_class} input...")
 
-    text = extract_text(file_path, input_class, output_dir)
+    text = extract_text(file_path, input_class, output_dir, cuts=cuts)
     from .contract import V05_TEXT_PAGE_MAX_TOKENS
     from .structured_page import DecodePolicy as _DecodePolicy
     text_v05 = is_v05((decode or _DecodePolicy.from_env()).contract)
@@ -1291,7 +1295,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         trace.phase("transcribe_start")
         page_results, total_pages, _ = _extract_text_pages(
             file_path, output_dir, config, input_class, client, progress, decode, doc_id,
-            pagination=text_pagination, kept=kept,
+            pagination=text_pagination, kept=kept, cuts=cuts,
         )
         trace.mark_pages_done(len(page_results))
         trace.phase("transcribe_done")
@@ -2026,15 +2030,18 @@ def _changes_and_comments(file_path, output_dir, page_results) -> tuple[list[dic
         return [], [{"sheet": None, "what": "changes_and_comments", "kept": 0, "total": 1}]
     pages = [pr["page"] for pr in page_results]
     chunks = []
+    cuts = []
     if changed:
+        accepted = rasterizer.changes_were_accepted(output_dir)
         how = ("The text here is the text after the changes. Deleted text is left out."
-               if rasterizer.changes_were_accepted(output_dir) else
+               if accepted else
                "Deleted and new text can stand side by side here: check each number in the original file.")
         chunks.append((min(pages), "Tracked changes", f"This file has tracked changes. {how}"))
+        cuts.append({"sheet": None, "what": "tracked_changes", "kept": 0 if accepted else 1, "total": 1})
     if comments:
         chunks.append((max(pages), "Comments", "\n\n".join(comments)))
     return [{"chunk_id": f"p{n}_{title.split()[0].lower()}", "pages": [n], "page": n, "title": title,
-             "content": text, "keywords": [], "section_type": "other"} for n, title, text in chunks], []
+             "content": text, "keywords": [], "section_type": "other"} for n, title, text in chunks], cuts
 
 
 def _insert_chunk(chunks: list[dict], chunk: dict) -> None:

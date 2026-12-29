@@ -283,10 +283,12 @@ def read_csv(path: str):
     return Sheet(None, cut=cut, rows=[rows[r][:len(kept_cols)] + [""] * (len(kept_cols) - len(rows[r])) for r in kept_rows])
 
 
-def extract_csv(path: str) -> str:
+def extract_csv(path: str, cuts: list | None = None) -> str:
     """Render a CSV as a single GFM markdown table."""
     from .spreadsheet_extract import cut_text, markdown_table
     sheet = read_csv(path)
+    if cuts is not None:
+        cuts.extend({"sheet": sheet.name, **c} for c in sheet.cut)
     return "\n\n".join([*cut_text(sheet), markdown_table(sheet.rows)]).strip()
 
 
@@ -311,7 +313,7 @@ def _format_email_preamble(
         lines.append(f"**Date:** {date}")
     if attachments:
         # The reader must see that their text is not here.
-        lines.append(f"**Attachments (content not converted):** {', '.join(attachments)}")
+        lines.append(f"**Attachments:** {', '.join(attachments)}")
     return "\n".join(lines)
 
 
@@ -330,6 +332,20 @@ def _attached_mail(text: str) -> str:
 
 def _mail_not_converted(name: str) -> str:
     return f"**Attached mail (content not converted):** {name}"
+
+
+def _mail_losses() -> dict:
+    return {"mail_body": 0, "attached_total": 0, "attached_kept": 0}
+
+
+def _record_mail_cuts(cuts: list | None, losses: dict) -> None:
+    if cuts is None:
+        return
+    if losses["mail_body"]:
+        cuts.append({"sheet": None, "what": "mail_body", "kept": 0, "total": losses["mail_body"]})
+    if losses["attached_total"] != losses["attached_kept"]:
+        cuts.append({"sheet": None, "what": "attached_mails", "kept": losses["attached_kept"],
+                     "total": losses["attached_total"]})
 
 
 def _words(text: str) -> set[str]:
@@ -385,25 +401,28 @@ def _as_markdown(texts: list[tuple[str, bool]]) -> str:
 
 
 def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: list[str],
-               choices: int = 0) -> list[tuple[str, bool]]:
+               choices: int = 0, losses: dict | None = None) -> list[tuple[str, bool]]:
     """The texts of a part as (text, is it HTML). Adds the attachments to `names`
     and `mails`, and the version of a text that is not taken to `others`.
     `choices` counts the alternatives around this part: each compares all the text
     inside it, so after some of them all versions are kept without a choice."""
+    losses = losses if losses is not None else _mail_losses()
     kind, name = part.get_content_type(), part.get_filename()
     if kind in ("message/rfc822", "message/global"):
         inner = part.get_payload(0) if part.is_multipart() else None
+        losses["attached_total"] += 1
         if inner is None or depth >= MAX_MAIL_DEPTH:
             title = (_header(inner, "subject") if inner is not None else None) or name or "mail without a subject"
             mails.append(_mail_not_converted(title))
         else:
-            mails.append(_attached_mail(_convert_mail(inner, depth + 1)))
+            losses["attached_kept"] += 1
+            mails.append(_attached_mail(_convert_mail(inner, depth + 1, losses)))
         return []
     if part.is_multipart() and part.get_content_maintype() == "message":     # why a mail came back
         return [("\n\n".join(decode_bytes(p.as_bytes()).strip() for p in part.get_payload()), False)]
     if part.is_multipart():
         choice = kind == "multipart/alternative" and choices < MAX_MAIL_DEPTH
-        branches = [_walk_mail(p, depth, names, mails, others, choices + choice) for p in part.iter_parts()]
+        branches = [_walk_mail(p, depth, names, mails, others, choices + choice, losses) for p in part.iter_parts()]
         if not choice:
             return [text for branch in branches for text in branch]
         branches = [b for b in branches if any(text.strip() for text, _ in b)]
@@ -437,11 +456,12 @@ def _header(msg, name: str) -> str | None:
     return value if set(re.findall(r"\w+", line)) <= set(re.findall(r"\w+", value)) and value else line
 
 
-def _convert_mail(msg, depth: int) -> str:
+def _convert_mail(msg, depth: int, losses: dict | None = None) -> str:
+    losses = losses if losses is not None else _mail_losses()
     names: list[str] = []
     mails: list[str] = []
     others: list[str] = []
-    texts = _walk_mail(msg, depth, names, mails, others)
+    texts = _walk_mail(msg, depth, names, mails, others, losses=losses)
     body = _with_other_text(_as_markdown(texts), others)
     preamble = _format_email_preamble(
         *(_header(msg, name) for name in ("subject", "from", "to", "cc", "date")),
@@ -450,25 +470,32 @@ def _convert_mail(msg, depth: int) -> str:
     return _mail_text(preamble, body, mails)
 
 
-def extract_eml(path: str) -> str:
+def extract_eml(path: str, cuts: list | None = None) -> str:
     """Parse an .eml MIME message into a markdown preamble + body."""
     check_text_size(path)
     from email import policy
     from email.parser import BytesParser
 
+    losses = _mail_losses()
     with the_file_is_the_cause(MAIL_NOT_OPENED), open(path, "rb") as f:
-        return _convert_mail(BytesParser(policy=policy.default).parse(f), 0)
+        text = _convert_mail(BytesParser(policy=policy.default).parse(f), 0, losses)
+    _record_mail_cuts(cuts, losses)
+    return text
 
 
-def extract_msg(path: str) -> str:
+def extract_msg(path: str, cuts: list | None = None) -> str:
     """Parse a .msg Outlook message into a markdown preamble + body."""
     check_text_size(path)
     from .msg_extract import read_msg
 
-    return _outlook_text(read_msg(path))
+    losses = _mail_losses()
+    text = _outlook_text(read_msg(path), losses)
+    _record_mail_cuts(cuts, losses)
+    return text
 
 
-def _outlook_text(fields: dict) -> str:
+def _outlook_text(fields: dict, losses: dict | None = None) -> str:
+    losses = losses if losses is not None else _mail_losses()
     recipients_to = fields["to"]
     if not recipients_to and fields["recipients"]:
         recipients_to = ", ".join(
@@ -485,6 +512,7 @@ def _outlook_text(fields: dict) -> str:
     body = _with_other_text(versions[0], versions[1:]) if versions else ""
     if not body and fields["body_unread"]:
         body = BODY_NOT_CONVERTED
+        losses["mail_body"] += 1
     preamble = _format_email_preamble(
         fields["subject"],
         fields["sender"],
@@ -493,11 +521,18 @@ def _outlook_text(fields: dict) -> str:
         fields["sent_date"],
         fields["attachments"],
     )
-    return _mail_text(preamble, body, [
-        _mail_not_converted(m) if isinstance(m, str) else _attached_mail(_outlook_text(m)) for m in fields["mails"]])
+    attached = []
+    for mail in fields["mails"]:
+        losses["attached_total"] += 1
+        if isinstance(mail, str):
+            attached.append(_mail_not_converted(mail))
+        else:
+            losses["attached_kept"] += 1
+            attached.append(_attached_mail(_outlook_text(mail, losses)))
+    return _mail_text(preamble, body, attached)
 
 
-def extract_text(path: str, file_type: str, output_dir: str) -> str:
+def extract_text(path: str, file_type: str, output_dir: str, cuts: list | None = None) -> str:
     """Dispatch to the right extractor for text/csv inputs.
 
     `file_type` is accepted for caller compatibility but dispatch is by
@@ -505,7 +540,7 @@ def extract_text(path: str, file_type: str, output_dir: str) -> str:
     """
     ext = os.path.splitext(path)[1].lower()
     if ext == ".csv":
-        return extract_csv(path)
+        return extract_csv(path, cuts=cuts)
     if ext == ".txt":
         return extract_txt(path)
     if ext == ".md":
@@ -515,10 +550,10 @@ def extract_text(path: str, file_type: str, output_dir: str) -> str:
     if ext in {".html", ".htm"}:
         return extract_html(path)
     if ext == ".eml":
-        return extract_eml(path)
+        return extract_eml(path, cuts=cuts)
     if ext == ".msg":
-        return extract_msg(path)
+        return extract_msg(path, cuts=cuts)
     if ext in {".xlsx", ".xlsm", ".xls", ".ods"}:
         from .spreadsheet_extract import extract_spreadsheet
-        return extract_spreadsheet(path, output_dir)
+        return extract_spreadsheet(path, output_dir, cuts=cuts)
     raise ValueError(f"extract_text: unsupported extension {ext}")

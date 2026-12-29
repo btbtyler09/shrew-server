@@ -943,7 +943,7 @@ Notes on the shape:
   changes, and a line on the first page says that the file has them. Comments
   stand after the last page, in a chunk with the title "Comments".
 - **Mails** (eml, msg): the text of the mail, then the mails that are attached to
-  it. Other attachments are only named ("content not converted"). A body that
+  it. Other attachments are only named (`**Attachments:**`): their content is not converted. A body that
   cannot be read has a line that says so.
 - **Workbooks and CSV** (xlsx, xlsm, xls, ods, csv): pages and tables come
   straight from the cells (`"source": "cells"`). A page is a block of whole
@@ -976,7 +976,14 @@ Notes on the shape:
   cannot be read), `pages` (of a TIFF, limit `IMAGE_MAX_FRAMES`, 500), `formula_values`, `pivot_data` (pivot tables whose hidden
   copy of data is in no sheet), `text_boxes`,
   `speaker_notes` of a presentation, or `changes_and_comments` of a Word file
-  (they cannot be read). The text of the sheet has the same information.
+  (they cannot be read). Five more are also named by a sentence in the text:
+  `charts` (charts of a sheet that cannot be read), `chart_data` (charts with too
+  much data to repeat), `mail_body` (mails whose text cannot be read; an attached
+  mail counts too), `attached_mails` (attached mails that are only named), and
+  `tracked_changes` of a Word or OpenDocument file: `kept` is 0 when the deleted
+  text is left out, and 1 when deleted and new text can stand side by side.
+  `content_cut`, `page_notes` and `failed_page_numbers` are the same in the last
+  event of `/v1/convert/stream` and with `pipeline_mode=raw`.
 - `server_version`, `model` and `contract` at the top level name what made the
   answer.
 - `processing_log.fidelity` (born-digital PDFs and office docs only) is a
