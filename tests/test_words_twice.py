@@ -1,4 +1,6 @@
 """A line that has the same words twice, and an answer that has them once: a column of the table is lost."""
+import time
+
 import pytest
 
 from app import coverage
@@ -34,6 +36,33 @@ def test_the_heads_that_are_lost_are_named():
 ])
 def test_what_is_named(line, answer, entry):
     assert named(line, answer) == [entry]
+
+
+@pytest.mark.parametrize("line, answer, entry", [
+    ("Pump 0.0 1.2 0.0 0.0", "Pump 0.0 1.2 0.0", {"file": "0.0 (3 times)", "answer": "0.0 (2 times)"}),
+    ("Price 1,250 and 1,250 net", "Price 1,250 and net", twice("1,250")),
+    ("Bolt 12-3 or 12-3 long", "Bolt 12-3 or long", twice("12-3")),
+])
+def test_a_number_is_named_as_it_is_printed(line, answer, entry):
+    assert coverage.PageIndex(answer).fewer_times(line) == [entry]
+
+
+@pytest.mark.parametrize("line, answer", [
+    ("Price 1,250 and 1,250 net", "Price 1250 and 1,250 net"), ("Bolt 12-3 or 12-3 long", "Bolt 12\u20133 or 12-3 long"),
+    ("Price 1,250 and 1,250 net", "Price 1 250 and 1 250 net")])
+def test_the_same_number_in_another_form_is_not_named(line, answer):
+    assert coverage.PageIndex(answer).fewer_times(line) == []
+
+
+def test_a_very_large_page_ends_in_a_short_time_and_says_so(caplog):
+    """5,000 lines with a word twice, and an answer of 60,000 words."""
+    lines = [f"Row {i} Min Max Unit{i} Min Max" for i in range(5000)]
+    index = coverage.PageIndex("\n".join(f"Row {i} Min Max Unit{i} Min and more words of the page" for i in range(5000)))
+    start = time.monotonic()
+    with caplog.at_level("INFO"):
+        found = [index.fewer_times(line) for line in lines]
+    assert time.monotonic() - start < 12
+    assert found[0] and found[-1] == [] and len([r for r in caplog.records if "very large" in r.message]) == 1
 
 
 def test_a_number_that_is_lost_from_a_row_is_named_with_its_line():

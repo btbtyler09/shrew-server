@@ -19,6 +19,7 @@ from __future__ import annotations
 import bisect
 import html
 import itertools
+import logging
 import re
 import unicodedata
 from collections import Counter
@@ -28,6 +29,8 @@ from dataclasses import dataclass, field
 from . import changed_numbers, lost_signs
 from .contract import envelope
 
+logger = logging.getLogger(__name__)
+
 PRESENT, MISSING, DOUBTFUL = "present", "missing", "doubtful"
 
 _LINK_TARGET = re.compile(r"\]\(\s*[^)\s]*(?:\s+\"[^\"]*\")?\)")
@@ -35,10 +38,12 @@ _TAG = re.compile(r"</?[A-Za-z][^<>]{0,1000}>")
 _BREAK = re.compile(r"<br\s*/?>", re.I)              # in a cell of a Markdown table
 _CODE_MARK = re.compile(r"\s*(?:```+|~~~+)[^`]*$")
 _WORD = re.compile(r"[^\W_]+")
+_AS_PRINTED = re.compile(r"\d+(?:[.,:/\-\u2010-\u2013\u2212]\d+)+(?![^\W_])|[^\W_]+")       # "0.0", "1,250" and "12-3" are one piece
 _MIN_SAME_ORDER = 0.8       # share of the word triples of a line that make it "present"
 _MAX_CLOSE = 0.75           # share of the words that a lost sentence has close together
 _TABLE = re.compile(r"<table.*?</table>", re.I | re.S)
 _LONG_NUMBER = 4            # digits: shorter numbers stand on a page by chance
+_MAX_STEPS = 5_000_000      # words of the answer that are looked at for the lines of one page (about 4 s)
 _MAX_FEWER = 50             # words of one line that are named because the page has them fewer times
 _MIN_JOINED = 8             # letters: shorter lines are only compared word by word
 
@@ -81,13 +86,23 @@ def _greek_by_name(word: str) -> str:
 
 
 def words(text: str) -> list[str]:
+    found = _WORD.findall(_plain(text))
+    return ["epsilon" if word == "eps" else _greek_by_name(word) for word in found]
+
+
+def _pieces(text: str) -> list[str]:
+    """The words, and each number as one piece in one form: "1,250" and "1250", "12\u20133" and "12-3"."""
+    return [re.sub(r"[\u2010-\u2013\u2212]", "-", re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", piece)) if piece[0].isdigit() else _greek_by_name(piece)
+            for piece in _AS_PRINTED.findall(_plain(text))]
+
+
+def _plain(text: str) -> str:
     text = _MICROMETRE.sub("μm", text or "")
     text = _UPRIGHT.sub(lambda m: " " * m.string[max(0, m.start() - 1):m.start()].isalpha() + m[1], text)
     text = _ESCAPED.sub(r"\1", _LATEX.sub(lambda m: _LATEX_NAMES[m[1]], text or ""))
     text = _SUBSCRIPT.sub(r"\1", _WRITTEN_BREAK.sub(" ", text))
     text = _TAG.sub(" ", _LINK_TARGET.sub("] ", text))
-    found = _WORD.findall(unicodedata.normalize("NFKC", html.unescape(text)).casefold())
-    return ["epsilon" if word == "eps" else _greek_by_name(word) for word in found]
+    return unicodedata.normalize("NFKC", html.unescape(text)).casefold()
 
 
 def _open_brackets(text: str) -> str:
@@ -126,6 +141,10 @@ _NEGATIONS = frozenset("not no never without nor cannot none neither".split())
 _CUT_WORD = re.compile(r"([^\W\d_]+)[-\u00ad\u2010\u2011]\s*$")
 
 
+def _letters(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text)
+
+
 class PageIndex:
     def __init__(self, text: str, lines: Iterable[str] = (), once: str | None = None):
         """``lines``: the lines of the file, for the words that are cut at the end of a line.
@@ -138,8 +157,8 @@ class PageIndex:
         self.joined = "".join(found)
         self.triples = set(zip(found, found[1:], found[2:]))
         self.words = found
-        single = found if once is None else words(once)
-        self.single = single
+        self.single = _pieces(text if once is None else once)
+        self.steps = _MAX_STEPS
         self.table_words = set(words(" ".join(_TABLE.findall(text))))
 
     def state(self, line: str) -> str:
@@ -164,6 +183,7 @@ class PageIndex:
     def _place(self, parts: list[str], need: Counter) -> tuple[Counter, str]:
         """(how often each word stands there, the letters) for the place of the page that has the most words of the line. The
         whole page, when a word that the line has only once is not there: then the line has another order in the page."""
+        self.steps -= len(self.single)
         size, have, hit, best, start, end = len(parts) + max(3, len(parts) // 4), Counter(), 0, 0, 0, 0
         for i, word in enumerate(self.single):
             have[word] += 1
@@ -180,20 +200,22 @@ class PageIndex:
         times = Counter(there)
         if any(not times[word] for word in need):
             there, times = self.single, Counter(self.single)
-        return times, "".join(there)
+        return times, _letters("".join(there))
 
     def fewer_times(self, line: str) -> list[dict]:
         """The words that the line has more often than the page: "Jan Feb Mar" of the second year."""
-        parts = words(line)
+        parts = _pieces(line)
         need = Counter(parts)
-        if len(need) == len(parts) or f" {' '.join(parts)} " in self.spaced:
+        if len(need) == len(parts) or self.steps <= 0 or f" {' '.join(words(line))} " in self.spaced:
             return []
         times, piece = self._place(parts, need)
+        if self.steps <= 0:
+            logger.info("words that stand several times: not all lines of a very large page are compared")
         pairs = Counter(zip(parts, parts[1:]))
 
         def beside(places: list[tuple[str, str]]) -> bool:
             """Each place of the word stands in the page as one piece with the word on this side: "conv3 1", "conv3_1"."""
-            return bool(places) and all(piece.count(a + b) >= pairs[a, b] for a, b in places)
+            return bool(places) and all(piece.count(_letters(a + b)) >= pairs[a, b] for a, b in places)
         lost = {}
         for word in [w for w, n in need.items() if 0 < times[w] < n][:_MAX_FEWER]:
             at = [i for i, w in enumerate(parts) if w == word]
@@ -201,7 +223,7 @@ class PageIndex:
             if not (len(before) == len(at) and beside(before) or len(after) == len(at) and beside(after)):
                 lost[word] = need[word], times[word]
         # Words that stand side by side are one entry, as they are written in the line.
-        spans = [m.span() for m in _WORD.finditer(line)]
+        spans = [m.span() for m in _AS_PRINTED.finditer(line)]
         runs: list[list[int]] = []
         for i, word in enumerate(parts):
             if word in lost:
