@@ -889,6 +889,9 @@ Notes on the shape:
     **A lost sign** is named in the same way: `[{"file": "≤ 36", "answer": "36"}]`. This holds for ≤ ≥ < > ± ≈ in front of
     a number, Δ in front of a letter and Ω behind a number, when the same word or number stands beside it in the
     answer. A sign that stands alone, or in front of a letter ("σ ≤ x"), is not compared.
+    **A word that a line has more often than the answer** is named in the same way:
+    `[{"file": "Jan Feb Mar (2 times)", "answer": "Jan Feb Mar (1 time)"}]`. So a lost column of a table with two
+    years is seen. When the same line stands several times on the page and the answer has it fewer times, that is not named.
     **Not each change is found.** For the numbers, we
     took one decimal point out of good answers, 1,154 times: 957 were named. The number stood once on the page:
     567 of 567. The same number stood on the page again: 390 of 587, because the line is not always found as a

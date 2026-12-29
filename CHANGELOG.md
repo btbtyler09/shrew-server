@@ -23,6 +23,7 @@
 - **`pipeline_mode=raw` gives `content_cut` and `page_notes` for text files, mails and workbooks.** Before, a cut table had only its sentence in the text.
 - **The line with the attachments of a mail is `**Attachments:** NAMES`.** Before, it had the words "content not converted" in brackets. They are not in the mail.
 - **The summary of a workbook without an answer of the model is only the list of its sheets.** The words "No summary was made." are gone; `doc_summary.mode_used` = `sheet_list` says it.
+- **A word that a line has more often than the answer is named.** The heads of a table over two years have "Jan Feb Mar" twice; an answer that had them once counted as complete. `processing_log.missing_text` now names the line, with `"numbers": [{"file": "Jan Feb Mar (2 times)", "answer": "Jan Feb Mar (1 time)"}]`. The text of the answer stays as it is.
 - **A set check box or radio button without its mark in the answer is named.** The model writes the marks of some forms and leaves out those of others. `processing_log.missing_text` then has `"text": "☒ Seal is dry"` (a radio button: `◉`), with `"added": false`. The text of the answer stays as it is.
 - **Progress events have `pages_failed`**, the number of failed pages so far. `pages_done` still counts them.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.

@@ -39,6 +39,7 @@ _MIN_SAME_ORDER = 0.8       # share of the word triples of a line that make it "
 _MAX_CLOSE = 0.75           # share of the words that a lost sentence has close together
 _TABLE = re.compile(r"<table.*?</table>", re.I | re.S)
 _LONG_NUMBER = 4            # digits: shorter numbers stand on a page by chance
+_MAX_FEWER = 50             # words of one line that are named because the page has them fewer times
 _MIN_JOINED = 8             # letters: shorter lines are only compared word by word
 
 
@@ -126,8 +127,9 @@ _CUT_WORD = re.compile(r"([^\W\d_]+)[-\u00ad\u2010\u2011]\s*$")
 
 
 class PageIndex:
-    def __init__(self, text: str, lines: Iterable[str] = ()):
-        """``lines``: the lines of the file, for the words that are cut at the end of a line."""
+    def __init__(self, text: str, lines: Iterable[str] = (), once: str | None = None):
+        """``lines``: the lines of the file, for the words that are cut at the end of a line.
+        ``once``: the text, when ``text`` has it two times."""
         self.cut = {m[1].casefold() for line in lines if (m := _CUT_WORD.search(line))}
         found = words(text)
         self.starts = [0, *itertools.accumulate(map(len, found))]
@@ -136,6 +138,8 @@ class PageIndex:
         self.joined = "".join(found)
         self.triples = set(zip(found, found[1:], found[2:]))
         self.words = found
+        single = found if once is None else words(once)
+        self.single = single
         self.table_words = set(words(" ".join(_TABLE.findall(text))))
 
     def state(self, line: str) -> str:
@@ -156,6 +160,59 @@ class PageIndex:
         if triples and same >= _MIN_SAME_ORDER * len(triples) and self._has_numbers(parts) and self._has_negations(parts):
             return PRESENT
         return DOUBTFUL
+
+    def _place(self, parts: list[str], need: Counter) -> tuple[Counter, str]:
+        """(how often each word stands there, the letters) for the place of the page that has the most words of the line. The
+        whole page, when a word that the line has only once is not there: then the line has another order in the page."""
+        size, have, hit, best, start, end = len(parts) + max(3, len(parts) // 4), Counter(), 0, 0, 0, 0
+        for i, word in enumerate(self.single):
+            have[word] += 1
+            hit += have[word] <= need[word]
+            if i >= size:
+                old = self.single[i - size]
+                hit -= have[old] <= need[old]
+                have[old] -= 1
+            if hit > best:
+                best, start, end = hit, max(0, i + 1 - size), i + 1
+            elif hit == best and i == end:
+                end += 1
+        there = self.single[start:end]
+        times = Counter(there)
+        if any(not times[word] for word in need):
+            there, times = self.single, Counter(self.single)
+        return times, "".join(there)
+
+    def fewer_times(self, line: str) -> list[dict]:
+        """The words that the line has more often than the page: "Jan Feb Mar" of the second year."""
+        parts = words(line)
+        need = Counter(parts)
+        if len(need) == len(parts) or f" {' '.join(parts)} " in self.spaced:
+            return []
+        times, piece = self._place(parts, need)
+        pairs = Counter(zip(parts, parts[1:]))
+
+        def beside(places: list[tuple[str, str]]) -> bool:
+            """Each place of the word stands in the page as one piece with the word on this side: "conv3 1", "conv3_1"."""
+            return bool(places) and all(piece.count(a + b) >= pairs[a, b] for a, b in places)
+        lost = {}
+        for word in [w for w, n in need.items() if 0 < times[w] < n][:_MAX_FEWER]:
+            at = [i for i, w in enumerate(parts) if w == word]
+            before, after = [(parts[i - 1], word) for i in at if i], [(word, parts[i + 1]) for i in at if i + 1 < len(parts)]
+            if not (len(before) == len(at) and beside(before) or len(after) == len(at) and beside(after)):
+                lost[word] = need[word], times[word]
+        # Words that stand side by side are one entry, as they are written in the line.
+        spans = [m.span() for m in _WORD.finditer(line)]
+        runs: list[list[int]] = []
+        for i, word in enumerate(parts):
+            if word in lost:
+                same = runs and runs[-1][-1] == i - 1 and lost[parts[i - 1]] == lost[word] and word not in (parts[k] for k in runs[-1])
+                runs[-1].append(i) if same else runs.append([i])
+        found = {}
+        for run in runs:
+            text = line[spans[run[0]][0]:spans[run[-1]][1]] if len(spans) == len(parts) else " ".join(parts[k] for k in run)
+            file, page = ("1 time" if n == 1 else f"{n} times" for n in lost[parts[run[0]]])
+            found.setdefault(" ".join(parts[k] for k in run), {"file": f"{text} ({file})", "answer": f"{text} ({page})"})
+        return list(found.values())
 
     def has_lost(self, value: str) -> bool:
         """The value of a form field is not on the page. The file has it exactly, so one number or one short word is a proof."""
@@ -419,7 +476,7 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
     # A second time with the words in brackets, for a text such as <tool_call>. The
     # markup of a table is no text: "Table 4" must not be found in it.
     opened = _open_brackets(_TABLE.sub(lambda m: _TAG.sub(" ", m[0]), answer))
-    index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer, [line["text"] for line in lines])
+    index = PageIndex(f"{answer}\n{opened}" if _TAG.search(answer) else answer, [line["text"] for line in lines], opened)
     boxes = [box for box in (envelope(f.get("bbox")) for f in data.get("figures") or []) if box]
     found, labels, seen, size, gone, written, signs = [], [], set(), 0, 0, None, None
     in_table, lost_rows, sentences = set(), {}, _sentences(lines)
@@ -457,6 +514,8 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         if state == PRESENT and not inside and lost_signs.may_have(text):
             signs = signs or lost_signs.Signs(answer)
             numbers = numbers + signs.lost(text)
+        if state == PRESENT and not inside:
+            numbers = numbers + index.fewer_times(compare)
         elif state == DOUBTFUL and not inside and not index.has_units(compare):
             written = written or changed_numbers.Page(answer)
             numbers = written.changed_units(compare, _UNITS)
