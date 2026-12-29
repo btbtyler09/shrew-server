@@ -1449,7 +1449,7 @@ def _box_labels(boxes: list[dict], chars: list[tuple], share, size: tuple[float,
             seen.append({**box, "at": (left, top, right, bottom)})
     if not any(box["on"] for box in seen):
         return []
-    places = [(left, (top + bottom) / 2, right, char) for *at, char in chars for left, top, right, bottom in [shown(*at)]]
+    places = [(left, (top + bottom) / 2, right, char, line) for *at, char, line in chars for left, top, right, bottom in [shown(*at)]]
     return set_boxes.labels(places, seen)
 
 
@@ -1841,7 +1841,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                                     x0, x1, y0, y1 = (c_double() for _ in range(4))
                                     raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
                                     space = " " if current and not current[-1][1].strip() else ""
-                                    signs.append((x0.value, y0.value, x1.value, y1.value, space + char))
+                                    signs.append((x0.value, y0.value, x1.value, y1.value, space + char, len(lines)))
                             current.append((index, char))
                             continue
                         if first is not None:

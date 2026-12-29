@@ -859,8 +859,10 @@ Notes on the shape:
     answer, is in `missing_text` with `"added": false`: `{"page": 1, "text": "☒ Seal is dry",
     "added": false, "numbers": [{"file": "☒ Seal is dry", "answer": "Seal is dry"}]}`.
     A radio button has the sign `◉`. When boxes stand in columns far from the text, the
-    entry shows them in their order: `Is the pit dry? ☐ ☒`. A box without text beside it
-    is only `☒`. Nothing is added to the text. This holds for the form fields of a PDF:
+    entry shows them in their order: `Is the pit dry? ☐ ☒`. An empty mark at a set box,
+    or a mark at another box, is named too. A box without text beside it is only `☒`: text
+    above or below a box is not taken as its label, and of a label over two lines only the
+    first line is named. Nothing is added to the text. This holds for the form fields of a PDF:
     boxes in a scan, or drawn as lines, are not found. A box that is set but has no
     drawing of its own in the file can look empty on the picture; it is named too.
     A field with no drawing of its own, on a page that a program cut out of its form, is

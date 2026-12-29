@@ -1157,8 +1157,8 @@ def _cell_pages(file_path, output_dir, config, input_class, client, progress,
     """A workbook or a CSV: pages straight from the cells.
 
     The model is asked once, for the summary and the metadata, on a short
-    extract. When that call fails, no cell is touched: the summary is a list of
-    the sheets that says that it is not by the model.
+    extract. When that call fails, no cell is touched: the summary is the list of
+    the sheets, and the report has ``mode_used`` = ``sheet_list``.
 
     Returns (page results, total pages, summary, summary report, workbook report,
     cuts).

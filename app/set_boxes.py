@@ -13,6 +13,7 @@ import unicodedata
 
 EMPTY, CHECKED, CHOSEN = "☐", "☒", "◉"
 _MOST = 1000            # boxes of one page that get a label
+_MOST_PLACES = 5000     # places of one label in the answer
 _NEAR = 25.0            # points between a box and its label
 _ROW = 6.0              # points between the middles of the boxes of one line
 _GAP = 15.0             # points: a wider gap ends the label
@@ -20,29 +21,40 @@ _GAP = 15.0             # points: a wider gap ends the label
 # --- the page ----------------------------------------------------------------------------------------------------
 
 
-def labels(chars: list[tuple[float, float, float, str]], boxes: list[dict]) -> list[dict]:
-    """``chars``: (left, middle of its height, right, character) in points of the page as it is shown, y downwards.
+def labels(chars: list[tuple[float, float, float, str, int]], boxes: list[dict]) -> list[dict]:
+    """``chars``: (left, middle of its height, right, character, number of its line) in points of the page as it is shown, y downwards.
     A character after a space has it in front: " a".
-    ``boxes``: {"at": (left, top, right, bottom), "on", "radio"}. Returns {"on", "radio", "label", "row", "marks"} for
+    ``boxes``: {"at": (left, top, right, bottom), "on", "radio"}. Returns {"on", "radio", "label", "row", "marks", "line"} for
     each box in reading order. "row": the text at the left end of the line when it is not the label, "Is the pit dry?"
     for "Yes". "marks": the boxes of the line as they are set, for boxes in columns far from the text."""
     boxes = sorted(boxes[:_MOST], key=lambda b: b["at"][1] + b["at"][3])
     chars = sorted((c for c in chars if c[3].strip()), key=lambda c: c[1])
+    of_line: dict[int, list] = {}
+    for char in sorted(chars):
+        of_line.setdefault(char[4], []).append(char)
     heights, middles = [c[1] for c in chars], [(b["at"][1] + b["at"][3]) / 2 for b in boxes]
     found = []
     for box, middle in zip(boxes, middles):
         left, top, right, bottom = box["at"]
         near = min(max(4.0, (bottom - top) / 2), 8.0)
-        line = sorted(chars[bisect.bisect_left(heights, middle - near):bisect.bisect_right(heights, middle + near)])
+        window = chars[bisect.bisect_left(heights, middle - near):bisect.bisect_right(heights, middle + near)]
+
+        def nearest(fits, gap) -> list:
+            """The characters that fit, of the line of text that is the nearest to the box."""
+            here = [c for c in window if fits(c)]
+            if not here:
+                return []
+            line = min(here, key=lambda c: gap(c) + 3 * abs(c[1] - middle))[4]
+            return [c for c in of_line[line] if fits(c) and abs(c[1] - middle) <= near + 6]
         beside = [b for b in boxes[bisect.bisect_left(middles, middle - near):bisect.bisect_right(middles, middle + near)]]
         starts, ends = sorted(b["at"][0] for b in beside), sorted(b["at"][2] for b in beside)
         after, before = bisect.bisect_right(starts, left), bisect.bisect_left(ends, right) - 1
         stop = starts[after] if after < len(starts) else float("inf")
         start = ends[before] if before >= 0 else float("-inf")
-        behind = _run([c for c in line if right - 1 <= c[0] and c[2] <= stop + 1])
-        ahead = _run([c for c in line if start - 1 <= c[0] and c[2] <= left + 1], backwards=True)
-        far = _run([c for c in line if c[0] < min(starts)], limit=3 * _GAP)
-        if behind and re.fullmatch(r"\(?(\d{1,3}[a-z]?|[a-z]|[ivx]{1,4})[.)]?|\W+", "".join(c[3] for c in ahead), re.I):
+        behind = _run(nearest(lambda c: right - 1 <= c[0] and c[2] <= stop + 1, lambda c: c[0] - right))
+        ahead = _run(nearest(lambda c: start - 1 <= c[0] and c[2] <= left + 1, lambda c: left - c[2]), backwards=True)
+        far = _run(nearest(lambda c: c[0] < starts[0], lambda c: c[0] / 100), limit=3 * _GAP)
+        if behind and re.fullmatch(r"\(?(\d{1,3}[a-z]?|[a-z]|[ivx]{1,4})[.)]?|\W+", "".join(c[3] for c in ahead).strip(), re.I):
             ahead = []                                  # "3. [x] Seal is dry"
         found.append((box, sorted(beside, key=lambda b: b["at"][0]), (behind, behind[0][0] - right if behind else None),
                       (ahead, left - ahead[-1][2] if ahead else None), far))
@@ -68,7 +80,7 @@ def labels(chars: list[tuple[float, float, float, str]], boxes: list[dict]) -> l
         elif not label and row:
             marks = " ".join(EMPTY if not b["on"] else CHOSEN if b["radio"] else CHECKED for b in beside)
         out.append((row_no, box["at"][0], {"on": box["on"], "radio": box["radio"], "label": label,
-                                           "row": "" if row == label else row, "marks": marks}))
+                                           "row": "" if row == label else row, "marks": marks, "line": row_no}))
     return [box for *_, box in sorted(out, key=lambda b: b[:2])]
 
 
@@ -86,7 +98,7 @@ def _run(chars: list, backwards: bool = False, limit: float = _GAP) -> list:
 
 
 def _text(run: list) -> str:
-    text = "".join(char for *_, char in run)[:300]
+    text = "".join(c[3] for c in run)[:300]
     return " ".join(re.sub(r"[.\u2026_\s]{4,}", " ", text).strip(" .:_").split()) if re.search(r"\w", text) else ""
 
 
@@ -100,6 +112,8 @@ _LATEX = {**dict.fromkeys(("boxtimes", "checkmark", "CheckedBox", "XBox", "odot"
           **dict.fromkeys(("blacksquare", "bullet", "times"), _W), **dict.fromkeys(("square", "Box", "Square", "bigcirc"), _E)}
 _COMMAND = re.compile(r"\\([A-Za-z]+)")
 _BRACKETS = re.compile(r"\[ ?([xX\ue001\ue002]) ?\]|\( ?([xX\ue001\ue002]) ?\)|(\[ {0,3}\]|\( {0,3}\))")
+_CHECKED = re.compile(r"(?<![\w-])checked(?!\s*=\s*[\"']?false)", re.I)
+_NUMBER = re.compile(r"\d{1,3}|[a-wyz]|[ivx]{2,4}")
 _INPUT = re.compile(r"<input\b([^<>]{0,300})>", re.I)
 _NEW_LINE = re.compile(r"</?(?:tr|p|br|li|div|table|thead|tbody|h\d)\b[^<>]{0,300}>", re.I)
 _TAG = re.compile(r"</?[A-Za-z][^<>]{0,300}>")
@@ -109,7 +123,7 @@ _TOKEN = re.compile(r"[\ue001-\ue003]|\n|[^\W_]+")
 def _tokens(text: str) -> list[str]:
     """Words, marks and ends of lines."""
     text = re.sub("[\ue001-\ue003]", "", html.unescape(text))
-    text = _INPUT.sub(lambda m: f" {_S if re.search('checked', m[1], re.I) else _E} ", text)
+    text = _INPUT.sub(lambda m: f" {_S if _CHECKED.search(m[1]) else _E} ", text)
     text = _TAG.sub(" ", _NEW_LINE.sub("\n", text)).translate(_SIGNS)
     text = _COMMAND.sub(lambda m: f" {_LATEX.get(m[1], '')} ", re.sub(r"\\([\[\]()])", r"\1", text))
     text = _BRACKETS.sub(lambda m: f" {_E if m[3] else _S} ", text)
@@ -139,36 +153,56 @@ class _Answer:
             at += len(word)
         self.joined = "".join(parts)
 
-    def states(self, label: str) -> list[str | None]:
-        """For each place of the label: a mark (_S), an empty box (_E), or nothing beside it (None)."""
-        label = "".join(t for t in _tokens(label) if t not in (_S, _W, _E, "\n"))
+        self.taken = bytearray(len(self.joined))        # the letters that belong to a longer label
+
+    def places(self, label: str) -> list[tuple[int, int]]:
+        """The first and the last word of each place of the label. Ask for the longer labels first: "No" does not stand in "No answer"."""
+        label = "".join(_words(label))
         out, at = [], self.joined.find(label) if label else -1
-        while at >= 0 and len(out) < 2000:
-            first, last = self.starts.get(at), self.ends.get(at + len(label))
-            if first is not None and last is not None:
-                out.append(self._beside(first, last))
+        while at >= 0 and len(out) < _MOST_PLACES:
+            first, last, end = self.starts.get(at), self.ends.get(at + len(label)), at + len(label)
+            if first is not None and last is not None and not (self.taken[at] and self.taken[end - 1]):
+                out.append((first, last))
+                self.taken[at:end] = b"\1" * len(label)
+                at = end - 1
             at = self.joined.find(label, at + 1)
         return out
 
-    def _beside(self, first: int, last: int) -> str | None:
+    def state(self, first: int, last: int) -> str | None:
+        """A mark (_S), an empty box (_E), or nothing (None) beside these words."""
         def sign(i: int, line: int) -> str | None:
-            """The mark at this place, in the same line or in a line of its own."""
+            """The mark at this place, in the same line or in a line that has only marks."""
             if not 0 <= i < len(self.words):
                 return None
-            start, end = self.lines[self.line_of[i]]
-            word = self.words[i]
-            if self.line_of[i] != line and (start != end or word == "x"):
-                return None
+            word, here = self.words[i], self.line_of[i]
+            if here != line:
+                marks = self.words[self.lines[here][0]:self.lines[here][1] + 1]
+                return None if set(marks) - {_S, _W, _E} else _E if set(marks) == {_E} else _S
             return _S if word in (_S, _W, "x") else _E if word == _E else None
 
-        before, after = sign(first - 1, self.line_of[first]), sign(last + 1, self.line_of[last])
-        start, end = self.lines[self.line_of[first]]
-        begins, ends = self.words[start] in (_S, _W, _E), self.words[self.lines[self.line_of[last]][1]] in (_S, _W, _E)
-        if after == _E and last + 2 <= self.lines[self.line_of[last]][1] and sign(last + 2, self.line_of[last]) == _S:
-            after = _S                                  # two columns, the second one is set
+        top, bottom = self.line_of[first], self.line_of[last]
+        before, after = sign(first - 1, top), sign(last + 1, bottom)
+        if before is None and first and self.line_of[first - 1] == top and _NUMBER.fullmatch(self.words[first - 1]):
+            before = sign(first - 2, top)               # "[x] 3. Seal is dry"
+        begins, ends = self.words[self.lines[top][0]] in (_S, _W, _E), self.words[self.lines[bottom][1]] in (_S, _W, _E)
         if begins and ends:
             return _S if _S in (before, after) else before or after
         return after or before if ends else before or after
+
+    def run(self, first: int, last: int) -> list[str]:
+        """The marks behind these words in the same line, or in front of them."""
+        def marks(i: int, step: int, end: int) -> list[str]:
+            out = []
+            while i != end + step and (word := self.words[i]) in (_S, _W, _E, "x"):
+                out.append(_E if word == _E else _S)
+                i += step
+            return out[::step]
+        return (marks(last + 1, 1, self.lines[self.line_of[last]][1])
+                or marks(first - 1, -1, self.lines[self.line_of[first]][0]))
+
+
+def _words(label: str) -> list[str]:
+    return [t for t in _tokens(label) if t not in (_S, _W, _E, "\n")]
 
 
 def lost(boxes: list[dict], answer: str) -> list[dict]:
@@ -176,34 +210,55 @@ def lost(boxes: list[dict], answer: str) -> list[dict]:
     not in the answer. No "numbers" when the label is not in the answer too."""
     if not any(box["on"] for box in boxes):
         return []
-    page, all_set = _Answer(answer), sum(box["on"] for box in boxes)
-    enough = page.marks >= all_set                      # the marks can stand at another place than beside the labels
-    same: dict[str, list[int]] = {}
-    for i, box in enumerate(boxes):
-        same.setdefault(box["label"] or box["row"], []).append(i)
+    page, groups = _Answer(answer), {}
+    for i, box in enumerate(boxes):                     # boxes in columns far from their text: the text has all of them
+        far = not box["label"] and bool(box["row"])
+        groups.setdefault((box["row"] if far else box["label"], far), []).append(i)
+    places = {key: page.places(key[0]) for key in sorted(groups, key=lambda key: -len("".join(_words(key[0]))))}
+    states = {key: [page.state(*place) for place in places[key]] for key in groups if not key[1]}
+    # Marks that stand at no label: the model can have put a mark at another place.
+    spare = page.marks - sum(state.count(_S) for state in states.values())
     out: dict[int, dict] = {}
-    for label, group in same.items():
-        wanted = [i for i in group if boxes[i]["on"]]
-        if not wanted or not label:
+    for (label, far), group in groups.items():
+        if not label or not far:
             continue
-        rows = not boxes[wanted[0]]["label"]            # the boxes of one line, far from its text
-        states = page.states(label)
-        if len(states) == len(group) and not rows:
-            pairs = [(i, state) for i, state in zip(group, states) if boxes[i]["on"] and state != _S]
-            known = True
-        else:
-            missing = len({boxes[i]["marks"] for i in wanted} if rows else wanted) - states.count(_S)
-            state = _E if states and None not in states else None
-            pairs, known = [(i, state) for i in wanted[:max(0, missing)]], len(group) == 1 or missing >= len(wanted)
-        for i, state in pairs:
-            if state is None and enough:
+        lines: dict = {}
+        for i in group:
+            lines.setdefault(boxes[i].get("line"), []).append(i)
+        runs = [page.run(*place) for place in places[label, far]]
+        spare -= sum(run.count(_S) for run in runs)
+        for n, line in enumerate(lines.values()):
+            wanted = [mark != EMPTY for mark in boxes[line[0]]["marks"].split()]
+            mine = [runs[n]] if len(runs) == len(lines) else runs
+            if not any(wanted) or any([mark == _S for mark in run] == wanted or len(run) != len(wanted) and run.count(_S) >= sum(wanted)
+                                      for run in mine):
                 continue
-            box = boxes[i]
-            mark = CHOSEN if box["radio"] else CHECKED
-            said = f"{label} {box['marks']}" if rows else f"{mark} {label}"
-            row = f"{box['row']} " if known and not rows and len(group) > 1 and box["row"] else ""
-            out[i] = {"text": row + said, **({"numbers": [{"file": said, "answer": f"{EMPTY} {label}" if state == _E else label}]} if states else {})}
+            if spare >= sum(wanted) and not any(mine):
+                spare -= sum(wanted)
+                continue
+            first = next(i for i in line if boxes[i]["on"])
+            said = " ".join([label, *(CHECKED if mark == _S else EMPTY for mark in max(mine, key=len, default=[]))])
+            text = f"{label} {boxes[first]['marks']}"
+            out[first] = {"text": text, **({"numbers": [{"file": text, "answer": said}]} if mine else {})}
+    for (label, far), group in groups.items():
+        wanted = [i for i in group if boxes[i]["on"]]
+        if not label or far or not wanted:
+            continue
+        here = states[label, far]
+        if len(here) == len(group):
+            pairs, known = [(i, state) for i, state in zip(group, here) if boxes[i]["on"] and state != _S], True
+        else:
+            missing = max(0, len(wanted) - here.count(_S))
+            state = _E if here and None not in here else None
+            pairs, known = [(i, state) for i in wanted[:missing]], missing == len(wanted)
+        for i, state in pairs:
+            if state is None and spare > 0:
+                spare -= 1
+                continue
+            said = f"{CHOSEN if boxes[i]['radio'] else CHECKED} {label}"
+            row = f"{boxes[i]['row']} " if known and len(group) > 1 and boxes[i]["row"] else ""
+            out[i] = {"text": row + said, **({"numbers": [{"file": said, "answer": f"{EMPTY} {label}" if state == _E else label}]} if here else {})}
     bare = [i for i, box in enumerate(boxes) if box["on"] and not (box["label"] or box["row"])]
-    for i in bare[:max(0, all_set - page.marks - len(out))]:
+    for i in bare[:max(0, len(bare) - max(0, spare))]:
         out[i] = {"text": CHOSEN if boxes[i]["radio"] else CHECKED}
     return [out[i] for i in sorted(out)]
