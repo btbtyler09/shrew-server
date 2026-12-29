@@ -10,7 +10,8 @@ and asks the model only for the rest.
   to the model, the page number, the model, the settings and the server version.
 - Only in RAM, in the scratch folder of the service (0700). Nothing is kept when the
   scratch folder is on a disk.
-- A page goes away when its document is delivered, after SHREW_KEEP_PAGES_HOURS
+- A page goes away when its document is delivered (but not when the answer has a page that
+  the model server did not answer: the next try needs the others), after SHREW_KEEP_PAGES_HOURS
   (6; 0 turns the store off), or as the oldest above SHREW_KEEP_PAGES_MB (200, and
   at most 5 % of the scratch folder).
 - Two kinds of files: "<key>.json", a finished page, and "<key>.<process>.part", a half-written

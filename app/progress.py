@@ -40,7 +40,7 @@ class ProgressReporter:
                 self._callbacks.remove(callback)
 
     def emit(self, percent: int, message: str, **counts: int):
-        """Push a progress event. ``counts``: pages_done and total_pages while pages are read."""
+        """Push a progress event. ``counts``: pages_done, pages_failed and total_pages while pages are read."""
         self.queue.put({
             "percent": percent,
             "message": message,

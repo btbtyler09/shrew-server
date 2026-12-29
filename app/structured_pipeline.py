@@ -1113,7 +1113,7 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
     selected = _select_text_blocks(blocks, config.page_range)
 
     if progress is not None:
-        progress.emit(10, f"Extracting pages (0/{len(selected)})...", pages_done=0, total_pages=len(selected))
+        progress.emit(10, f"Extracting pages (0/{len(selected)})...", pages_done=0, pages_failed=0, total_pages=len(selected))
 
     results: dict[int, dict] = {}
     with ThreadPoolExecutor(max_workers=max(1, config.vlm_concurrency)) as pool:
@@ -1128,7 +1128,7 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
             if progress is not None:
                 progress.emit(10 + int(75 * done / max(1, len(selected))),
                               f"Extracting pages ({done}/{len(selected)})...",
-                              pages_done=done, total_pages=len(selected))
+                              pages_done=done, pages_failed=0, total_pages=len(selected))
                 if progress.is_cancelled():
                     for pending in futures:
                         pending.cancel()
@@ -1314,7 +1314,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
             cuts = cut_pages(page_images, total_pages)
 
         if progress is not None:
-            progress.emit(5, f"Extracting pages (0/{n_pages})...", pages_done=0, total_pages=n_pages)
+            progress.emit(5, f"Extracting pages (0/{n_pages})...", pages_done=0, pages_failed=0, total_pages=n_pages)
 
         trace.phase("transcribe_start")
         page_results_map: dict[int, dict] = {}
@@ -1330,7 +1330,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                 ): pno
                 for pno in page_numbers
             }
-            pages_done = 0
+            pages_done = pages_failed = 0
             for fut in as_completed(futures):
                 pno = futures[fut]
                 pr = fut.result()
@@ -1342,13 +1342,15 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                     raise CancelledException()
                 page_results_map[pno] = pr
                 pages_done += 1
+                pages_failed += not pr["ok"]
                 # Latency here is queue+exec wall time — a rising trend across
                 # completions is the signal that the model server is backing up.
                 _trace_page(trace, pno, pr, int((time.time() - submitted_at) * 1000))
                 trace.mark_pages_done(pages_done)
                 if progress is not None:
                     pct = 5 + int(80 * pages_done / n_pages)
-                    progress.emit(pct, f"Extracting pages ({pages_done}/{n_pages})...", pages_done=pages_done, total_pages=n_pages)
+                    progress.emit(pct, f"Extracting pages ({pages_done}/{n_pages})...",
+                                  pages_done=pages_done, pages_failed=pages_failed, total_pages=n_pages)
                 # Circuit-break on a dead backend: a run of consecutive
                 # transport failures is the engine gone, not a page stumble.
                 # Abort loudly (the server maps this to a 5xx) rather than
@@ -1592,7 +1594,9 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     earlier = sum(was_there for _, was_there in kept)
     if earlier:
         logger.info("%d of %d pages came from an earlier try", earlier, len(page_results))
-    return PipelineResult(clean_markdown, structured_json, processing_log, kept_pages=[name for name, _ in kept])
+    # A page without an answer from the model server: the next try needs the others, so they stay (see page_store).
+    lost = any(pr["status"] == "transport_error" for pr in page_results)
+    return PipelineResult(clean_markdown, structured_json, processing_log, kept_pages=[] if lost else [name for name, _ in kept])
 
 
 def _text_layer_pdf(file_path, output_dir, input_class) -> str | None:

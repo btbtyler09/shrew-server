@@ -15,6 +15,8 @@
 - **No address is lost at the head of a mail.** An `.eml` line that is not a correct list, such as "Pump Team; a@b.org", comes as it stands in the file. Before, the address was left out, or the mail was refused.
 - **One damaged page does not stop its PDF.** The other pages are converted, and `processing_log.page_notes` and the text name the damaged page. Before, the document was refused.
 - **A page with little text is not called good when the model server goes away.** When no page got an answer from the model server, the answer is 503 `model_backend_unavailable`. Before, a document with only a short line, or a blank scan, was 200 with "transcription unavailable" as its text.
+- **When the model server is away for some pages, the next try asks only for these.** The good pages stay in RAM after such an answer (a page has the status `transport_error`), with the same limits as after a break: `SHREW_KEEP_PAGES_HOURS`, `SHREW_KEEP_PAGES_MB`. Before, all pages were read again.
+- **Progress events have `pages_failed`**, the number of failed pages so far. `pages_done` still counts them.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.
 
 ## v0.6.6 — 2026-12-29
