@@ -208,8 +208,45 @@ def test_the_place_of_a_value_in_the_text_of_the_file(tmp_path):
     path.write_bytes(form((["Tag:", "Maker:", "Remarks:"], [text_field("b", "Northwind", (200, 718, 460, 734)),
                                                           text_field("a", "P-4471-B", (200, 736, 460, 750))])))
     lines = rasterizer.extract_pdf_lines(str(path), [1])[1]["lines"]
-    assert [line.get("value", line["text"]) for line in lines] == ["Tag:", "P-4471-B", "Maker:", "Northwind", "Remarks:"]
-    assert [line["text"] for line in lines if "value" in line] == ["Tag: P-4471-B", "Maker: Northwind"]
+    assert [line.get("own", line["text"]) for line in lines] == ["Tag:", "P-4471-B", "Maker:", "Northwind", "Remarks:"]
+    assert [line["text"] for line in lines if "own" in line] == ["Tag: P-4471-B", "Maker: Northwind"]
+
+
+GAP = " " * 60           # some 200 points in Helvetica 12
+
+
+def test_a_value_between_its_label_and_the_unit_stands_in_the_line(tmp_path):
+    path = tmp_path / "form.pdf"
+    path.write_bytes(form((["Shaft length" + GAP + "mm", "From" + GAP + "to" + GAP + "bar", "Maker of the pump"], [
+        text_field("a", "32.5", (180, 738, 260, 750)), text_field("c", "9.75", (330, 722, 400, 734)), text_field("b", "4.25", (120, 722, 200, 734)),
+        text_field("d", "Northwind", (180, 706, 260, 718))])))
+    lines = rasterizer.extract_pdf_lines(str(path), [1])[1]["lines"]
+    assert [line["text"] for line in lines] == ["Shaft length 32.5 mm", "From 4.25 to 9.75 bar", "Maker of the pump", "Maker of the pump: Northwind"]
+
+
+@pytest.mark.parametrize("read, added", [("Shaft length 32.5 mm", 0), ("Shaft length | 32.5 | mm", 0), ("Shaft length mm", 1), ("Shaft length 82.5 mm", 1)])
+def test_a_line_with_a_value_in_it_is_compared_as_the_reader_sees_it(tmp_path, store, read, added):
+    lines = [*BODY[:20], "Shaft length" + GAP + "mm", "The maker is the company" + GAP + "since the first day of the plant"]
+    y = 740 - 16 * 20
+    fields = [text_field("a", "32.5", (180, y - 3, 260, y + 10)), text_field("b", "Northwind", (240, y - 19, 330, y - 6))]
+    result = result_of(tmp_path, fields, [*BODY[:20], read, "The maker is the company Northwind since the first day of the plant"], lines)
+    assert [m["text"] for m in result.processing_log["missing_text"] if m["added"]] == ["Shaft length 32.5 mm"] * added
+    assert len(result.processing_log["missing_text"]) == added
+
+
+@pytest.mark.parametrize("line, value", [("Q =" + GAP + "l/s", "32.5"), ("Class =" + GAP + "of the plant", "Exd")])
+def test_a_value_behind_an_equal_sign_is_not_lost(tmp_path, store, line, value):
+    y = 740 - 16 * 20
+    text = text_of(result_of(tmp_path, [text_field("a", value, (120, y - 3, 200, y + 10))], [*BODY[:20], line.replace(GAP, " ")], [*BODY[:20], line]))
+    assert line.replace(GAP, f" {value} ") in text
+
+
+def test_a_word_in_the_middle_of_a_long_line_is_not_lost(tmp_path, store):
+    lines = [*BODY[:20], "The maker is the company" + GAP + "since the first day of the plant"]
+    y = 740 - 16 * 20
+    text = text_of(result_of(tmp_path, [text_field("b", "Northwind", (240, y - 3, 330, y + 10))],
+                             [*BODY[:20], "The maker is the company since the first day of the plant"], lines))
+    assert "The maker is the company Northwind since the first day of the plant" in text
 
 
 def test_the_chosen_row_of_a_list_is_the_value(tmp_path):

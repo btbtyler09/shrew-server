@@ -847,9 +847,10 @@ Notes on the shape:
   `"source": "file_text"` with the failure in `model_status`.
 - **Missing text** (PDFs with text of their own, office files):
   each page is compared with the file's own text before pages are joined.
-  - The values of PDF form fields (text, lists) are compared too. An added value
-    has the label at its left: "Rated flow m³/h: 73.25". Check boxes and radio buttons
-    are only on the page picture. Hidden fields and passwords are left out.
+  - The values of PDF form fields (text, lists) are compared too, each in its line
+    ("Shaft length 32.5 mm") or with the label at its left ("Rated flow: 73.25").
+    Check boxes and radio buttons are on the page picture only. The model does not
+    always write which box is set. Hidden fields and passwords are left out.
   - `missing_text` names each line that the model left out (at most 500;
     `missing_text_lines` is the full count). `"added": true`: the line is in
     the answer. **Added lines stand at the end of their page, not in their

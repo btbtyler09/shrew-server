@@ -1274,9 +1274,11 @@ def _field_values(doc, page) -> list[tuple[str, tuple[float, float, float, float
 
 
 def _add_field_lines(lines: list[dict], values: list, share) -> None:
-    """Put each value behind the line at its left, else behind the last line above it. The line at the left is its
-    label: "text" has both, "value" the value alone. ``share``: a point of the page to its place on the page as it is
-    shown, 0 to 1 from the top left."""
+    """Put each value into the text as the reader sees it. ``share``: a point of the page to its place on the page as it
+    is shown, 0 to 1 from the top left. "chars" of a line: its characters, each with its place from left to right.
+
+    A field with text at both sides is a part of this line: "Shaft length 32.5 mm". Another one is a line of its own
+    behind its label, or behind the last line above it; "text" then has the label too, and "own" the value alone."""
     for value, (x0, y0, x1, y1) in values:
         corners = share(x0, y0), share(x1, y1)
         (left, right), (top, bottom) = (sorted(c[i] for c in corners) for i in (0, 1))
@@ -1284,17 +1286,28 @@ def _add_field_lines(lines: list[dict], values: list, share) -> None:
         step = (bottom - top) / max(1, len(texts))
         place, label = 0, ""
         middle = 1000 * (top + step / 2)
-        beside = [i for i, line in enumerate(lines) if abs(line["at"][1] - middle) <= _SAME_HEIGHT and line["at"][0] < 1000 * right]
+        beside = [i for i, line in enumerate(lines) if line["kind"] != "hidden" and line["at"][0] < 1000 * right
+                  and max(abs(line["at"][1] - middle), abs(line["at"][3] - middle)) <= _SAME_HEIGHT]
+        around = next((lines[i] for i in beside if lines[i]["at"][2] > 500 * (left + right) > lines[i]["at"][0] and "chars" in lines[i]), None)
+        if around and len(texts) == 1:
+            chars = around["chars"]
+            after = next((i for i, (x, char) in enumerate(chars) if char.strip() and x > (left + right) / 2), len(chars))
+            chars.insert(after, ((left + right) / 2, f" {texts[0]} "))
+            around.update(text=clean_line("".join(char for _, char in chars)), values=[*around.get("values", []), texts[0]])
+            continue
         above = [i for i, line in enumerate(lines) if line["at"][1] < middle]
         if beside or above:
             place = 1 + (max(beside, key=lambda i: lines[i]["at"][0]) if beside else max(above, key=lambda i: lines[i]["at"][1]))
-        named = [i for i in beside if "value" not in lines[i] and lines[i]["kind"] == "body"]
+        named = [i for i in beside if "values" not in lines[i] and lines[i]["kind"] == "body"]
         if named:
             label = lines[max(named, key=lambda i: lines[i]["at"][0])]["text"].rstrip(" :") + ": "
         for n, text in enumerate(texts):
             y = top + step * (n + 0.5)
-            lines.insert(place + n, {"text": text if n else label + text, "compare": text, "value": text, "kind": "body" if _HEADER_END <= y <= _FOOTER_START else "margin", "scrambled": False,
+            lines.insert(place + n, {"text": text if n else label + text, "compare": text, "own": text, "values": [text],
+                                     "kind": "body" if _HEADER_END <= y <= _FOOTER_START else "margin", "scrambled": False,
                                      "at": [round(1000 * v) for v in (left, y, right, y)]})
+    for line in lines:
+        line.pop("chars", None)
 
 
 _SAME_HEIGHT = 8            # thousandths of the page: the word at the left of a field, and its value
@@ -1634,6 +1647,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             return "white"
                     return "body" if _HEADER_END <= spot(index)[1] <= _FOOTER_START else "margin"
 
+                values = _field_values(doc, page)
                 textpage = page.get_textpage()
                 try:
                     lines, current, first, last, behind = [], [], None, None, 0
@@ -1651,7 +1665,8 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             lines.append({"text": clean_line("".join(c for _, c in current)),
                                           "kind": "hidden" if under else kind(first),
                                           "scrambled": scrambled(current),
-                                          "at": [round(1000 * v) for v in (*spot(first), *spot(last))]})
+                                          "at": [round(1000 * v) for v in (*spot(first), *spot(last))],
+                                          **({"chars": [(spot(i)[0], c) for i, c in current]} if values else {})})
                         current, first = [], None
                     try:
                         tags = _drawing_tags(page, textpage, lambda i: kind(i) != "hidden" and not (over and covered(i)))
@@ -1661,7 +1676,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                 finally:
                     textpage.close()
                 seen = any(line["kind"] in ("body", "once") for line in lines)
-                _add_field_lines(lines, _field_values(doc, page), share)
+                _add_field_lines(lines, values, share)
                 out[number] = {"scan": behind > 0 and not seen, "covered": behind > 0, "picture": picture, "lines": lines, "tags": tags}
             finally:
                 page.close()
