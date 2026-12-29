@@ -1548,7 +1548,7 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None 
                 textpage = page.get_textpage()
                 try:
                     values = [word for _, word, _ in _field_values(form.doc, page)]
-                    parts.append("\n".join([textpage.get_text_bounded(), *values]))
+                    parts.append("\n".join([_HYPHEN.sub("-", textpage.get_text_bounded()), *values]))
                 finally:
                     textpage.close()
             finally:
@@ -1563,10 +1563,45 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None 
 _HEADER_END, _FOOTER_START = 0.05, 0.93
 
 
+# Some files call their hyphen a soft hyphen: "SS-2541" has U+00AD in the text of PDFium.
+_HYPHEN = re.compile("(?<=[^\\W_])\u00ad(?=[^\\W_])")
+# A gap between two letters, as a share of their height, that is a space. In a word with wide spacing ("N O T E S") only the
+# very wide one is: the columns of a table that the file writes as one string. PDFium has joined these since 5.7.0.
+_WIDE_GAP, _VERY_WIDE_GAP = 0.4, 1.5
+
+
+def _with_gaps(textpage, line: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """The characters of a line, with a space in each wide gap."""
+    from ctypes import byref
+    raw, places = pypdfium2.raw, []
+    for index, _ in line:
+        rect = raw.FS_RECTF()
+        raw.FPDFText_GetLooseCharBox(textpage, index, byref(rect))
+        places.append((rect.left, rect.right, rect.bottom, rect.top))
+
+    def gap(i: int) -> float:
+        """Between the characters i and i + 1."""
+        if not 0 <= i < len(line) - 1 or not line[i][1].strip() or not line[i + 1][1].strip():
+            return 0.0
+        (a0, a1, b0, b1), (c0, c1, d0, d1) = places[i], places[i + 1]
+        if 2 * (min(b1, d1) - max(b0, d0)) > min(b1 - b0, d1 - d0):     # side by side
+            return max(c0 - a1, a0 - c1) / ((b1 - b0) or 1)
+        if 2 * (min(a1, c1) - max(a0, c0)) > min(a1 - a0, c1 - c0):     # a turned page
+            return max(d0 - b1, b0 - d1) / ((a1 - a0) or 1)
+        return 0.0
+    gaps, out = [gap(i) for i in range(len(line))], []
+    for i, char in enumerate(line):
+        out.append(char)
+        alone = max(gaps[i - 1] if i else 0, gaps[i + 1] if i + 1 < len(line) else 0) <= _WIDE_GAP
+        if gaps[i] > (_WIDE_GAP if alone else _VERY_WIDE_GAP):
+            out.append((char[0], " "))
+    return out
+
+
 def clean_line(text: str) -> str:
     """One line of PDF text: a word that is divided at the end of a line has an
     invisible hyphen (U+0002, U+FFFE or the soft hyphen), which goes out."""
-    return " ".join(text.translate({0: None, 2: None, 0xFFFE: None, 0xAD: None}).split())
+    return " ".join(_HYPHEN.sub("-", text).translate({0: None, 2: None, 0xFFFE: None, 0xAD: None}).split())
 
 
 # Share of the steps from character to character that go against the direction of
@@ -1845,6 +1880,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             current.append((index, char))
                             continue
                         if first is not None:
+                            current = _with_gaps(textpage, current)
                             under = bool(over) and (covered(first) or covered(last))
                             behind += under
                             lines.append({"text": clean_line("".join(c for _, c in current)),
