@@ -27,6 +27,7 @@
 - **A set check box or radio button without its mark in the answer is named.** The model writes the marks of some forms and leaves out those of others. `processing_log.missing_text` then has `"text": "☒ Seal is dry"` (a radio button: `◉`). When the picture shows the box as set and its label stands once on the page and once in the answer, the mark is also written in front of the label (`"added": true`). In all other cases it is only named.
 - **PDFium 161 (pypdfium2 5.16.1) draws and reads the PDF pages.** Before: PDFium 153 (5.13.0). It has 13 security repairs.
 - **Two values of a PDF that stand far apart in one string are two values in its text.** "3 0" in two columns of a table was "30" in the text that the answer is compared with. A hyphen that the file calls a soft hyphen stays: "SS-2541".
+- **Text of a PDF that lies outside of the visible page is not taken.** A cropped page can still have the text of the part that was cut away. The answer had such lines under "From the file's own text: left out by the conversion", and `missing_text` named them. A word counts when a part of it is on the page.
 - **A part of an Office file with a DTD is not read.** Office programs do not write one. The pages are converted, and `processing_log.content_cut` names what is missing.
 - **Progress events have `pages_failed`**, the number of failed pages so far. `pages_done` still counts them.
 - **A request with a missing or wrong field has a sentence in `error` and `detail`.** Before, `detail` was a list.

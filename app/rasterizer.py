@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from itertools import groupby
 from pathlib import Path
 
 import pypdfium2
@@ -1393,6 +1394,13 @@ def _is_cut(note, value: str, shown: str, size: float, flags: int, same) -> bool
     return full and any(same(value[:gap.start()], shown) for gap in re.finditer(r"(?<!\d)\s+|\s+(?!\d)", value))
 
 
+def _on_the_page(page, x0: float, y0: float, x1: float, y1: float) -> bool:
+    """A part of this box lies on the page as it is drawn. A file can hold text beside it, which nobody sees."""
+    left, bottom, right, top = page.get_bbox()
+    return (left >= right or bottom >= top
+            or min(x0, x1) <= right and max(x0, x1) >= left and min(y0, y1) <= top and max(y0, y1) >= bottom)
+
+
 def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, float]]]:
     """The two texts of _seen and the rectangle for each text field and list that the page shows. No passwords."""
     from ctypes import byref
@@ -1415,7 +1423,7 @@ def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, 
         else:
             continue
         value, word = _seen(note, value, raw.FPDFAnnot_GetFormFieldFlags(doc.formenv, note), kind == raw.FPDF_FORMFIELD_LISTBOX)
-        if word.strip() and raw.FPDFAnnot_GetRect(note, byref(rect)):
+        if word.strip() and raw.FPDFAnnot_GetRect(note, byref(rect)) and _on_the_page(page, rect.left, rect.bottom, rect.right, rect.top):
             found.append((value, word, (min(rect.left, rect.right), min(rect.bottom, rect.top),
                                         max(rect.left, rect.right), max(rect.bottom, rect.top))))
     return found
@@ -1847,6 +1855,24 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                     raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
                     return share((x0.value + x1.value) / 2, (y0.value + y1.value) / 2)
 
+                def shown(index: int) -> bool:
+                    x0, x1, y0, y1 = (c_double() for _ in range(4))
+                    raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
+                    if _on_the_page(page, x0.value, y0.value, x1.value, y1.value):
+                        return True
+                    # some fonts give their letters no size or a wrong one: then the starting point counts
+                    raw.FPDFText_GetCharOrigin(textpage, index, x0, y0)
+                    return _on_the_page(page, x0.value, y0.value, x0.value, y0.value)
+
+                def seen_words(line: list[tuple[int, str]]) -> list[tuple[int, str]]:
+                    """The line without the words that lie outside of the page. A word stays when a part of it is on the page."""
+                    kept = []
+                    for space, word in groupby(line, key=lambda item: not item[1].strip()):
+                        word = list(word)
+                        if space or any(shown(index) for index, _ in word):
+                            kept += word
+                    return kept
+
                 def covered(index: int) -> bool:
                     """A large picture was drawn over this character."""
                     x0, x1, y0, y1 = (c_double() for _ in range(4))
@@ -1885,21 +1911,22 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                 values, boxes, signs = _field_values(form.doc, page), _boxes(form.doc, page), []
                 textpage = page.get_textpage()
                 try:
-                    lines, current, first, last, behind = [], [], None, None, 0
+                    lines, current, behind = [], [], 0
                     for index in range(textpage.count_chars() + 1):
                         code = raw.FPDFText_GetUnicode(textpage, index) if index < textpage.count_chars() else 10
                         if code not in (10, 13):
                             char = chr(code) if code else ""
-                            if char.strip():
-                                first, last = index if first is None else first, index
-                                if boxes:
-                                    x0, x1, y0, y1 = (c_double() for _ in range(4))
-                                    raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
-                                    space = " " if current and not current[-1][1].strip() else ""
-                                    signs.append((x0.value, y0.value, x1.value, y1.value, space + char, len(lines)))
+                            if boxes and char.strip() and shown(index):
+                                x0, x1, y0, y1 = (c_double() for _ in range(4))
+                                raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
+                                space = " " if current and not current[-1][1].strip() else ""
+                                signs.append((x0.value, y0.value, x1.value, y1.value, space + char, len(lines)))
                             current.append((index, char))
                             continue
-                        if first is not None:
+                        current = seen_words(current)
+                        printed = [i for i, char in current if char.strip()]
+                        if printed:
+                            first, last = printed[0], printed[-1]
                             current = _with_gaps(textpage, current)
                             under = bool(over) and (covered(first) or covered(last))
                             behind += under
@@ -1908,9 +1935,9 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                                           "scrambled": scrambled(current),
                                           "at": [round(1000 * v) for v in (*spot(first), *spot(last))],
                                           **({"chars": [(spot(i)[0], c) for i, c in current]} if values else {})})
-                        current, first = [], None
+                        current = []
                     try:
-                        tags = _drawing_tags(page, textpage, lambda i: kind(i) != "hidden" and not (over and covered(i)))
+                        tags = _drawing_tags(page, textpage, lambda i: kind(i) != "hidden" and shown(i) and not (over and covered(i)))
                     except Exception as e:  # noqa: BLE001 - the pieces of the tags are there
                         logger.warning("tags in circles: page %d: %s", number, type(e).__name__)
                         tags = []
