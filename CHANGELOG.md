@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.6.8 (not released)
+## v0.6.8 — 2026-12-29
 
 - **Error answers no longer contain internal details.**
 - **Each refusal has one word for its cause.** The new field `reason` stands in the JSON answer and in the `error` event of `/v1/convert/stream`. The README has the list. The same sentence stands in `error` and in `detail`.
