@@ -1072,6 +1072,10 @@ waits at the end, for 60 seconds at most in one document, and asks for these pag
 inside this time. `pages_failed` then goes down, and `pages_done` stays. The answer is ready later only when a page was lost in
 this way.
 
+**Limit:** when the model server stays away, the 503 `model_backend_unavailable` comes only after this wait. In a test with six
+pages it came after 73 seconds, so give a client a longer time limit than that. While the server knows that the model server is
+away, it refuses new documents with 503 at once.
+
 ### When a document is refused
 
 The JSON answer has the same sentence in `error` and in `detail`, and one word in `reason`. The words are a fixed list. With 4xx, the
