@@ -468,6 +468,8 @@ def check_page(lines: list[dict], data: dict, picture: bool = False) -> PageChec
         elif state != PRESENT:
             formula = not only_picture and bool(_FORMULA.search(text))
             lost = _has_lost_number(index, compare) if formula else state == MISSING or _is_lost_sentence(index, compare, at in sentences)
+            if "value" in line and any(c.isdigit() for c in compare):           # a form field: the file has it exactly
+                lost = lost or not index._has_numbers(words(compare))
             sound = not line.get("scrambled") and (kind == "body" or only_picture and kind == "once")
             found.append({"text": text, "sure": sound and (only_picture or lost), "at": at, "formula": formula and sound,
                           **({"numbers": numbers} if numbers else {})})
@@ -528,5 +530,5 @@ def own_text(lines: list[dict]) -> str:
     or footer is left out, but not on a page without a sentence: on a drawing it
     is the title line."""
     drawing = not any(lines[i]["kind"] == "body" for i in _sentences(lines))
-    return "\n".join(line["text"] for line in lines if line["kind"] in ("body", "once")
+    return "\n".join(line.get("value", line["text"]) for line in lines if line["kind"] in ("body", "once")
                      or drawing and line["kind"] == "margin" and not _PAGE_NUMBER.search(line["text"]))

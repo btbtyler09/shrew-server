@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.7 — 2026-12-29
+
+- **The values of PDF form fields are read.** Before, the page picture showed a filled form with empty boxes, and no field of the answer said so. Text, lists, check boxes and radio buttons are now on the picture. This also holds for values without a drawing of their own in the file, and for pages that a program took out of a longer form. Hidden fields stay hidden, and passwords are stars. Convert filled forms again that an earlier version converted.
+- **The values are compared with the answer.** A value of a text field or a list that the model left out is added with its label ("Rated flow m³/h: 73.25"). A value that the model read well does not count as foreign to the file, and it is not corrected to a similar word of the page. When the model fails on a page, the text of the file that takes its place has the values too.
+- **A damaged form does not stop its document.** When the fields cannot be drawn, the page is drawn without their values, as before, and the log has a warning.
+
 ## v0.6.6 — 2026-12-29
 
 - **The text comparison opens only the requested pages and has a memory limit.** With `pages`, it also opened the other pages of the PDF. Each page now has the limits of its drawing (`SHREW_PAGE_MAX_MB`, `SHREW_PAGE_MAX_S`).

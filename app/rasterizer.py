@@ -123,13 +123,16 @@ class _PageWatch:
     """What a drawing process has told about its pages, and the limits of the present one."""
 
     def __init__(self):
-        self.page, self.images, self.dims, self.total, self.killed = None, {}, {}, None, False
+        self.page, self.images, self.dims, self.total, self.killed, self.form = None, {}, {}, None, False, False
+        self.crashed = False
         self.most_mb = min(_limit("SHREW_PAGE_MAX_MB", PAGE_MAX_MB_DEFAULT), _limit("SHREW_RASTER_MAX_MB", RASTER_MAX_MB_DEFAULT))
         self.most_s = _limit("SHREW_PAGE_MAX_S", PAGE_MAX_S_DEFAULT)
 
     def told(self, pid: int, what: str, *values) -> None:
         if what == "pages":
             self.total = values[0]
+        elif what == "form":
+            self.form = True
         elif what == "drawing":
             self.page, self.since, self.clock = values[0], _processor_s(pid), time.monotonic()
         else:
@@ -322,6 +325,19 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
                 proc.kill()
                 proc.join(5)
 
+
+
+def _run_with_fields(fn_name: str, *args, watch: _PageWatch | None = None):
+    """Read a PDF together with its form fields. When that fails, read it without them: a form costs no document."""
+    watch = watch or _PageWatch()
+    try:
+        return _run_isolated(fn_name, *args, True, watch=watch)
+    except (RuntimeError, _PageStopped) as e:
+        if not watch.form:
+            raise
+        logger.warning("the values of the form fields cannot be read: %s", str(e).splitlines()[0] if str(e) else type(e).__name__)
+    watch.page = None
+    return _run_isolated(fn_name, *args, False, watch=watch)
 
 
 def read_large_workbook(fn_name: str, *args):
@@ -956,17 +972,28 @@ def _not_drawn(page: int, watch: _PageWatch, dpi: int) -> dict:
 def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page_range: tuple[int, int] | None):
     """(PageImages, number of pages, {page: size}). One process draws all pages, and each drawing has
     its limits. A page that reaches one is drawn again alone, so the memory that earlier pages left
-    behind does not count; if it still needs too much, smaller. The other pages go on in a new process."""
+    behind does not count; if it still needs too much, smaller. The other pages go on in a new process.
+    When the form fields are the cause, the page is drawn without their values."""
     end = time.monotonic() + float(os.environ.get("SHREW_RASTER_TIMEOUT_S", RASTER_TIMEOUT_S_DEFAULT))
-    images, dims, notes, first = {}, {}, [], 1
+    images, dims, notes, first, with_fields = {}, {}, [], 1, True
 
-    def draw(low, high, pages):
+    def draw(low, high, pages, fields=True):
         """The page at which the process was stopped, or None, and what it has told."""
+        nonlocal with_fields
         watch, stopped = _PageWatch(), None
         try:
             found, total, sizes = _run_isolated("_raster_worker", pdf_path, pages_dir, low, high, page_range, pages,
-                                                watch=watch, timeout=max(1.0, end - time.monotonic()))
-        except _PageStopped:
+                                                fields and with_fields, watch=watch, timeout=max(1.0, end - time.monotonic()))
+        except (RuntimeError, _PageStopped) as e:
+            if isinstance(e, RuntimeError):
+                if not watch.form or time.monotonic() >= end:
+                    raise
+                logger.warning("the form fields of the document cannot be drawn%s: %s",
+                               f" on page {watch.page}" if watch.page else "", str(e).splitlines()[0])
+                if watch.page is None:
+                    with_fields = False
+                    return draw(low, high, pages)
+                watch.crashed = True
             found, total, sizes, stopped = watch.images, watch.total, watch.dims, watch.page
             if stopped is None:                     # killed between two pages: go on after the last one
                 following = max(watch.dims, default=pages[0] - 1) + 1
@@ -983,10 +1010,14 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
             alone = stopped == first and not watch.killed or draw(low_dpi, high_dpi, (stopped, stopped))[0] is not None
             if alone:
                 floor = min(_LOWEST_DPI, high_dpi)
-                advised = _advised_dpi(pdf_path, stopped, high_dpi, watch, end)
-                for dpi in dict.fromkeys((advised or floor, floor)):
-                    if draw(min(low_dpi, dpi), dpi, (stopped, stopped))[0] is None:
-                        notes.append(drawn_smaller(stopped, dpi, high_dpi))
+                advised = None if watch.crashed else _advised_dpi(pdf_path, stopped, high_dpi, watch, end)
+                tries = [] if watch.crashed else [(dpi, True) for dpi in dict.fromkeys((advised or floor, floor))]
+                for dpi, fields in tries + [(high_dpi, False)] * watch.form:
+                    if draw(min(low_dpi, dpi), dpi, (stopped, stopped), fields)[0] is None:
+                        if fields:
+                            notes.append(drawn_smaller(stopped, dpi, high_dpi))
+                        else:
+                            logger.warning("page %d is drawn without the values of its form fields", stopped)
                         break
                 else:
                     images.pop(stopped, None)
@@ -1060,6 +1091,7 @@ def _raster_worker(
     high_dpi: int,
     page_range: tuple[int, int] | None,
     pages: tuple[int, int | None] = (1, None),
+    fields: bool = True,
 ) -> tuple[dict[int, tuple[str, str]], int, dict[int, tuple[float, float]]]:
     """All PDFium work for one document: count, dims, and two-DPI renders.
 
@@ -1078,6 +1110,7 @@ def _raster_worker(
     doc = pypdfium2.PdfDocument(pdf_path)
     kept = []
     try:
+        form = _Form(doc, fields)
         total_pages = len(doc)
         _tell("pages", total_pages)
         logger.info(
@@ -1095,7 +1128,7 @@ def _raster_worker(
                 continue
             _tell("drawing", page_no)
             _test_faults(page_no, kept)
-            page = doc[page_idx]
+            page = form.page(page_idx)
             try:
                 w, h = page.get_size()
                 dims[page_no] = (w, h)
@@ -1133,6 +1166,140 @@ def _raster_worker(
         doc.close()
 
 
+class _Form:
+    """The form fields of a document. PDFium draws and reads their values only when the form is open, and only on pages
+    that are opened after it. Make it directly after the document."""
+
+    def __init__(self, doc, wanted: bool = True):
+        self.doc, self.wanted = doc, wanted
+        if wanted and doc.get_formtype() != pypdfium2.raw.FORMTYPE_NONE:
+            self._open()
+
+    def _open(self) -> None:
+        self.wanted = False                 # one time
+        _tell("form")
+        _test_form_crash(0)
+        try:
+            self.doc.init_forms()
+        except Exception as e:  # noqa: BLE001 - the pages are there without the values
+            logger.warning("the form fields of the document cannot be opened: %s", type(e).__name__)
+
+    def page(self, index: int):
+        """A page. Its file can have lost the form, when a program took the page out of a longer file. pypdfium2 asks
+        the file if there is a form; here the page has the answer."""
+        page = self.doc[index]
+        if self.wanted and _has_fields(page):
+            page.close()
+            self.doc.get_formtype = lambda: pypdfium2.raw.FORMTYPE_ACRO_FORM
+            self._open()
+            page = self.doc[index]
+        if self.doc.formenv:
+            _test_form_crash(index + 1)
+        return page
+
+
+def _notes(page):
+    """The annotations of a page, one after the other."""
+    raw = pypdfium2.raw
+    for index in range(min(raw.FPDFPage_GetAnnotCount(page), _MOST_FIELDS)):
+        note = raw.FPDFPage_GetAnnot(page, index)
+        if note:
+            try:
+                yield note
+            finally:
+                raw.FPDFPage_CloseAnnot(note)
+
+
+def _has_fields(page) -> bool:
+    return any(pypdfium2.raw.FPDFAnnot_GetSubtype(note) == pypdfium2.raw.FPDF_ANNOT_WIDGET for note in _notes(page))
+
+
+def _test_form_crash(page_no: int) -> None:
+    """For tests only: the process breaks at the form fields of this page, or with 0 when the form is opened."""
+    if os.environ.get("SHREW_RASTER_TEST_FORM_CRASH") == str(page_no):
+        os.kill(os.getpid(), signal.SIGSEGV)
+
+
+# Widget flags: hidden, not on the screen. Field flag: password.
+_HIDDEN, _PASSWORD, _MOST_FIELDS = 2 | 32, 1 << 13, 5000
+_SHOWN = re.compile(r"\(((?:\\.|[^\\()])*)\)", re.S)
+
+
+def _wide(ask, *args) -> str:
+    """A text that PDFium writes as UTF-16 into a buffer."""
+    from ctypes import c_ushort
+    size = ask(*args, None, 0)
+    if size <= 2:
+        return ""
+    buffer = (c_ushort * (size // 2 + 1))()
+    ask(*args, buffer, size)
+    return bytes(buffer)[:size - 2].decode("utf-16-le", "replace")
+
+
+def _shown_number(note, value: str) -> str:
+    """A form can show the value 1234.5 as "$1,234.50". The reader sees the second one."""
+    raw = pypdfium2.raw
+    if not re.fullmatch(r"\s*-?\d*[.,]?\d+\s*", value):
+        return value
+    look = _wide(raw.FPDFAnnot_GetAP, note, raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL)
+    shown = re.sub(r"\\([()\\])", r"\1", "".join(_SHOWN.findall(look))).strip()
+    return shown if shown.isprintable() and any(c.isdigit() for c in shown) else value
+
+
+def _field_values(doc, page) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """The value and the rectangle of each text field and list that the page shows. No passwords."""
+    from ctypes import byref
+    raw, found = pypdfium2.raw, []
+    if not doc.formenv:
+        return found
+    for note in _notes(page):
+        if raw.FPDFAnnot_GetSubtype(note) != raw.FPDF_ANNOT_WIDGET or raw.FPDFAnnot_GetFlags(note) & _HIDDEN:
+            continue
+        kind, rect = raw.FPDFAnnot_GetFormFieldType(doc.formenv, note), raw.FS_RECTF()
+        if kind == raw.FPDF_FORMFIELD_TEXTFIELD:
+            if raw.FPDFAnnot_GetFormFieldFlags(doc.formenv, note) & _PASSWORD:
+                continue
+            value = _shown_number(note, _wide(raw.FPDFAnnot_GetFormFieldValue, doc.formenv, note))
+        elif kind in (raw.FPDF_FORMFIELD_COMBOBOX, raw.FPDF_FORMFIELD_LISTBOX):
+            rows = range(min(max(raw.FPDFAnnot_GetOptionCount(doc.formenv, note), 0), _MOST_FIELDS))
+            value = "\n".join(_wide(raw.FPDFAnnot_GetOptionLabel, doc.formenv, note, row) for row in rows
+                              if raw.FPDFAnnot_IsOptionSelected(doc.formenv, note, row)
+                              ) or _wide(raw.FPDFAnnot_GetFormFieldValue, doc.formenv, note)
+        else:
+            continue
+        if value.strip() and raw.FPDFAnnot_GetRect(note, byref(rect)):
+            found.append((value, (min(rect.left, rect.right), min(rect.bottom, rect.top),
+                                  max(rect.left, rect.right), max(rect.bottom, rect.top))))
+    return found
+
+
+def _add_field_lines(lines: list[dict], values: list, share) -> None:
+    """Put each value behind the line at its left, else behind the last line above it. The line at the left is its
+    label: "text" has both, "value" the value alone. ``share``: a point of the page to its place on the page as it is
+    shown, 0 to 1 from the top left."""
+    for value, (x0, y0, x1, y1) in values:
+        corners = share(x0, y0), share(x1, y1)
+        (left, right), (top, bottom) = (sorted(c[i] for c in corners) for i in (0, 1))
+        texts = [text for text in map(clean_line, re.split(r"[\r\n\u2028\u2029]+", value)) if text]
+        step = (bottom - top) / max(1, len(texts))
+        place, label = 0, ""
+        middle = 1000 * (top + step / 2)
+        beside = [i for i, line in enumerate(lines) if abs(line["at"][1] - middle) <= _SAME_HEIGHT and line["at"][0] < 1000 * right]
+        above = [i for i, line in enumerate(lines) if line["at"][1] < middle]
+        if beside or above:
+            place = 1 + (max(beside, key=lambda i: lines[i]["at"][0]) if beside else max(above, key=lambda i: lines[i]["at"][1]))
+        named = [i for i in beside if "value" not in lines[i] and lines[i]["kind"] == "body"]
+        if named:
+            label = lines[max(named, key=lambda i: lines[i]["at"][0])]["text"].rstrip(" :") + ": "
+        for n, text in enumerate(texts):
+            y = top + step * (n + 0.5)
+            lines.insert(place + n, {"text": text if n else label + text, "compare": text, "value": text, "kind": "body" if _HEADER_END <= y <= _FOOTER_START else "margin", "scrambled": False,
+                                     "at": [round(1000 * v) for v in (left, y, right, y)]})
+
+
+_SAME_HEIGHT = 8            # thousandths of the page: the word at the left of a field, and its value
+
+
 def _test_faults(page_no: int, kept: list) -> None:
     """For tests only, like SHREW_RASTER_TEST_CRASH: memory that stays, a process that the system kills, a list of drawings."""
     if os.environ.get("SHREW_RASTER_TEST_LOG"):
@@ -1168,7 +1335,7 @@ def _dims_worker(pdf_path: str) -> tuple[int, dict[int, tuple[float, float]]]:
         doc.close()
 
 
-def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None = None) -> list[str]:
+def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None = None, fields: bool = True) -> list[str]:
     """Text-layer extraction (no rendering). Same lifetime rules as
     _raster_worker: textpage closes before its page, pages before the doc.
     Born-digital PDFs (LibreOffice exports included) carry a text layer;
@@ -1176,17 +1343,19 @@ def _pdftext_worker(pdf_path: str, skip: list[int] = (), only: list[int] | None 
     "no deterministic source available"."""
     doc = pypdfium2.PdfDocument(pdf_path)
     try:
+        form = _Form(doc, fields)
         parts = []
         for i in range(len(doc)):
             if i + 1 in skip or (only is not None and i + 1 not in only):
                 parts.append("")
                 continue
             _tell("drawing", i + 1)
-            page = doc[i]
+            page = form.page(i)
             try:
                 textpage = page.get_textpage()
                 try:
-                    parts.append(textpage.get_text_bounded())
+                    values = [value for value, _ in _field_values(doc, page)]
+                    parts.append("\n".join([textpage.get_text_bounded(), *values]))
                 finally:
                     textpage.close()
             finally:
@@ -1383,7 +1552,7 @@ def _drawing_tags(page, textpage, is_shown) -> list[str]:
     return [tag for tag, spots in places.items() if len(spots) < 3]
 
 
-def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
+def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True) -> dict[int, dict]:
     """{page: {"scan", "picture", "lines"}}: the lines of the text layer, each with
     ``kind``: "body", "margin" (running header or footer place), "white" (white
     text, perhaps not visible) or "hidden" (never drawn, as the old OCR text
@@ -1401,10 +1570,11 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     out: dict[int, dict] = {}
     doc = pypdfium2.PdfDocument(pdf_path)
     try:
+        form = _Form(doc, fields)
         for number in page_numbers:
             if not 1 <= number <= len(doc):
                 continue
-            page = doc[number - 1]
+            page = form.page(number - 1)
             try:
                 left, bottom, right, top = page.get_cropbox()
                 width, height, turn = (right - left) or 1, (top - bottom) or 1, page.get_rotation()
@@ -1418,13 +1588,16 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                         picture = True
                         over.append((turn_no, x0, y0, x1, y1))
 
+                def share(x: float, y: float) -> tuple[float, float]:
+                    """A point of the page as it is shown, 0 to 1 from the top left."""
+                    x, y = (x - left) / width, 1 - (y - bottom) / height
+                    return {0: (x, y), 90: (1 - y, x), 180: (1 - x, 1 - y), 270: (y, 1 - x)}[turn]
+
                 def spot(index: int) -> tuple[float, float]:
-                    """Middle of a character on the page as it is shown, 0 to 1 from the top left."""
+                    """Middle of a character."""
                     x0, x1, y0, y1 = (c_double() for _ in range(4))
                     raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
-                    x = ((x0.value + x1.value) / 2 - left) / width
-                    y = 1 - ((y0.value + y1.value) / 2 - bottom) / height
-                    return {0: (x, y), 90: (1 - y, x), 180: (1 - x, 1 - y), 270: (y, 1 - x)}[turn]
+                    return share((x0.value + x1.value) / 2, (y0.value + y1.value) / 2)
 
                 def covered(index: int) -> bool:
                     """A large picture was drawn over this character."""
@@ -1488,6 +1661,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
                 finally:
                     textpage.close()
                 seen = any(line["kind"] in ("body", "once") for line in lines)
+                _add_field_lines(lines, _field_values(doc, page), share)
                 out[number] = {"scan": behind > 0 and not seen, "covered": behind > 0, "picture": picture, "lines": lines, "tags": tags}
             finally:
                 page.close()
@@ -1498,7 +1672,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
 
 def extract_pdf_lines(pdf_path: str, page_numbers: list[int]) -> dict[int, dict]:
     """Lines of the PDF's own text for the given pages (crash-isolated)."""
-    return _run_isolated("_pdflines_worker", pdf_path, page_numbers)
+    return _run_with_fields("_pdflines_worker", pdf_path, page_numbers)
 
 
 def extract_pdf_text(pdf_path: str, only=None) -> str:
@@ -1515,7 +1689,7 @@ def extract_pdf_pages(pdf_path: str, skip=(), only=None) -> list[str]:
     others than these: they are not opened. A page may use as much memory and time as its drawing."""
     watch = _PageWatch()
     try:
-        return _run_isolated("_pdftext_worker", pdf_path, list(skip), None if only is None else list(only), watch=watch)
+        return _run_with_fields("_pdftext_worker", pdf_path, list(skip), None if only is None else list(only), watch=watch)
     except _PageStopped:
         raise RuntimeError(f"The text of page {watch.page} needs {_needs(watch)}.") from None
 
