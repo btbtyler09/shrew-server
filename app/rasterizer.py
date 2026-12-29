@@ -29,7 +29,7 @@ import pypdfium2
 from PIL import Image, ImageStat
 
 from . import scratch as _scratch
-from . import undrawn
+from . import set_boxes, undrawn
 from .password import has_password
 from .refusal import PASSWORD, Refusal, the_file_is_the_cause
 
@@ -1421,6 +1421,38 @@ def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, 
     return found
 
 
+def _boxes(doc, page) -> list[dict]:
+    """{"at", "on", "radio"} for each check box and radio button that the page shows, when one of them is set."""
+    from ctypes import byref
+    raw, found = pypdfium2.raw, []
+    if not doc.formenv:
+        return found
+    for note in _notes(page):
+        if raw.FPDFAnnot_GetSubtype(note) != raw.FPDF_ANNOT_WIDGET or raw.FPDFAnnot_GetFlags(note) & _HIDDEN:
+            continue
+        kind, rect = raw.FPDFAnnot_GetFormFieldType(doc.formenv, note), raw.FS_RECTF()
+        if kind in (raw.FPDF_FORMFIELD_CHECKBOX, raw.FPDF_FORMFIELD_RADIOBUTTON) and raw.FPDFAnnot_GetRect(note, byref(rect)):
+            found.append({"at": (rect.left, rect.bottom, rect.right, rect.top), "on": bool(raw.FPDFAnnot_IsChecked(doc.formenv, note)),
+                          "radio": kind == raw.FPDF_FORMFIELD_RADIOBUTTON})
+    return found if any(box["on"] for box in found) else []
+
+
+def _box_labels(boxes: list[dict], chars: list[tuple], share, size: tuple[float, float]) -> list[dict]:
+    """The boxes with the text beside them (see set_boxes.labels). Their places, and those of ``chars``, are points of the page."""
+    def shown(x0, y0, x1, y1):
+        (left, right), (top, bottom) = (sorted(side * end for end in ends) for side, ends in zip(size, zip(share(x0, y0), share(x1, y1))))
+        return left, top, right, bottom
+    seen = []
+    for box in boxes:
+        left, top, right, bottom = shown(*box["at"])
+        if min(right - left, bottom - top) >= 2 and -1 <= (left + right) / 2 <= size[0] + 1 and -1 <= (top + bottom) / 2 <= size[1] + 1:
+            seen.append({**box, "at": (left, top, right, bottom)})
+    if not any(box["on"] for box in seen):
+        return []
+    places = [(left, (top + bottom) / 2, right, char) for *at, char in chars for left, top, right, bottom in [shown(*at)]]
+    return set_boxes.labels(places, seen)
+
+
 def _add_field_lines(lines: list[dict], values: list, share) -> None:
     """Put each value into the text as the reader sees it. ``share``: a point of the page to its place on the page as it
     is shown, 0 to 1 from the top left. "chars" of a line: its characters, each with its place from left to right.
@@ -1725,7 +1757,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
     "covered": it lies over a part of the text; these lines are "hidden". A picture that was drawn before the text is a background:
     the text on it is what the reader sees. "picture": there is a picture of that
     size at all. It can be a scan with a stamp, so the text is perhaps not all
-    that the page says. "tags": see _drawing_tags."""
+    that the page says. "tags": see _drawing_tags. "boxes", only when one is set: see set_boxes.labels."""
     from ctypes import c_double, c_uint, c_void_p, cast
     raw = pypdfium2.raw
     out: dict[int, dict] = {}
@@ -1795,7 +1827,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             return "white"
                     return "body" if _HEADER_END <= spot(index)[1] <= _FOOTER_START else "margin"
 
-                values = _field_values(form.doc, page)
+                values, boxes, signs = _field_values(form.doc, page), _boxes(form.doc, page), []
                 textpage = page.get_textpage()
                 try:
                     lines, current, first, last, behind = [], [], None, None, 0
@@ -1805,6 +1837,11 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             char = chr(code) if code else ""
                             if char.strip():
                                 first, last = index if first is None else first, index
+                                if boxes:
+                                    x0, x1, y0, y1 = (c_double() for _ in range(4))
+                                    raw.FPDFText_GetCharBox(textpage, index, x0, x1, y0, y1)
+                                    space = " " if current and not current[-1][1].strip() else ""
+                                    signs.append((x0.value, y0.value, x1.value, y1.value, space + char))
                             current.append((index, char))
                             continue
                         if first is not None:
@@ -1826,6 +1863,12 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                 seen = any(line["kind"] in ("body", "once") for line in lines)
                 _add_field_lines(lines, values, share)
                 out[number] = {"scan": behind > 0 and not seen, "covered": behind > 0, "picture": picture, "lines": lines, "tags": tags}
+                if boxes:
+                    size = (height, width) if turn in (90, 270) else (width, height)
+                    try:
+                        out[number]["boxes"] = _box_labels(boxes, signs, share, size)
+                    except Exception as e:  # noqa: BLE001 - the text of the page is there
+                        logger.warning("check boxes: page %d: %s", number, type(e).__name__)
             finally:
                 page.close()
         return out

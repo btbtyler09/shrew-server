@@ -854,9 +854,15 @@ Notes on the shape:
   each page is compared with the file's own text before pages are joined.
   - The values of PDF form fields (text, lists) are compared too, each in its line
     ("Shaft length 32.5 mm") or with the label at its left ("Rated flow: 73.25").
-    Check boxes and radio buttons are on the page picture only. The model does not
-    always write which box is set. A box that is set but has no drawing of its own in
-    the file can look empty on the picture: check such a form in the original file.
+    Check boxes and radio buttons: the model writes the marks of some forms and leaves
+    out those of others. A box that is set, and has no mark beside its label in the
+    answer, is in `missing_text` with `"added": false`: `{"page": 1, "text": "☒ Seal is dry",
+    "added": false, "numbers": [{"file": "☒ Seal is dry", "answer": "Seal is dry"}]}`.
+    A radio button has the sign `◉`. When boxes stand in columns far from the text, the
+    entry shows them in their order: `Is the pit dry? ☐ ☒`. A box without text beside it
+    is only `☒`. Nothing is added to the text. This holds for the form fields of a PDF:
+    boxes in a scan, or drawn as lines, are not found. A box that is set but has no
+    drawing of its own in the file can look empty on the picture; it is named too.
     A field with no drawing of its own, on a page that a program cut out of its form, is
     not on the picture. The value of a text field there is still compared.
     Hidden fields and password fields are left out, also of the picture.

@@ -42,7 +42,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, second_look, sent_name, table_place, titles, undrawn, word_text
+from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, second_look, sent_name, set_boxes, table_place, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -1768,6 +1768,23 @@ def _use_own_text(pr: dict, text: str) -> None:
               data=cell_pages.text_page(text), page_image=True)
 
 
+def _boxes_without_mark(page_results, source: dict[int, dict]) -> list[dict]:
+    """The set check boxes and radio buttons of a form whose state is not in the answer. It is named, not added."""
+    out = []
+    for pr in page_results:
+        boxes = (source.get(pr["page"]) or {}).get("boxes")
+        if not pr["ok"] or not boxes:
+            continue
+        try:
+            found = set_boxes.lost(boxes, coverage.page_text(pr["data"]))
+        except Exception as e:  # noqa: BLE001 - a check must never cost the document
+            logger.warning("check boxes: a page cannot be compared: %s", type(e).__name__)
+            continue
+        out += [{"page": pr["page"], "text": box["text"], "added": False,
+                 **({"numbers": box["numbers"]} if "numbers" in box else {})} for box in found]
+    return out
+
+
 def _still_short(page: dict, data: dict, added: list[dict]) -> bool:
     """With the added lines too, the page has less than half of the file's text. A check that fails proves nothing: True."""
     check = _compare(page, {**data, "semantic_chunks": [*(data.get("semantic_chunks") or []), *added]})
@@ -1910,6 +1927,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
             short.append(n)
         missing += [{"page": n, "text": line["text"], "added": add and line["sure"],
                      **({"numbers": line["numbers"]} if line.get("numbers") else {})} for line in check.lines]
+    missing = sorted([*missing, *_boxes_without_mark(page_results, source)], key=lambda line: line["page"])
     letters_report = {}
     lost = _undrawn_letters(page_results, file_path, output_dir) if input_class == "office" else []
     if lost:

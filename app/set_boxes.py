@@ -1,0 +1,209 @@
+"""Does the answer say which check boxes and radio buttons of a form are set?
+
+The model writes the marks of some forms and leaves out those of others. Then "Seal is dry" is in the
+text, and nobody sees that its box is set. ``labels`` finds the text beside each box of a page, ``lost``
+gives the set boxes that have no mark beside this text in the answer. Nothing goes into the text.
+"""
+from __future__ import annotations
+
+import bisect
+import html
+import re
+import unicodedata
+
+EMPTY, CHECKED, CHOSEN = "☐", "☒", "◉"
+_MOST = 1000            # boxes of one page that get a label
+_NEAR = 25.0            # points between a box and its label
+_ROW = 6.0              # points between the middles of the boxes of one line
+_GAP = 15.0             # points: a wider gap ends the label
+
+# --- the page ----------------------------------------------------------------------------------------------------
+
+
+def labels(chars: list[tuple[float, float, float, str]], boxes: list[dict]) -> list[dict]:
+    """``chars``: (left, middle of its height, right, character) in points of the page as it is shown, y downwards.
+    A character after a space has it in front: " a".
+    ``boxes``: {"at": (left, top, right, bottom), "on", "radio"}. Returns {"on", "radio", "label", "row", "marks"} for
+    each box in reading order. "row": the text at the left end of the line when it is not the label, "Is the pit dry?"
+    for "Yes". "marks": the boxes of the line as they are set, for boxes in columns far from the text."""
+    boxes = sorted(boxes[:_MOST], key=lambda b: b["at"][1] + b["at"][3])
+    chars = sorted((c for c in chars if c[3].strip()), key=lambda c: c[1])
+    heights, middles = [c[1] for c in chars], [(b["at"][1] + b["at"][3]) / 2 for b in boxes]
+    found = []
+    for box, middle in zip(boxes, middles):
+        left, top, right, bottom = box["at"]
+        near = min(max(4.0, (bottom - top) / 2), 8.0)
+        line = sorted(chars[bisect.bisect_left(heights, middle - near):bisect.bisect_right(heights, middle + near)])
+        beside = [b for b in boxes[bisect.bisect_left(middles, middle - near):bisect.bisect_right(middles, middle + near)]]
+        starts, ends = sorted(b["at"][0] for b in beside), sorted(b["at"][2] for b in beside)
+        after, before = bisect.bisect_right(starts, left), bisect.bisect_left(ends, right) - 1
+        stop = starts[after] if after < len(starts) else float("inf")
+        start = ends[before] if before >= 0 else float("-inf")
+        behind = _run([c for c in line if right - 1 <= c[0] and c[2] <= stop + 1])
+        ahead = _run([c for c in line if start - 1 <= c[0] and c[2] <= left + 1], backwards=True)
+        far = _run([c for c in line if c[0] < min(starts)], limit=3 * _GAP)
+        if behind and re.fullmatch(r"\(?(\d{1,3}[a-z]?|[a-z]|[ivx]{1,4})[.)]?|\W+", "".join(c[3] for c in ahead), re.I):
+            ahead = []                                  # "3. [x] Seal is dry"
+        found.append((box, sorted(beside, key=lambda b: b["at"][0]), (behind, behind[0][0] - right if behind else None),
+                      (ahead, left - ahead[-1][2] if ahead else None), far))
+    # Text at both sides, both near: the other boxes of the page show at which side their labels are.
+    def side(after: float | None, before: float | None) -> int:
+        """1: the label is at the right for sure. -1: at the left. 0: not sure."""
+        after, before = (4 * _NEAR if gap is None else max(gap, 1.0) for gap in (after, before))
+        return (2 * after < before and after <= _NEAR) - (2 * before < after and before <= _NEAR)
+    votes = sum(side(after, before) for _, _, (_, after), (_, before), _ in found)
+    out, row_no, row_at = [], 0, None
+    for (box, beside, (behind, after), (ahead, before), far), middle in zip(found, middles):
+        if row_at is not None and middle - row_at > _ROW:
+            row_no, row_at = row_no + 1, None
+        row_at = middle if row_at is None else row_at
+        at_right = (side(after, before) or votes) >= 0
+        run, gap = (behind, after) if at_right else (ahead, before)
+        if gap is None or gap > _NEAR:
+            run, gap = (ahead, before) if at_right else (behind, after)
+        label = _text(run) if gap is not None and gap <= _NEAR else ""
+        row, marks = _text(far), ""
+        if not label and len(beside) == 1:
+            label = row
+        elif not label and row:
+            marks = " ".join(EMPTY if not b["on"] else CHOSEN if b["radio"] else CHECKED for b in beside)
+        out.append((row_no, box["at"][0], {"on": box["on"], "radio": box["radio"], "label": label,
+                                           "row": "" if row == label else row, "marks": marks}))
+    return [box for *_, box in sorted(out, key=lambda b: b[:2])]
+
+
+def _run(chars: list, backwards: bool = False, limit: float = _GAP) -> list:
+    """The characters up to the first wide gap, from the left, or from the right."""
+    if backwards:
+        for i in range(len(chars) - 1, 0, -1):
+            if chars[i][0] - chars[i - 1][2] > limit:
+                return chars[i:]
+        return chars
+    for i in range(1, len(chars)):
+        if chars[i][0] - chars[i - 1][2] > limit:
+            return chars[:i]
+    return chars
+
+
+def _text(run: list) -> str:
+    text = "".join(char for *_, char in run)[:300]
+    return " ".join(re.sub(r"[.\u2026_\s]{4,}", " ", text).strip(" .:_").split()) if re.search(r"\w", text) else ""
+
+
+# --- the answer --------------------------------------------------------------------------------------------------
+
+_S, _W, _E = "\ue001", "\ue002", "\ue003"           # a mark, a sign that is a mark only beside a label, an empty box
+_SIGNS = str.maketrans({**dict.fromkeys("☒☑✓✔✅⊠⊗◉⦿⊙🗹🗷🗸🔘\uf0fe\uf0fd\uf052\uf053", f" {_S} "),
+                        **dict.fromkeys("■●◼⬛✗✘✕✖×⬤\uf0fc\uf0fb", f" {_W} "),
+                        **dict.fromkeys("☐□◻⬜❏❑▢○◯\uf0a8\uf06f\uf0a3", f" {_E} ")})
+_LATEX = {**dict.fromkeys(("boxtimes", "checkmark", "CheckedBox", "XBox", "odot", "otimes"), _S),
+          **dict.fromkeys(("blacksquare", "bullet", "times"), _W), **dict.fromkeys(("square", "Box", "Square", "bigcirc"), _E)}
+_COMMAND = re.compile(r"\\([A-Za-z]+)")
+_BRACKETS = re.compile(r"\[ ?([xX\ue001\ue002]) ?\]|\( ?([xX\ue001\ue002]) ?\)|(\[ {0,3}\]|\( {0,3}\))")
+_INPUT = re.compile(r"<input\b([^<>]{0,300})>", re.I)
+_NEW_LINE = re.compile(r"</?(?:tr|p|br|li|div|table|thead|tbody|h\d)\b[^<>]{0,300}>", re.I)
+_TAG = re.compile(r"</?[A-Za-z][^<>]{0,300}>")
+_TOKEN = re.compile(r"[\ue001-\ue003]|\n|[^\W_]+")
+
+
+def _tokens(text: str) -> list[str]:
+    """Words, marks and ends of lines."""
+    text = re.sub("[\ue001-\ue003]", "", html.unescape(text))
+    text = _INPUT.sub(lambda m: f" {_S if re.search('checked', m[1], re.I) else _E} ", text)
+    text = _TAG.sub(" ", _NEW_LINE.sub("\n", text)).translate(_SIGNS)
+    text = _COMMAND.sub(lambda m: f" {_LATEX.get(m[1], '')} ", re.sub(r"\\([\[\]()])", r"\1", text))
+    text = _BRACKETS.sub(lambda m: f" {_E if m[3] else _S} ", text)
+    return _TOKEN.findall(unicodedata.normalize("NFKC", text).casefold())
+
+
+class _Answer:
+    def __init__(self, text: str):
+        tokens = _tokens(text)
+        self.marks = tokens.count(_S)
+        self.words, self.line_of, self.lines, line = [], [], [], []
+        for token in [*tokens, "\n"]:
+            if token != "\n":
+                line.append(len(self.words))
+                self.words.append(token)
+                self.line_of.append(len(self.lines))
+            elif line:
+                self.lines.append((line[0], line[-1]))
+                line = []
+        # The letters without spaces: the file and the model divide words in different ways. Where each word starts and ends:
+        self.starts, self.ends, at, parts = {}, {}, 0, []
+        for i, word in enumerate(self.words):
+            if word in (_S, _W, _E):
+                word = "\n"                             # no label goes over a mark
+            self.starts[at], self.ends[at + len(word)] = i, i
+            parts.append(word)
+            at += len(word)
+        self.joined = "".join(parts)
+
+    def states(self, label: str) -> list[str | None]:
+        """For each place of the label: a mark (_S), an empty box (_E), or nothing beside it (None)."""
+        label = "".join(t for t in _tokens(label) if t not in (_S, _W, _E, "\n"))
+        out, at = [], self.joined.find(label) if label else -1
+        while at >= 0 and len(out) < 2000:
+            first, last = self.starts.get(at), self.ends.get(at + len(label))
+            if first is not None and last is not None:
+                out.append(self._beside(first, last))
+            at = self.joined.find(label, at + 1)
+        return out
+
+    def _beside(self, first: int, last: int) -> str | None:
+        def sign(i: int, line: int) -> str | None:
+            """The mark at this place, in the same line or in a line of its own."""
+            if not 0 <= i < len(self.words):
+                return None
+            start, end = self.lines[self.line_of[i]]
+            word = self.words[i]
+            if self.line_of[i] != line and (start != end or word == "x"):
+                return None
+            return _S if word in (_S, _W, "x") else _E if word == _E else None
+
+        before, after = sign(first - 1, self.line_of[first]), sign(last + 1, self.line_of[last])
+        start, end = self.lines[self.line_of[first]]
+        begins, ends = self.words[start] in (_S, _W, _E), self.words[self.lines[self.line_of[last]][1]] in (_S, _W, _E)
+        if after == _E and last + 2 <= self.lines[self.line_of[last]][1] and sign(last + 2, self.line_of[last]) == _S:
+            after = _S                                  # two columns, the second one is set
+        if begins and ends:
+            return _S if _S in (before, after) else before or after
+        return after or before if ends else before or after
+
+
+def lost(boxes: list[dict], answer: str) -> list[dict]:
+    """[{"text": "☒ Seal is dry", "numbers": [{"file": "☒ Seal is dry", "answer": "Seal is dry"}]}] for each set box whose mark is
+    not in the answer. No "numbers" when the label is not in the answer too."""
+    if not any(box["on"] for box in boxes):
+        return []
+    page, all_set = _Answer(answer), sum(box["on"] for box in boxes)
+    enough = page.marks >= all_set                      # the marks can stand at another place than beside the labels
+    same: dict[str, list[int]] = {}
+    for i, box in enumerate(boxes):
+        same.setdefault(box["label"] or box["row"], []).append(i)
+    out: dict[int, dict] = {}
+    for label, group in same.items():
+        wanted = [i for i in group if boxes[i]["on"]]
+        if not wanted or not label:
+            continue
+        rows = not boxes[wanted[0]]["label"]            # the boxes of one line, far from its text
+        states = page.states(label)
+        if len(states) == len(group) and not rows:
+            pairs = [(i, state) for i, state in zip(group, states) if boxes[i]["on"] and state != _S]
+            known = True
+        else:
+            missing = len({boxes[i]["marks"] for i in wanted} if rows else wanted) - states.count(_S)
+            state = _E if states and None not in states else None
+            pairs, known = [(i, state) for i in wanted[:max(0, missing)]], len(group) == 1 or missing >= len(wanted)
+        for i, state in pairs:
+            if state is None and enough:
+                continue
+            box = boxes[i]
+            mark = CHOSEN if box["radio"] else CHECKED
+            said = f"{label} {box['marks']}" if rows else f"{mark} {label}"
+            row = f"{box['row']} " if known and not rows and len(group) > 1 and box["row"] else ""
+            out[i] = {"text": row + said, **({"numbers": [{"file": said, "answer": f"{EMPTY} {label}" if state == _E else label}]} if states else {})}
+    bare = [i for i, box in enumerate(boxes) if box["on"] and not (box["label"] or box["row"])]
+    for i in bare[:max(0, all_set - page.marks - len(out))]:
+        out[i] = {"text": CHOSEN if boxes[i]["radio"] else CHECKED}
+    return [out[i] for i in sorted(out)]
