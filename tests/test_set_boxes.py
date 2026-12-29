@@ -165,9 +165,11 @@ def test_as_many_marks_as_boxes_at_another_place_are_no_loss():
 
 # --- the whole conversion ------------------------------------------------------------------------------------------
 
-def test_the_answer_names_the_boxes_and_adds_nothing(tmp_path):
+def test_the_answer_names_the_boxes_that_only_the_file_calls_set(tmp_path):
     items = [(72, 740, "PUMP CHECK SHEET"), (90, 700, "Seal is dry"), (90, 680, "Oil level is correct"), (90, 660, "Class B")]
-    (tmp_path / "f.pdf").write_bytes(form((words(items), [tick("a", True, 72, 698), tick("b", False, 72, 678), tick("c", True, 72, 658, radio=True)])))
+    empty = {"states": {"Yes": b"q Q", "Off": b"q Q"}}
+    boxes = [tick("a", True, 72, 698) | empty, tick("b", False, 72, 678), tick("c", True, 72, 658, radio=True) | empty]
+    (tmp_path / "f.pdf").write_bytes(form((words(items), boxes)))
     answer = _convert(tmp_path / "f.pdf", tmp_path, Client(_reply(["PUMP CHECK SHEET", "Seal is dry", "Oil level is correct", "Class B"])))
     log = answer["processing_log"]
     assert log["missing_text"] == [

@@ -2,7 +2,8 @@
 
 The model writes the marks of some forms and leaves out those of others. Then "Seal is dry" is in the
 text, and nobody sees that its box is set. ``labels`` finds the text beside each box of a page, ``lost``
-gives the set boxes that have no mark beside this text in the answer. Nothing goes into the text.
+gives the set boxes that have no mark beside this text in the answer. ``write`` puts the mark into the text
+when the page shows it and its place is without doubt.
 """
 from __future__ import annotations
 
@@ -80,7 +81,8 @@ def labels(chars: list[tuple[float, float, float, str, int]], boxes: list[dict])
         elif not label and row:
             marks = " ".join(EMPTY if not b["on"] else CHOSEN if b["radio"] else CHECKED for b in beside)
         out.append((row_no, box["at"][0], {"on": box["on"], "radio": box["radio"], "label": label,
-                                           "row": "" if row == label else row, "marks": marks, "line": row_no}))
+                                           "row": "" if row == label else row, "marks": marks, "line": row_no,
+                                           **({"drawn": True} if box.get("drawn") else {})}))
     return [box for *_, box in sorted(out, key=lambda b: b[:2])]
 
 
@@ -214,7 +216,7 @@ def _words(label: str) -> list[str]:
 
 def lost(boxes: list[dict], answer: str) -> list[dict]:
     """[{"text": "☒ Seal is dry", "numbers": [{"file": "☒ Seal is dry", "answer": "Seal is dry"}]}] for each set box whose mark is
-    not in the answer. No "numbers" when the label is not in the answer too."""
+    not in the answer. No "numbers" when the label is not in the answer too. "write": (mark, label) when nothing is in doubt for ``write``."""
     if not any(box["on"] for box in boxes):
         return []
     page, groups = _Answer(answer), {}
@@ -225,6 +227,7 @@ def lost(boxes: list[dict], answer: str) -> list[dict]:
     states = {key: [page.state(*place) for place in places[key]] for key in groups if not key[1]}
     # Marks that stand at no label: the model can have put a mark at another place.
     spare = page.marks - sum(state.count(_S) for state in states.values())
+    sure = spare == 0
     out: dict[int, dict] = {}
     for (label, far), group in groups.items():
         if not label or not far:
@@ -264,8 +267,24 @@ def lost(boxes: list[dict], answer: str) -> list[dict]:
                 continue
             said = f"{CHOSEN if boxes[i]['radio'] else CHECKED} {label}"
             row = f"{boxes[i]['row']} " if known and len(group) > 1 and boxes[i]["row"] else ""
-            out[i] = {"text": row + said, **({"numbers": [{"file": said, "answer": f"{EMPTY} {label}" if state == _E else label}]} if here else {})}
+            out[i] = {"text": row + said, **({"numbers": [{"file": said, "answer": f"{EMPTY} {label}" if state == _E else label}]} if here else {}),
+                      **({"write": (said[0], label)} if sure and state is None and len(here) == len(group) == 1 and boxes[i].get("drawn") else {})}
     bare = [i for i, box in enumerate(boxes) if box["on"] and not (box["label"] or box["row"])]
     for i in bare[:max(0, len(bare) - max(0, spare))]:
         out[i] = {"text": CHOSEN if boxes[i]["radio"] else CHECKED}
     return [out[i] for i in sorted(out)]
+
+
+def write(data: dict, lines: list[str], mark: str, label: str) -> bool:
+    """Put the mark in front of the label in the answer of the page (its text and tables), when the label stands there
+    once, and once in the lines of the file. True: it is written."""
+    parts = re.findall(r"[^\W_]+", label)
+    find = re.compile(r"(?<![^\W_])" + r"[^\w<>|\n]{1,6}".join(map(re.escape, parts)) + r"(?![^\W_])", re.I)
+    places = [(item, key) for name, keys in (("semantic_chunks", ("content", "title")), ("tables", ("html", "caption")), ("figures", ("caption",)))
+              for item in data.get(name) or [] for key in keys if item.get(key)]
+    found = [(item, key, m.start()) for item, key in places for m in find.finditer(_TAG.sub(lambda m: "<" * len(m[0]), item[key]))]
+    if not parts or len(found) != 1 or found[0][1] not in ("content", "html") or sum(len(find.findall(line)) for line in lines) != 1:
+        return False
+    item, key, at = found[0]
+    item[key] = f"{item[key][:at]}{mark} {item[key][at:]}"
+    return True

@@ -1437,7 +1437,23 @@ def _boxes(doc, page) -> list[dict]:
     return found if any(box["on"] for box in found) else []
 
 
-def _box_labels(boxes: list[dict], chars: list[tuple], share, size: tuple[float, float]) -> list[dict]:
+def _mark_drawn(page, boxes: list[dict], size: tuple[float, float]) -> None:
+    """"drawn": True for each set box in which the picture shows a mark: dark points in its middle that only the form
+    draws. The state in the file alone can be set while the page shows an empty box."""
+    scale = min(3.0, 3000 / max(size))
+    with_form, without = (page.render(scale=scale, grayscale=True, may_draw_forms=on, draw_annots=on).to_pil() for on in (True, False))
+    for box in boxes:
+        left, top, right, bottom = box["at"]
+        x, y = (right - left) / 5, (bottom - top) / 5
+        middle = [round(scale * v) for v in (left + x, top + y, right - x, bottom - y)]
+        if box["on"] and middle[2] - middle[0] >= 4 and middle[3] - middle[1] >= 4:
+            both = zip(with_form.crop(middle).tobytes(), without.crop(middle).tobytes())
+            inked = sum(now < before - 80 for now, before in both)
+            if inked >= 0.03 * (middle[2] - middle[0]) * (middle[3] - middle[1]):
+                box["drawn"] = True
+
+
+def _box_labels(boxes: list[dict], chars: list[tuple], share, size: tuple[float, float], page) -> list[dict]:
     """The boxes with the text beside them (see set_boxes.labels). Their places, and those of ``chars``, are points of the page."""
     def shown(x0, y0, x1, y1):
         (left, right), (top, bottom) = (sorted(side * end for end in ends) for side, ends in zip(size, zip(share(x0, y0), share(x1, y1))))
@@ -1449,6 +1465,10 @@ def _box_labels(boxes: list[dict], chars: list[tuple], share, size: tuple[float,
             seen.append({**box, "at": (left, top, right, bottom)})
     if not any(box["on"] for box in seen):
         return []
+    try:
+        _mark_drawn(page, seen, size)
+    except Exception as e:  # noqa: BLE001 - then the boxes are named, and no mark is written
+        logger.warning("check boxes: the picture is not compared: %s", type(e).__name__)
     places = [(left, (top + bottom) / 2, right, char, line) for *at, char, line in chars for left, top, right, bottom in [shown(*at)]]
     return set_boxes.labels(places, seen)
 
@@ -1866,7 +1886,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                 if boxes:
                     size = (height, width) if turn in (90, 270) else (width, height)
                     try:
-                        out[number]["boxes"] = _box_labels(boxes, signs, share, size)
+                        out[number]["boxes"] = _box_labels(boxes, signs, share, size, page)
                     except Exception as e:  # noqa: BLE001 - the text of the page is there
                         logger.warning("check boxes: page %d: %s", number, type(e).__name__)
             finally:

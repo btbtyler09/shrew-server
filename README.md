@@ -862,9 +862,13 @@ Notes on the shape:
     entry shows them in their order: `Is the pit dry? ☐ ☒`. An empty mark at a set box,
     or a mark at another box, is named too. A box without text beside it is only `☒`: text
     above or below a box is not taken as its label, and of a label over two lines only the
-    first line is named. Nothing is added to the text. This holds for the form fields of a PDF:
-    boxes in a scan, or drawn as lines, are not found. A box that is set but has no
-    drawing of its own in the file can look empty on the picture; it is named too.
+    first line is named. This holds for the form fields of a PDF:
+    boxes in a scan, or drawn as lines, are not found. A box that is set in the file but
+    looks empty on the picture is named too.
+    **The mark goes into the text only without doubt:** the picture shows the box as set, the
+    label stands once on the page and once in the answer, and no mark or empty box stands beside
+    it. Then `☒ ` (or `◉ `) stands in front of the label, and the entry has `"added": true` and no
+    `numbers`. A mark that the model wrote is never changed. For a box that is not set, nothing is written.
     A field with no drawing of its own, on a page that a program cut out of its form, is
     not on the picture. The value of a text field there is still compared.
     Hidden fields and password fields are left out, also of the picture.
@@ -875,7 +879,7 @@ Notes on the shape:
     `missing_text_lines` is the full count). `"added": true`: the line is in
     the answer. **Added lines stand at the end of their page, not in their
     place**, in a chunk with the title "From the file's own text: left out by
-    the conversion". `"added": false`: the line is only named, because its
+    the conversion" (the mark of a check box stands at its label). `"added": false`: the line is only named, because its
     words are on the page in another order (a sentence whose words stand far
     apart is added), or because it is white text or
     stands once in the header or footer place, or because only a few letters are
@@ -889,7 +893,7 @@ Notes on the shape:
     **A lost sign** is named in the same way: `[{"file": "≤ 36", "answer": "36"}]`. This holds for ≤ ≥ < > ± ≈ in front of
     a number, Δ in front of a letter and Ω behind a number, when the same word or number stands beside it in the
     answer. A sign that stands alone, or in front of a letter ("σ ≤ x"), is not compared.
-    **A word that a line has more often than the answer** is named in the same way:
+    **A word that a row or a head has more often than the answer** is named in the same way (not in a sentence):
     `[{"file": "Jan Feb Mar (2 times)", "answer": "Jan Feb Mar (1 time)"}]`. So a lost column of a table with two
     years is seen. When the same line stands several times on the page and the answer has it fewer times, that is not named.
     **Not each change is found.** For the numbers, we
