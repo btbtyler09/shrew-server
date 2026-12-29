@@ -169,6 +169,27 @@ def _translate_http_error(e: "requests.HTTPError") -> Exception:
     return e
 
 
+class CutAnswer(requests.ConnectionError):
+    """The model server ended an answer with code 200 before it was complete."""
+
+
+def _check_end(error, finish_reason: str | None, stream: bool = False) -> None:
+    """Raise CutAnswer for half an answer. vLLM gives "abort" to all requests when it stops: as a 503, the page is not
+    the cause. An ``error`` object has its own code. A stream that ends without a word is a broken connection."""
+    if error:
+        code = error.get("code") if isinstance(error, dict) else None
+        code = code if isinstance(code, int) and 400 <= code <= 599 else 500
+    elif finish_reason == "abort":
+        code = 503
+    elif stream and finish_reason is None:
+        raise CutAnswer("the answer has no end")
+    else:
+        return
+    response = requests.Response()
+    response.status_code = code
+    raise CutAnswer(f"the model server ended the answer: {str(error or finish_reason)[:300]}", response=response)
+
+
 def make_text_content(text: str) -> dict:
     """Create a text content part."""
     return {"type": "text", "text": text}
@@ -256,6 +277,7 @@ class VLMClient:
                 )
             resp.raise_for_status()
             result = resp.json()
+            _check_end(result.get("error"), (result.get("choices") or [{}])[0].get("finish_reason"))
             elapsed = time.time() - start
 
             usage = result.get("usage", {})
@@ -385,6 +407,8 @@ class VLMClient:
                         if line[0] in "{[":
                             logger.warning("a part of the answer of the model server cannot be read (%d characters)", len(line))
                         continue
+                    if evt.get("error"):
+                        _check_end(evt["error"], None)
                     for choice in evt.get("choices") or []:
                         piece = (choice.get("delta") or {}).get("content") or ""
                         if piece:
@@ -404,6 +428,7 @@ class VLMClient:
                         # the connection, which cancels the generation server-side.
                         finish_reason = aborted
                         break
+                _check_end(None, finish_reason, stream=True)
 
         except ClientLeft:
             raise

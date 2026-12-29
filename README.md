@@ -1028,7 +1028,8 @@ ones. The final answer has its own number, `processing_log.failed_pages`. It can
 the PDF, or higher, because a page that could not be drawn is counted only there. A block of a text file does not fail: without an
 answer from the model it has the text of the file.
 
-When the connection to the model server broke at some pages, or a gateway in front of it answered 502, 503 or 504, the server
+When the connection to the model server broke at some pages, or a gateway in front of it answered 502, 503 or 504,
+or the model server ended an answer in the middle (`finish_reason` = `abort`, or an `error` object in the stream), the server
 waits at the end, for 60 seconds at most in one document, and asks for these pages again. A `Retry-After` of the gateway counts
 inside this time. `pages_failed` then goes down, and `pages_done` stays. The answer is ready later only when a page was lost in
 this way.
