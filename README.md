@@ -821,6 +821,13 @@ Notes on the shape:
   cross-page table fragments.
 - A part of a page is in `images` one time. When the model gives it several captions, `caption` has all of them,
   separated by "; ". The markdown then has one reference for each caption, all with the same number.
+- A page that is a drawing always has one picture of the whole page. When the model marked only parts of it, one
+  more entry comes after all others: `bbox` is the whole page, `caption` the sheet number and the title,
+  `description` the other data of the title block (sheet, drawing number, revision, project, client) and the
+  captions of the views. All of this comes from the text of the page. A page counts as a drawing when it is 11 x 17
+  inch or larger and has a picture that is not a photo (and less than 300 words of running text) or a title block, or
+  when a smaller page has both a title block and such a picture. Title blocks are found in English only. This is for
+  the contracts v0.5 and v0.6, not for `pipeline_mode=raw`.
 - `rows_narrower_than_head` of a table is `true` when more than half of its rows end before the last
   heading. Values can then stand under a wrong heading: compare the table with the page before you use it.
   Under three or more headings, a line of one cell, such as "Part A", does not count as a row.

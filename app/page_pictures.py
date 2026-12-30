@@ -4,6 +4,17 @@ from __future__ import annotations
 
 import hashlib
 
+from PIL import Image
+
+DRAWING_LONG_EDGE = 4000            # points: the small letters of a 36 x 24 inch sheet stay readable
+
+
+def save_small(picture: Image.Image, path: str) -> None:
+    """A picture of a drawing as PNG with 256 colours: a tenth of the size, and lines and letters stay sharp."""
+    picture = picture.convert("RGB")
+    picture.thumbnail((DRAWING_LONG_EDGE, DRAWING_LONG_EDGE), Image.LANCZOS)
+    picture.quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(path)
+
 
 def _place(figure: dict):
     """The same for two figures only when they are the same picture; None: it has no place on a page."""

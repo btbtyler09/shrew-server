@@ -42,7 +42,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_pictures, page_store, second_look, sent_name, set_boxes, table_place, titles, undrawn, word_text
+from . import cell_pages, coverage, drawing_page, exact_text, last_look, lookalike, ooxml, page_pictures, page_store, second_look, sent_name, set_boxes, table_place, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -653,8 +653,8 @@ def _figure_placements(doc: dict) -> tuple[dict, set]:
     placed: set = set()
     used_chunks: set = set()
     for f in doc["figures"]:
-        if not f.get("crop_path"):
-            continue  # no image to link — nothing to place
+        if not f.get("crop_path") or f.get("whole_page"):
+            continue  # no image to link — nothing to place; a whole page takes the place of no line
         for caption in page_pictures.captions(f):
             cap = _norm_caption(caption)
             if not cap:
@@ -684,7 +684,7 @@ def _picture_lines(figure: dict, number: int, placed: set) -> list[str]:
 def _caption_placeholders(doc: dict) -> dict[str, str]:
     """{chunk_id: its text beside the caption} for the chunks that repeat the
     caption of a figure or table."""
-    caps = [(c, _pages_of(x)) for x in [*doc["figures"], *doc["tables"]] for c in page_pictures.captions(x) if _norm_caption(c)]
+    caps = [(c, _pages_of(x)) for x in [*doc["figures"], *doc["tables"]] if not x.get("whole_page") for c in page_pictures.captions(x) if _norm_caption(c)]
     found: dict[str, str] = {}
     for ch in doc["chunks"]:
         cap = next((c for c, pages in caps if pages & _pages_of(ch) and _chunk_matches_caption(ch, _norm_caption(c))), None)
@@ -775,6 +775,11 @@ def synthesize_markdown(doc: dict) -> str:
         blocks.append(f"<page {p}>\n{inner}\n</page {p}>")
 
     return "\n\n".join(blocks).strip()
+
+
+def _only_page(doc: dict, page: int) -> dict:
+    return {**doc, "pages": [p for p in doc["pages"] if p["page"] == page],
+            **{part: [x for x in doc[part] if x["page"] == page] for part in ("chunks", "tables", "figures")}}
 
 
 _META_LABELS = (
@@ -1539,6 +1544,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # descriptive error rather than a bare KeyError inside the projection.
     _validate_document(doc)
     page_pictures.same_picture_once(doc)
+    if hires_images and is_v05(decode.contract) and not raw:
+        by_model = {pr["page"]: hires_images[pr["page"]] for pr in page_results
+                    if pr["ok"] and pr["source"] == "model" and pr["page"] in hires_images}
+        drawing_page.pictures(doc, page_dims, by_model, os.path.join(output_dir, "crops"),
+                              lambda page: synthesize_markdown(_only_page(doc, page)))
 
     # Bounded document-level summary (platform ops 2026-09-23): the joined
     # per-page summaries grew linearly with page count (1.1 MB on a 3,501-page

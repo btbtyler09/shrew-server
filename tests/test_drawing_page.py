@@ -1,0 +1,196 @@
+"""A page that is a drawing has one picture of the whole page, with the title and the data of its title block."""
+import json
+
+import pytest
+from PIL import Image
+
+from app import drawing_page
+from tests.form_files import form
+from tests.test_missing_text import Client, _convert, _reply
+from tests.test_same_picture_once import links
+from tests.test_set_boxes import words
+
+SHEET, LETTER, TABLOID = (2592, 1728), (612, 792), (792, 1224)
+VIEW = {"figure_id": "f1", "page": 1, "bbox": [[100, 100], [400, 100], [400, 500], [100, 500]], "caption": "SECTION A", "description": "A section of the weir.", "crop_path": "x.png"}
+PHOTO = {**VIEW, "caption": "Photo of the gate", "description": "A photograph."}
+RUNNING = "The council met on Tuesday to speak about the new bridge over the river, and many people of the town came to hear what the engineer had to say about it. "
+BLOCK = ["Client: TOWN OF EXAMPLE", "Project: NEW WEIR AT MILL CREEK", "Drawn: AB", "Checked: CD", "Project No. 4711", "Title: PLAN AND SECTIONS", "Sheet No. C-07", "Sheet 9 of 12"]
+
+
+def text(*lines):
+    return "\n\n".join(lines)
+
+
+@pytest.mark.parametrize("name, page, figures, size, drawing", [
+    ("a large page with a picture", text("Notes"), [VIEW], SHEET, True),
+    ("11 x 17 inch", text("Notes"), [VIEW], TABLOID, True),
+    ("the same page on its side", text("Notes"), [VIEW], TABLOID[::-1], True),
+    ("a letter page with a picture", text("Notes"), [VIEW], LETTER, False),
+    ("a letter page with a title block and a picture", text(*BLOCK), [VIEW], LETTER, True),
+    ("a letter page with a title block, no picture", text(*BLOCK), [], LETTER, False),
+    ("a large page with a title block, no picture", text(*BLOCK), [], SHEET, True),
+    ("a large page with only a photo", text("Notes"), [PHOTO], SHEET, False),
+    ("a large table without a picture", "<table><tr><td>1</td><td>2</td></tr></table>", [], SHEET, False),
+    ("a newspaper", text(*[RUNNING * 2] * 8), [VIEW], SHEET, False),
+    ("a drawing with long notes and a title block", text(*[RUNNING * 2] * 8, *BLOCK), [VIEW], SHEET, True),
+    ("a newspaper that speaks about a drawn plan", text(*[RUNNING + "The plan was drawn, checked and approved, and the scale of the design is large."] * 9), [VIEW], SHEET, False),
+    ("the size is not known", text("Notes"), [VIEW], None, False),
+])
+def test_which_page_is_a_drawing(name, page, figures, size, drawing):
+    assert drawing_page.is_drawing(page, figures, size) is drawing
+
+
+def named(page, figures=(VIEW, {**VIEW, "caption": "SECTION B"}), chunks=()):
+    return drawing_page.title_and_data(page, list(chunks), list(figures))
+
+
+def test_title_and_data_of_the_title_block():
+    caption, description = named(text(*BLOCK))
+    assert caption == "C-07 PLAN AND SECTIONS"
+    assert description == "Sheet 9 of 12. Project: NEW WEIR AT MILL CREEK. Project No. 4711. Client: TOWN OF EXAMPLE. SECTION A. SECTION B"
+
+
+@pytest.mark.parametrize("line", ["Sheet No. C-07", "Sheet No.: C-07", "- Sheet No. — C-07", "**SHEET NO:** C-07", "<td>Sheet No.</td><td>C-07</td>", "Sheet No.\n\nC-07",
+                                  "Project No. 4711 Title PLAN AND SECTIONS Sheet No. C-07 Sheet 9 of 12"])
+def test_forms_of_the_sheet_number(line):
+    assert named(text("# PLAN AND SECTIONS", line))[0] == "C-07 PLAN AND SECTIONS"
+
+
+def test_a_number_without_its_label_is_not_used():
+    assert named(text("# PLAN AND SECTIONS", "C-07", "Sheet No."))[0] == "PLAN AND SECTIONS"
+    assert named(text("# PLAN AND SECTIONS", "Sheet No. see list"))[0] == "PLAN AND SECTIONS"
+
+
+def test_the_drawing_number_stands_in_for_the_sheet_number():
+    caption, description = named(text("# TANK", "Drawing No. EX-100", "Rev. 3"))
+    assert caption == "EX-100 TANK" and "Revision 3" in description
+    caption, description = named(text("# TANK", "Sheet No. 4", "Drawing No. EX-100"))
+    assert caption == "4 TANK" and "Drawing No. EX-100" in description
+
+
+@pytest.mark.parametrize("line", ["PROJECT TRAFFIC CONTROL PLAN", "Project Manager: A. Person", "Project Coordinator AB"])
+def test_a_word_that_is_no_label_gives_no_project(line):
+    assert "Project" not in named(text("# PLAN", line))[1]
+
+
+def test_a_title_that_is_only_the_client_is_not_the_title():
+    assert named(text("# SITE PLAN", "Client: TOWN OF EXAMPLE", "Title: TOWN OF EXAMPLE"))[0] == "SITE PLAN"
+
+
+def test_labels_without_values_do_not_take_the_next_line():
+    """The file's own text can have all labels first and the values far below."""
+    page = text("# SITE PLAN", "## From the file's own text: left out by the conversion", "Title", "12 Main Street", "Client", "Baton")
+    chunks = [{"title": "From the file's own text: left out by the conversion"}]
+    assert named(page, chunks=chunks) == ("SITE PLAN", "SECTION A. SECTION B")
+
+
+def test_the_caption_of_the_only_picture_is_the_title():
+    assert named("Rev. 4 of the report", [{**VIEW, "caption": "Figure 9-1 Cooling system"}]) == ("Figure 9-1 Cooling system", "A section of the weir")
+
+
+def test_a_title_that_the_model_made_up_is_not_used():
+    page = text("## Header and client data", "Notes")
+    figures = [{**VIEW, "caption": None}]
+    assert named(page, figures, [{"title": "Header and client data", "title_source": "model"}])[0] is None
+    assert named(page, figures, [{"title": "Header and client data", "title_source": "document"}])[0] == "Header and client data"
+
+
+def test_a_page_without_pictures_names_its_headings():
+    assert named(text("# LEGEND", "# VALVES", "# PIPES"), []) == ("LEGEND", "VALVES. PIPES")
+
+
+# --- the pictures
+
+
+@pytest.fixture
+def page(tmp_path):
+    """One page of 1,800 x 1,200 points with two views, and its record."""
+    render = tmp_path / "p1.png"
+    picture = Image.new("RGB", (1800, 1200), "white")
+    for i in range(300):
+        picture.paste((i % 256, 2 * i % 256, 90), (3 * i, 2 * i, 3 * i + 40, 2 * i + 9))
+    picture.save(render)
+    figures = []
+    for i, (x0, y0, x1, y1) in enumerate([(180, 120, 720, 600), (900, 600, 1500, 1100)], start=1):
+        crop = tmp_path / f"f{i}.png"
+        picture.crop((x0, y0, x1, y1)).save(crop)
+        figures.append({**VIEW, "figure_id": f"f{i}", "caption": f"SECTION {'AB'[i - 1]}", "crop_path": str(crop),
+                        "bbox": [[x0 / 1.8, y0 / 1.2], [x1 / 1.8, y0 / 1.2], [x1 / 1.8, y1 / 1.2], [x0 / 1.8, y1 / 1.2]]})
+    return {"doc_id": "d", "figures": figures, "chunks": [], "tables": [], "pages": [{"page": 1}]}, {1: str(render)}, tmp_path
+
+
+def add(page, size=SHEET, lines=BLOCK):
+    doc, renders, folder = page
+    drawing_page.pictures(doc, {1: size}, renders, str(folder), lambda n: text(*lines))
+    return doc["figures"]
+
+
+def test_the_whole_page_comes_after_the_views(page):
+    figures = add(page)
+    assert [f["figure_id"] for f in figures] == ["f1", "f2", "d_p1_page"]
+    whole = figures[-1]
+    assert (whole["page"], whole["caption"]) == (1, "C-07 PLAN AND SECTIONS")
+    assert whole["bbox"] == [[0.0, 0.0], [1000.0, 0.0], [1000.0, 1000.0], [0.0, 1000.0]]
+    assert Image.open(whole["crop_path"]).size == (1800, 1200)
+
+
+def test_a_page_that_is_no_drawing_gets_nothing(page):
+    before = [dict(f) for f in page[0]["figures"]]
+    assert add(page, LETTER, ["Notes"]) == before
+
+
+@pytest.mark.parametrize("share, added", [(0.95, 0), (0.85, 1)])
+def test_a_picture_of_nearly_the_whole_page_is_enough(page, share, added):
+    page[0]["figures"] = [{**page[0]["figures"][0], "bbox": [[0, 0], [1000, 0], [1000, 1000 * share], [0, 1000 * share]]}]
+    assert len(add(page)) == 1 + added
+
+
+def test_a_whole_box_without_a_picture_is_not_enough(page):
+    page[0]["figures"] = [{**page[0]["figures"][0], "bbox": [[0, 0], [1000, 0], [1000, 1000], [0, 1000]], "crop_path": None}]
+    assert len(add(page)) == 2
+
+
+def test_the_picture_is_at_most_4000_points_long_and_has_256_colours(page):
+    Image.effect_noise((5000, 2500), 90).convert("RGB").save(page[1][1])
+    with Image.open(add(page)[-1]["crop_path"]) as whole:
+        assert whole.size == (4000, 2000) and whole.mode == "P" and len(whole.getcolors()) <= 256
+
+
+# --- through the whole conversion
+
+
+def converted(tmp_path, monkeypatch, box, lines, figures, **reply):
+    monkeypatch.setenv("SHREW_CONTRACT", "v0.6")
+    (tmp_path / "f.pdf").write_bytes(form((words([(72, 740 - 20 * i, line) for i, line in enumerate(lines)]), []))
+                                     .replace(b"/MediaBox [0 0 612 792]", box))
+    page = {**json.loads(_reply(lines)), "figures": figures, **reply}
+    return _convert(tmp_path / "f.pdf", tmp_path, Client(json.dumps(page)))
+
+
+def figure(caption):
+    return {"bbox": VIEW["bbox"], "caption": caption, "description": "A section."}
+
+
+def test_a_drawing_gets_its_picture_and_one_line_in_the_text(tmp_path, monkeypatch):
+    lines = ["PLAN AND SECTIONS", *BLOCK]
+    answer = converted(tmp_path, monkeypatch, b"/MediaBox [0 0 1728 1224]", lines, [figure("SECTION A")])
+    assert [i["index"] for i in answer["images"]] == [1, 2]
+    whole = answer["images"][1]
+    assert whole["data"] and whole["format"] == "png" and whole["page"] == 1 and whole["caption"] == "C-07 PLAN AND SECTIONS"
+    assert links(answer["markdown"])[-1] == ("C-07 PLAN AND SECTIONS", 2)
+    for line in lines:
+        assert line in answer["markdown"]           # the picture takes the place of no line of the page
+
+
+def test_the_title_as_a_line_of_the_page_stays_text(tmp_path, monkeypatch):
+    """The caption of a view can stand in the text as its own part, and the picture takes its place. The whole page does not."""
+    parts = [{"chunk_id": str(i), "title": None, "content": line, "keywords": [], "section_type": "body"}
+             for i, line in enumerate(["C-07 PLAN AND SECTIONS", *BLOCK], start=1)]
+    answer = converted(tmp_path, monkeypatch, b"/MediaBox [0 0 1728 1224]", ["C-07 PLAN AND SECTIONS", *BLOCK], [figure("SECTION A")], semantic_chunks=parts)
+    assert answer["markdown"].replace("![C-07 PLAN AND SECTIONS]", "").count("C-07 PLAN AND SECTIONS") == 1
+    assert links(answer["markdown"])[-1] == ("C-07 PLAN AND SECTIONS", 2)
+
+
+def test_an_ordinary_page_is_as_before(tmp_path, monkeypatch):
+    answer = converted(tmp_path, monkeypatch, b"/MediaBox [0 0 612 792]", ["Notes for the pump", "The motor is dry"], [figure("SECTION A")])
+    assert [i["caption"] for i in answer["images"]] == ["SECTION A"]
