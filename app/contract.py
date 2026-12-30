@@ -340,6 +340,15 @@ def envelope(bb):
     return None
 
 
+def has_area(bb) -> bool:
+    """A picture can be made from this box: no side is under 0.5 % of the page."""
+    e = envelope(bb)
+    if e is None:
+        return False
+    x0, y0, x1, y1 = (max(0, min(1000, c)) for c in e)
+    return x1 - x0 >= 5 and y1 - y0 >= 5
+
+
 # --------------------------------------------------------------------------- v0.5 output schema
 
 FIVE_KEYS = ("metadata", "summary", "semantic_chunks", "figures", "tables")

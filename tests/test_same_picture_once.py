@@ -103,8 +103,8 @@ def test_two_different_data_of_a_chart_are_both_kept(tmp_path):
     assert "Power" in images[0]["caption"]
 
 
-def test_a_box_too_small_for_a_picture_keeps_each_caption(tmp_path):
-    small = [[10.0, 10.0], [60.0, 10.0], [60.0, 60.0], [10.0, 60.0]]
+def test_a_box_without_an_area_keeps_each_caption(tmp_path):
+    small = [[10.0, 10.0], [60.0, 10.0], [60.0, 11.0], [10.0, 11.0]]
     images, markdown = document(tmp_path, [figure("Screw", box=small), figure("Nut", box=small)])
     assert len(images) == 1 and images[0]["data"] is None
     assert "[Figure: Screw]" in markdown and "[Figure: Nut]" in markdown

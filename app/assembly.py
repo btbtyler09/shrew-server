@@ -16,7 +16,7 @@ from collections import Counter
 from bs4 import BeautifulSoup
 from PIL import Image
 
-from .contract import envelope
+from .contract import envelope, has_area
 
 _TERMINAL_END = re.compile(r'[.!?:;]["\')\]]*$')
 _LIST_LINE = re.compile(r'^\s*(?:[-*•]|\d+[.)])\s+', re.M)
@@ -754,9 +754,9 @@ def assemble_document(doc_id, file_path, source, page_results,
                         table["crop_path"] = crop_path
 
                 for figure in page_figures.get(page, []):
-                    if figure["bbox"] is None:
+                    if not has_area(figure["bbox"]):
                         continue
-                    crop = crop_bbox(hires_img, figure["bbox"])
+                    crop = crop_bbox(hires_img, figure["bbox"], min_area_frac=0.0)     # a small picture too
                     if crop is not None:
                         crop_path = os.path.join(crops_dir, f"{figure['figure_id']}.png")
                         crop.save(crop_path)

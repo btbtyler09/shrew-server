@@ -821,6 +821,11 @@ Notes on the shape:
   cross-page table fragments.
 - A part of a page is in `images` one time. When the model gives it several captions, `caption` has all of them,
   separated by "; ". The markdown then has one reference for each caption, all with the same number.
+- Each picture that the model marks is in `images`, also a small one. Only a box with a side under 0.5 % of the page,
+  or no box, gives no picture. Then there is no entry: the text has a line `[Figure: caption. description]`, and
+  `processing_log.pictures_not_made` has the page, the reason (`its box has no area`, `it has no box`), `bbox`,
+  `caption` and `description`. Under the contract v0.4 such an entry stays in `images`, with `data` null. In files
+  that are not drawn as pages (plain text, for example) a picture has no box, and its entry has only the caption.
 - A page that is a drawing always has one picture of the whole page. When the model marked only parts of it, one
   more entry comes after all others: `bbox` is the whole page, `caption` the sheet number (without one the drawing
   number, or "Sheet 8 of 71"; `null` when the text of the page names none), and `description` the other data of the

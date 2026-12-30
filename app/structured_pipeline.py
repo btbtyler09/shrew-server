@@ -758,6 +758,7 @@ def synthesize_markdown(doc: dict) -> str:
         parts = table_place.put([(part, i in text_at) for i, part in enumerate(parts)], tables)
         for f in figures_by_page.get(p, []):
             parts += _picture_lines(f, fig_index[f["figure_id"]], placed)
+        parts += [page_pictures.line_of_not_made(f) for f in doc.get("not_made", ()) if f["page"] == p]
         inner = "\n\n".join(parts)
         blocks.append(f"<page {p}>\n{inner}\n</page {p}>")
 
@@ -1545,6 +1546,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # descriptive error rather than a bare KeyError inside the projection.
     _validate_document(doc)
     page_pictures.same_picture_once(doc)
+    not_made = page_pictures.take_out_not_made(doc, hires_images) if hires_images and is_v05(decode.contract) and not raw else []
     if hires_images and is_v05(decode.contract) and not raw:
         by_model = {pr["page"]: hires_images[pr["page"]] for pr in page_results
                     if pr["ok"] and pr["source"] == "model" and pr["page"] in hires_images}
@@ -1606,6 +1608,8 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         processing_log.update(missing_text_report)
     if lost_in_document:
         processing_log["lost_in_document"] = lost_in_document[:_MISSING_TEXT_MAX]
+    if not_made:
+        processing_log["pictures_not_made"] = not_made
     if hidden_slides:
         processing_log["hidden_slides"] = hidden_slides[:_MOST_HIDDEN_SLIDES]
         processing_log["hidden_slides_count"] = len(hidden_slides)

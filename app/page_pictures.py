@@ -59,3 +59,19 @@ def same_picture_once(doc: dict) -> None:
         one["caption"] = "; ".join(one["captions"]) or None
         one["description"] = "\n".join(_different(f.get("description") for f in (one, *others))) or None
     doc["figures"] = kept
+
+
+def take_out_not_made(doc: dict, pages) -> list[dict]:
+    """The pictures of these pages that could not be made leave ``figures``: an entry without a picture helps
+    nobody. Their captions and descriptions stay in the text (``doc["not_made"]``). Returns the notes."""
+    gone = [f for f in doc["figures"] if f["page"] in pages and not f.get("crop_path")]
+    if gone:
+        doc["figures"] = [f for f in doc["figures"] if not any(f is one for one in gone)]
+        doc["not_made"] = gone
+    return [{"page": f["page"], "reason": "its box has no area" if f.get("bbox") else "it has no box", "bbox": f.get("bbox"),
+             "caption": f.get("caption"), "description": f.get("description")} for f in gone]
+
+
+def line_of_not_made(figure: dict) -> str:
+    parts = [p.strip().rstrip(".") if i == 0 else p.strip() for i, p in enumerate(_different([figure.get("caption"), figure.get("description")]))]
+    return f"[Figure: {'. '.join(parts) or 'untitled'}]"

@@ -14,20 +14,10 @@ from __future__ import annotations
 import copy
 
 from .assembly import assemble_document
-from .contract import envelope, normalize_v05
+from .contract import has_area, normalize_v05
+from .page_pictures import take_out_not_made
 
 _LISTS = ("semantic_chunks", "figures", "tables")
-# assembly.crop_bbox refuses boxes under this share of the page (a crop that
-# small is not shipped, so the figure renders as a text placeholder instead).
-_MIN_CROP_FRAC = 0.015
-
-
-def _croppable(bbox) -> bool:
-    e = envelope(bbox)
-    if e is None:
-        return False
-    x0, y0, x1, y1 = (max(0, min(1000, c)) for c in e)
-    return x1 > x0 and y1 > y0 and (x1 - x0) * (y1 - y0) / 1e6 >= _MIN_CROP_FRAC
 
 
 def compose_markdown(v05_json: dict, *, page: int = 1, page_tags: bool = False,
@@ -62,8 +52,9 @@ def compose_markdown(v05_json: dict, *, page: int = 1, page_tags: bool = False,
                             [{"page": page, "ok": True, "data": data}], stitch=False)
     if image_page:
         for f in doc["figures"]:
-            if _croppable(f.get("bbox")):
+            if has_area(f.get("bbox")):
                 f["crop_path"] = "<crop>"   # stands in for the server's crop file
+        take_out_not_made(doc, {page})
     md = synthesize_markdown(doc)
     if page_tags:
         return md
