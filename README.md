@@ -1003,11 +1003,14 @@ Notes on the shape:
   (they cannot be read). Five more are also named by a sentence in the text:
   `charts` (charts of a sheet that cannot be read), `chart_data` (charts with too
   much data to repeat), `mail_body` (mails whose text cannot be read; an attached
-  mail counts too), `attached_mails` (attached mails that are only named), and
+  mail counts too), `attached_mails` (attached mails that are only named; this entry has their
+  `names`, at most 500), and
   `tracked_changes` of a Word or OpenDocument file: `kept` is 0 when the deleted
   text is left out, and 1 when deleted and new text can stand side by side.
   `content_cut`, `page_notes` and `failed_page_numbers` are the same in the last
   event of `/v1/convert/stream` and with `pipeline_mode=raw`.
+- `processing_log.hidden_slides` (only when there are some) has the numbers of the hidden slides
+  of a presentation, at most 500. `hidden_slides_count` is the number of all. Their text is in the answer.
 - `server_version`, `model` and `contract` at the top level name what made the
   answer.
 - `processing_log.fidelity` (born-digital PDFs and office docs only) is a

@@ -1532,8 +1532,9 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                 "keywords": [], "section_type": "other"})
     fidelity_report = _fidelity_check(
         doc, file_path, output_dir, input_class, sorted({pr["page"] for pr in page_results} - {*_not_readable(page_results)}))
+    hidden_slides: list[int] = []
     if input_class == "office":
-        notes, notes_cut = _speaker_notes(file_path, output_dir, page_results)
+        notes, notes_cut, hidden_slides = _speaker_notes(file_path, output_dir, page_results)
         remarks, remarks_cut = _changes_and_comments(file_path, output_dir, page_results)
         notes, cuts = [*notes, *remarks], [*cuts, *notes_cut, *remarks_cut]
         for chunk in notes:
@@ -1600,6 +1601,9 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         processing_log.update(missing_text_report)
     if lost_in_document:
         processing_log["lost_in_document"] = lost_in_document[:_MISSING_TEXT_MAX]
+    if hidden_slides:
+        processing_log["hidden_slides"] = hidden_slides[:_MOST_HIDDEN_SLIDES]
+        processing_log["hidden_slides_count"] = len(hidden_slides)
     if input_class == "spreadsheet":
         processing_log["workbook"] = {"sheets": workbook_report}
     if is_v05(decode.contract):
@@ -1646,6 +1650,7 @@ def _text_layer_pdf(file_path, output_dir, input_class) -> str | None:
 
 # Lines in the report; a document with more has a larger problem than lost lines.
 _MISSING_TEXT_MAX = 500
+_MOST_HIDDEN_SLIDES = 500
 # Labels inside figures are no fault: one large drawing has some hundred tags, and a
 # search finds the drawing by them. The answer grows by about the size of the PDF's text.
 _PICTURE_TEXT_MAX, _PICTURE_TEXT_MAX_CHARS = 20_000, 2_000_000
@@ -2021,12 +2026,12 @@ def _undrawn_letters(page_results, file_path, output_dir) -> list[dict]:
         return []
 
 
-def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], list[dict]]:
+def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], list[dict], list[int]]:
     """(a chunk for each slide with speaker notes, and for each hidden slide; what
-    could not be read). The page picture does not show them, so the model cannot."""
+    could not be read; the numbers of the hidden slides). The page picture does not show them, so the model cannot."""
     stem, ext = os.path.splitext(os.path.basename(file_path))
     if ext.lower() not in rasterizer.SLIDE_EXTENSIONS:
-        return [], []
+        return [], [], []
     try:
         if ext.lower() != ".pptx":
             rasterizer.run_libreoffice("pptx", file_path, output_dir)
@@ -2035,17 +2040,19 @@ def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], lis
         slides = ooxml.slide_notes(file_path)
     except Exception as e:  # noqa: BLE001 - the notes must never cost the slides
         logger.warning("the speaker notes cannot be read: %s", type(e).__name__)
-        return [], [{"sheet": None, "what": "speaker_notes", "kept": 0, "total": 1}]
-    chunks = []
+        return [], [{"sheet": None, "what": "speaker_notes", "kept": 0, "total": 1}], []
+    chunks, hidden = [], []
     for n, slide in enumerate(slides, start=1):
         if not any(pr["page"] == n for pr in page_results):
             continue
+        if slide["hidden"]:
+            hidden.append(n)
         for title, text in (("Hidden slide", "This slide is hidden in the presentation." if slide["hidden"] else ""),
                             ("Speaker notes", slide["notes"]), ("Comments", "\n\n".join(slide["comments"]))):
             if text:
                 chunks.append({"chunk_id": f"p{n}_{title.split()[0].lower()}", "pages": [n], "page": n, "title": title,
                                "content": text, "keywords": [], "section_type": "other"})
-    return chunks, []
+    return chunks, [], hidden
 
 
 def _changes_and_comments(file_path, output_dir, page_results) -> tuple[list[dict], list[dict]]:
