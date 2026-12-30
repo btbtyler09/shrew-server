@@ -4,6 +4,7 @@
 
 - **Text outside of the visible page of a PDF is named.** Since 0.6.8 it is not in the answer. Now `processing_log.outside_page_text` has it, with the page. The text of the answer is the same as before.
 - **The status fields say more.** `content_cut` has the `names` of the attached mails that were not converted, and `hidden_slides` the numbers of the hidden slides. The sentences in the text stay.
+- **A picture that the model names more than once is in `images` one time.** The model can give several captions to one part of a page. Before, the answer had this picture two to five times. Now the one entry has all different captions and descriptions. Each caption keeps its place in the markdown, and all of them point to this entry.
 
 ## v0.6.8 — 2026-12-29
 

@@ -819,6 +819,8 @@ Notes on the shape:
   those boxes; `tables` carry both the crop and the model's `html` /
   `flat_text` transcriptions, with `continues`/`continued_by` linking
   cross-page table fragments.
+- A part of a page is in `images` one time. When the model gives it several captions, `caption` has all of them,
+  separated by "; ". The markdown then has one reference for each caption, all with the same number.
 - `rows_narrower_than_head` of a table is `true` when more than half of its rows end before the last
   heading. Values can then stand under a wrong heading: compare the table with the page before you use it.
   Under three or more headings, a line of one cell, such as "Part A", does not count as a row.
