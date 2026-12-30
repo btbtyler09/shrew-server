@@ -7,6 +7,7 @@ reader who looks for a drawing wants the sheet, with its title and number.
 from __future__ import annotations
 
 import html
+import logging
 import os
 import re
 
@@ -16,6 +17,8 @@ from .contract import envelope, flat_to_quad
 from .coverage import ADDED_TITLE
 from .page_pictures import save_small
 from .titles import DOCUMENT
+
+logger = logging.getLogger("shrew.drawing_page")
 
 LARGE_SHORT, LARGE_LONG = 700, 1150     # points of the page: 11 x 17 inch, A3 and larger
 MOST_RUNNING_WORDS = 300                # a newspaper or a poster has more
@@ -82,10 +85,14 @@ def _block_words(text: str) -> int:
     return sum(bool(group.search("\n".join(short))) for group in _BLOCK)
 
 
+def _is_large(size) -> bool:
+    return bool(size) and min(size) >= LARGE_SHORT and max(size) >= LARGE_LONG
+
+
 def is_drawing(text: str, figures: list[dict], size) -> bool:
     """``text``: the markdown of the page. ``size``: in points, None when it is not known."""
     picture = bool(figures) and not _is_photo(figures)
-    large = bool(size) and min(size) >= LARGE_SHORT and max(size) >= LARGE_LONG
+    large = _is_large(size)
     if not (large or picture):
         return False
     groups = _block_words(text)
@@ -182,24 +189,40 @@ def _small(path: str) -> str:
 
 def pictures(doc: dict, sizes: dict, renders: dict, folder: str, text_of) -> None:
     """Give the pictures of each drawing the small form. Add the picture of the whole page to each drawing
-    that has none, after all other pictures: their numbers stay. ``text_of(page)``: the markdown of a page. Changes ``doc``."""
+    that has none, after all other pictures: their numbers stay. ``text_of(page)``: the markdown of a page.
+    Changes ``doc``."""
     of_page: dict = {}
     for figure in doc["figures"]:
         of_page.setdefault(figure["page"], []).append(figure)
+    chunks: dict = {}
+    for chunk in doc["chunks"]:
+        chunks.setdefault(chunk["page"], []).append(chunk)
     for page in sorted(renders):
-        figures, text = of_page.get(page, []), text_of(page)
-        if not is_drawing(text, figures, sizes.get(page)):
+        figures = of_page.get(page, [])
+        if not figures and not _is_large(sizes.get(page)):
             continue
-        for figure in figures:
-            if figure.get("crop_path"):
-                figure["crop_path"] = _small(figure["crop_path"])
-        if any(_share(f) >= ENOUGH for f in figures):
+        try:
+            whole = _of_one_page(doc["doc_id"], page, text_of(page), chunks.get(page, []), figures, sizes.get(page), renders[page], folder)
+        except Exception as e:  # noqa: BLE001 - then the page has the pictures that the model marked
+            logger.warning("no picture of the whole page %d: %s", page, type(e).__name__)
             continue
-        caption, description = title_and_data(text, [c for c in doc["chunks"] if c["page"] == page], figures)
-        name = f"{doc['doc_id']}_p{page}_page"
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, f"{name}.png")
-        with Image.open(renders[page]) as render:
-            save_small(render, path)
-        doc["figures"].append({"figure_id": name, "page": page, "bbox": flat_to_quad([0.0, 0.0, 1000.0, 1000.0]), "caption": caption,
-                               "description": description, "chart_data": None, "crop_path": path, "whole_page": True})
+        if whole:
+            doc["figures"].append(whole)
+
+
+def _of_one_page(doc_id, page, text, chunks, figures, size, render, folder) -> dict | None:
+    if not is_drawing(text, figures, size):
+        return None
+    for figure in figures:
+        if figure.get("crop_path"):
+            figure["crop_path"] = _small(figure["crop_path"])
+    if any(_share(f) >= ENOUGH for f in figures):
+        return None
+    caption, description = title_and_data(text, chunks, figures)
+    name = f"{doc_id}_p{page}_page"
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{name}.png")
+    with Image.open(render) as picture:
+        save_small(picture, path)
+    return {"figure_id": name, "page": page, "bbox": flat_to_quad([0.0, 0.0, 1000.0, 1000.0]), "caption": caption,
+            "description": description, "chart_data": None, "crop_path": path, "whole_page": True}

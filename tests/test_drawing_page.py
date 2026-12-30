@@ -234,3 +234,37 @@ def test_a_picture_that_would_get_larger_stays(page):
 def test_a_view_without_a_picture_is_no_fault(page):
     page[0]["figures"][0]["crop_path"] = None
     assert add(page)[0]["crop_path"] is None
+
+
+# --- what it must not cost
+
+
+def test_a_fault_here_costs_no_document(page, caplog):
+    page[1][1] = str(page[2] / "is not there.png")
+    assert [f["figure_id"] for f in add(page)] == ["f1", "f2"]
+    assert "page 1" in caplog.text
+
+
+def test_the_text_of_a_small_page_without_a_picture_is_not_even_made(page):
+    page[0]["figures"] = []
+    asked = []
+    drawing_page.pictures(page[0], {1: LETTER}, page[1], str(page[2]), lambda n: asked.append(n) or "")
+    assert asked == []
+
+
+def test_a_long_document_is_not_searched_again_for_each_page():
+    from app.structured_pipeline import _texts_of_pages
+    pages = 3000
+    doc = {"pages": [{"page": n} for n in range(1, pages + 1)], "tables": [], "figures": [],
+           "chunks": [{"chunk_id": str(n), "page": n, "pages": [n], "title": None, "content": f"text {n}"} for n in range(1, pages + 1)]}
+
+    class Counted(list):
+        read = 0
+
+        def __iter__(self):
+            Counted.read += 1
+            return super().__iter__()
+    doc["chunks"] = Counted(doc["chunks"])
+    text_of = _texts_of_pages(doc)
+    assert all(f"text {n}" in text_of(n) for n in range(1, pages + 1))
+    assert Counted.read <= 2

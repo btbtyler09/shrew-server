@@ -777,9 +777,10 @@ def synthesize_markdown(doc: dict) -> str:
     return "\n\n".join(blocks).strip()
 
 
-def _only_page(doc: dict, page: int) -> dict:
-    return {**doc, "pages": [p for p in doc["pages"] if p["page"] == page],
-            **{part: [x for x in doc[part] if x["page"] == page] for part in ("chunks", "tables", "figures")}}
+def _texts_of_pages(doc: dict):
+    """A function: the markdown of one page."""
+    parts = {part: _by_page(doc[part]) for part in ("pages", "chunks", "tables", "figures")}
+    return lambda page: synthesize_markdown({**doc, **{part: of_page.get(page, []) for part, of_page in parts.items()}})
 
 
 _META_LABELS = (
@@ -1547,8 +1548,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     if hires_images and is_v05(decode.contract) and not raw:
         by_model = {pr["page"]: hires_images[pr["page"]] for pr in page_results
                     if pr["ok"] and pr["source"] == "model" and pr["page"] in hires_images}
-        drawing_page.pictures(doc, page_dims, by_model, os.path.join(output_dir, "crops"),
-                              lambda page: synthesize_markdown(_only_page(doc, page)))
+        drawing_page.pictures(doc, page_dims, by_model, os.path.join(output_dir, "crops"), _texts_of_pages(doc))
 
     # Bounded document-level summary (platform ops 2026-09-23): the joined
     # per-page summaries grew linearly with page count (1.1 MB on a 3,501-page
