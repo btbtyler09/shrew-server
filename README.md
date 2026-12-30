@@ -938,6 +938,12 @@ Notes on the shape:
     before them, in the chunk for added lines. That page is an estimate: the entry in
     `missing_text` then has `"page_estimated": true`. Install the font, and the text
     stands in its place. Signs (✓, 😀) are not checked.
+  - `outside_page_text` (PDF only; only when there is some): text that the file holds outside of the visible
+    page, for example beside a cropped page. Nobody sees it on the page, so it is **not** in the answer's text.
+    Each entry has `page` and `text`: `{"page": 1, "text": "Old remark"}`. At most 500 entries, each with at most
+    1,000 characters; a text that was cut has its full length in `characters`. `outside_page_text_lines` is the
+    number of all. Values of text fields and lists outside of the page are named too; hidden fields, password
+    fields and check boxes are not. With `SHREW_MISSING_TEXT=0`, this field is not made.
   - `incomplete_pages`: the file's text is good, and the finished page has less than
     half of it. The model was asked a second time, the better answer is used, and the
     lines that are surely missing are added. A page that has its text after that is not

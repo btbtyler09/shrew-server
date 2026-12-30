@@ -1398,6 +1398,7 @@ def _build_response(result: PipelineResult, skip_stage3: bool, model: str = "") 
                 "figure_check", "heading_fix", "latex_wrap", "pages", "text_pagination",
                 "failed_page_numbers", "fallback_page_numbers", "content_cut", "page_notes", "workbook",
                 "missing_text", "missing_text_lines", "picture_text", "picture_text_lines", "incomplete_pages",
+                "outside_page_text", "outside_page_text_lines",
                 "not_compared_pages", "numbers_not_compared_pages", "letters_without_font", "lost_in_document", "titles", "fidelity",
                 "unsure_pages"):
         if key in result.processing_log:

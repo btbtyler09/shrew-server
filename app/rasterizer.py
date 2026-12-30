@@ -1401,8 +1401,9 @@ def _on_the_page(page, x0: float, y0: float, x1: float, y1: float) -> bool:
             or min(x0, x1) <= right and max(x0, x1) >= left and min(y0, y1) <= top and max(y0, y1) >= bottom)
 
 
-def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, float]]]:
-    """The two texts of _seen and the rectangle for each text field and list that the page shows. No passwords."""
+def _field_values(doc, page, unseen: list | None = None) -> list[tuple[str, str, tuple[float, float, float, float]]]:
+    """The two texts of _seen and the rectangle for each text field and list that the page shows. No passwords.
+    ``unseen`` gets the texts of the fields that lie outside of the page."""
     from ctypes import byref
     raw, found = pypdfium2.raw, []
     if not doc.formenv:
@@ -1423,9 +1424,13 @@ def _field_values(doc, page) -> list[tuple[str, str, tuple[float, float, float, 
         else:
             continue
         value, word = _seen(note, value, raw.FPDFAnnot_GetFormFieldFlags(doc.formenv, note), kind == raw.FPDF_FORMFIELD_LISTBOX)
-        if word.strip() and raw.FPDFAnnot_GetRect(note, byref(rect)) and _on_the_page(page, rect.left, rect.bottom, rect.right, rect.top):
+        if not word.strip() or not raw.FPDFAnnot_GetRect(note, byref(rect)):
+            continue
+        if _on_the_page(page, rect.left, rect.bottom, rect.right, rect.top):
             found.append((value, word, (min(rect.left, rect.right), min(rect.bottom, rect.top),
                                         max(rect.left, rect.right), max(rect.bottom, rect.top))))
+        elif unseen is not None:
+            unseen.append(value)
     return found
 
 
@@ -1808,6 +1813,16 @@ def _drawing_tags(page, textpage, is_shown) -> list[str]:
     return [tag for tag, spots in places.items() if len(spots) < 3]
 
 
+OUTSIDE_LINES, _OUTSIDE_CHARS = 500, 1000
+
+
+def _name_outside(outside: dict, text: str, characters: int) -> None:
+    """Keep a text that lies outside of the page: the first ones, each up to a limit, and the number of all."""
+    outside["count"] += 1
+    if len(outside["texts"]) < OUTSIDE_LINES:
+        outside["texts"].append({"text": text[:_OUTSIDE_CHARS], **({"characters": characters} if characters > _OUTSIDE_CHARS else {})})
+
+
 def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True) -> dict[int, dict]:
     """{page: {"scan", "picture", "lines"}}: the lines of the text layer, each with
     ``kind``: "body", "margin" (running header or footer place), "white" (white
@@ -1820,7 +1835,8 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
     "covered": it lies over a part of the text; these lines are "hidden". A picture that was drawn before the text is a background:
     the text on it is what the reader sees. "picture": there is a picture of that
     size at all. It can be a scan with a stamp, so the text is perhaps not all
-    that the page says. "tags": see _drawing_tags. "boxes", only when one is set: see set_boxes.labels."""
+    that the page says. "tags": see _drawing_tags. "boxes", only when one is set: see set_boxes.labels.
+    "outside", only when there is some: the text that lies outside of the page (see _name_outside). It is in no line."""
     from ctypes import c_double, c_uint, c_void_p, cast
     raw = pypdfium2.raw
     out: dict[int, dict] = {}
@@ -1873,6 +1889,15 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             kept += word
                     return kept
 
+                def name_unseen(line: list[tuple[int, str]], seen: list[tuple[int, str]]) -> None:
+                    """The words of the line that seen_words took out."""
+                    there = {index for index, _ in seen}
+                    unseen = [(index, char) for index, char in line if index not in there or not char.strip()]
+                    text = clean_line("".join(char for _, char in unseen))
+                    if text:                    # wide gaps count only in the part that is kept
+                        few = unseen[:4 * _OUTSIDE_CHARS] if len(outside["texts"]) < OUTSIDE_LINES else []
+                        _name_outside(outside, clean_line("".join(char for _, char in _with_gaps(textpage, few))), len(text))
+
                 def covered(index: int) -> bool:
                     """A large picture was drawn over this character."""
                     x0, x1, y0, y1 = (c_double() for _ in range(4))
@@ -1908,10 +1933,11 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                             return "white"
                     return "body" if _HEADER_END <= spot(index)[1] <= _FOOTER_START else "margin"
 
-                values, boxes, signs = _field_values(form.doc, page), _boxes(form.doc, page), []
+                unseen_values: list[str] = []
+                values, boxes, signs = _field_values(form.doc, page, unseen_values), _boxes(form.doc, page), []
                 textpage = page.get_textpage()
                 try:
-                    lines, current, behind = [], [], 0
+                    lines, current, behind, outside = [], [], 0, {"count": 0, "texts": []}
                     for index in range(textpage.count_chars() + 1):
                         code = raw.FPDFText_GetUnicode(textpage, index) if index < textpage.count_chars() else 10
                         if code not in (10, 13):
@@ -1923,7 +1949,9 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                                 signs.append((x0.value, y0.value, x1.value, y1.value, space + char, len(lines)))
                             current.append((index, char))
                             continue
-                        current = seen_words(current)
+                        whole, current = current, seen_words(current)
+                        if len(current) < len(whole):
+                            name_unseen(whole, current)
                         printed = [i for i, char in current if char.strip()]
                         if printed:
                             first, last = printed[0], printed[-1]
@@ -1946,6 +1974,11 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                 seen = any(line["kind"] in ("body", "once") for line in lines)
                 _add_field_lines(lines, values, share)
                 out[number] = {"scan": behind > 0 and not seen, "covered": behind > 0, "picture": picture, "lines": lines, "tags": tags}
+                for text in map(clean_line, unseen_values):
+                    if text:
+                        _name_outside(outside, text, len(text))
+                if outside["count"]:
+                    out[number]["outside"] = outside
                 if boxes:
                     size = (height, width) if turn in (90, 270) else (width, height)
                     try:

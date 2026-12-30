@@ -1814,6 +1814,15 @@ def _first_labels(labels: list[dict]) -> list[dict]:
     return kept
 
 
+def _outside_page_text(source: dict[int, dict]) -> dict:
+    """The status fields for text that the file holds outside of the visible page. It never goes into the answer's text."""
+    found = {n: page["outside"] for n, page in sorted(source.items()) if page.get("outside")}
+    return {
+        "outside_page_text": [{"page": n, **entry} for n, outside in found.items() for entry in outside["texts"]][:rasterizer.OUTSIDE_LINES],
+        "outside_page_text_lines": sum(outside["count"] for outside in found.values()),
+    } if found else {}
+
+
 def _check_missing_text(page_results, file_path, output_dir, input_class,
                         ask_again=None, concurrency=1) -> tuple[dict | None, list[dict]]:
     """Compare each page with the file's own text, before pages are joined.
@@ -1954,6 +1963,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     no_points = [n for n, c in checks.items() if not c.numbers_compared]
     return {
         **letters_report,
+        **(_outside_page_text(source) if input_class == "pdf" else {}),
         **({"numbers_not_compared_pages": no_points} if no_points else {}),
         "missing_text": missing[:_MISSING_TEXT_MAX],
         "missing_text_lines": len(missing),

@@ -1,5 +1,9 @@
 # Changelog
 
+## Next version
+
+- **Text outside of the visible page of a PDF is named.** Since 0.6.8 it is not in the answer. Now `processing_log.outside_page_text` has it, with the page. The text of the answer is the same as before.
+
 ## v0.6.8 — 2026-12-29
 
 - **Error answers no longer contain internal details.**
