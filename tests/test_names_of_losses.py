@@ -105,8 +105,8 @@ def test_hidden_slide_keys_are_absent_outside_the_selection_and_without_hidden_s
     assert "hidden_slides_count" not in log
 
 
-@pytest.mark.parametrize("kind", ["pdf", "mail"])
-def test_both_routes_carry_the_new_loss_fields(api_client, monkeypatch, tmp_path, kind):
+@pytest.mark.parametrize("kind", ["pdf", "mail", "slides"])
+def test_both_routes_carry_the_new_loss_fields(api_client, monkeypatch, tmp_path, office, kind):
     monkeypatch.setenv("SHREW_MISSING_TEXT", "add" if kind == "pdf" else "0")      # without the check there is no outside_page_text
     monkeypatch.setenv("SHREW_DOC_SUMMARY_MODE", "off")
     monkeypatch.setattr(server_module._config, "vlm_concurrency", 1)
@@ -118,6 +118,10 @@ def test_both_routes_carry_the_new_loss_fields(api_client, monkeypatch, tmp_path
             "kept": msg_extract.MAX_MAIL_DEPTH, "total": msg_extract.MAX_MAIL_DEPTH + 1,
             "names": ["Level 0"],
         }]
+    elif kind == "slides":
+        upload = Path(_slides(tmp_path / "hidden.pptx", [([], False), ([], True), ([], True)])).read_bytes()
+        filename = "hidden.pptx"
+        expected_cut = []
     else:
         path = cropped(tmp_path, SEEN + BESIDE)
         upload = Path(path).read_bytes()
@@ -141,6 +145,8 @@ def test_both_routes_carry_the_new_loss_fields(api_client, monkeypatch, tmp_path
         assert whole_log["outside_page_text_lines"] == 2
         assert {(entry["page"], entry["text"]) for entry in whole_log["outside_page_text"]} == {
             (1, item[2]) for item in BESIDE}
+    if kind == "slides":
+        assert whole_log["hidden_slides"] == [2, 3] and whole_log["hidden_slides_count"] == 2
     assert whole_log["content_cut"] == expected_cut
-    for key in ("outside_page_text", "outside_page_text_lines", "content_cut"):
+    for key in ("outside_page_text", "outside_page_text_lines", "hidden_slides", "hidden_slides_count", "content_cut"):
         assert streamed_log.get(key) == whole_log.get(key)

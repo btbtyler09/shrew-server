@@ -4,6 +4,7 @@ import re
 import pypdfium2
 import pytest
 
+from app import rasterizer
 from tests.form_files import form
 from tests.test_missing_text import Client, _convert, _reply, production_contract  # noqa: F401
 from tests.test_set_boxes import words
@@ -78,8 +79,8 @@ def test_only_the_second_page_is_named(tmp_path):
         (2, item[2]) for item in BESIDE}
 
 
-def test_the_list_is_capped_and_the_count_is_full(tmp_path):
-    # Eight pages of 70 lines; 9-point steps keep the lines apart.
+def _eight_pages(tmp_path):
+    """70 lines outside of each page; 9-point steps keep the lines apart."""
     pages = [(words([(40, 740, "Visible sheet text")] +
                     [(330, 700 - 9 * i, f"Outside {page} {i}") for i in range(70)]), [])
              for page in range(8)]
@@ -89,7 +90,19 @@ def test_the_list_is_capped_and_the_count_is_full(tmp_path):
         pdf[number].set_cropbox(0, 0, 306, 792)
     pdf.save(str(tmp_path / "f.pdf"))
     pdf.close()
-    answer = _convert(str(tmp_path / "f.pdf"), tmp_path, Client(_reply(["Visible sheet text"])))
+    return str(tmp_path / "f.pdf")
+
+
+def test_the_texts_of_all_pages_together_are_capped_while_they_are_read(tmp_path):
+    """A file with thousands of pages must not fill the memory before the list is cut."""
+    pages = rasterizer.extract_pdf_lines(_eight_pages(tmp_path), list(range(1, 9)))
+    outside = [pages[n]["outside"] for n in range(1, 9)]
+    assert [len(page["texts"]) for page in outside] == [70] * 7 + [10]
+    assert [page["count"] for page in outside] == [70] * 8
+
+
+def test_the_list_is_capped_and_the_count_is_full(tmp_path):
+    answer = _convert(_eight_pages(tmp_path), tmp_path, Client(_reply(["Visible sheet text"])))
     log = answer["processing_log"]
     assert log["outside_page_text_lines"] == 560
     assert len(log["outside_page_text"]) == 500

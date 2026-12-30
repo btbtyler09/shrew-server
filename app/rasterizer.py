@@ -1817,9 +1817,9 @@ OUTSIDE_LINES, _OUTSIDE_CHARS = 500, 1000
 
 
 def _name_outside(outside: dict, text: str, characters: int) -> None:
-    """Keep a text that lies outside of the page: the first ones, each up to a limit, and the number of all."""
+    """Keep a text that lies outside of the page, up to a limit, while there is ``room`` for one more; and count it."""
     outside["count"] += 1
-    if len(outside["texts"]) < OUTSIDE_LINES:
+    if len(outside["texts"]) < outside["room"]:
         outside["texts"].append({"text": text[:_OUTSIDE_CHARS], **({"characters": characters} if characters > _OUTSIDE_CHARS else {})})
 
 
@@ -1840,6 +1840,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
     from ctypes import c_double, c_uint, c_void_p, cast
     raw = pypdfium2.raw
     out: dict[int, dict] = {}
+    room = OUTSIDE_LINES        # for all pages together: a file can have thousands of them
     doc = pypdfium2.PdfDocument(pdf_path)
     try:
         form = _Form(doc, pdf_path, fields)
@@ -1895,7 +1896,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                     unseen = [(index, char) for index, char in line if index not in there or not char.strip()]
                     text = clean_line("".join(char for _, char in unseen))
                     if text:                    # wide gaps count only in the part that is kept
-                        few = unseen[:4 * _OUTSIDE_CHARS] if len(outside["texts"]) < OUTSIDE_LINES else []
+                        few = unseen[:4 * _OUTSIDE_CHARS] if len(outside["texts"]) < outside["room"] else []
                         _name_outside(outside, clean_line("".join(char for _, char in _with_gaps(textpage, few))), len(text))
 
                 def covered(index: int) -> bool:
@@ -1937,7 +1938,7 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                 values, boxes, signs = _field_values(form.doc, page, unseen_values), _boxes(form.doc, page), []
                 textpage = page.get_textpage()
                 try:
-                    lines, current, behind, outside = [], [], 0, {"count": 0, "texts": []}
+                    lines, current, behind, outside = [], [], 0, {"count": 0, "texts": [], "room": room}
                     for index in range(textpage.count_chars() + 1):
                         code = raw.FPDFText_GetUnicode(textpage, index) if index < textpage.count_chars() else 10
                         if code not in (10, 13):
@@ -1977,8 +1978,9 @@ def _pdflines_worker(pdf_path: str, page_numbers: list[int], fields: bool = True
                 for text in map(clean_line, unseen_values):
                     if text:
                         _name_outside(outside, text, len(text))
+                room -= len(outside["texts"])
                 if outside["count"]:
-                    out[number]["outside"] = outside
+                    out[number]["outside"] = {"count": outside["count"], "texts": outside["texts"]}
                 if boxes:
                     size = (height, width) if turn in (90, 270) else (width, height)
                     try:
