@@ -74,3 +74,13 @@ def test_the_page_alone_is_composed_in_the_same_way():
     page = {**json.loads(_reply(LINES)), "figures": [figure(box(100, 100, 150, 150)), figure(box(100, 300, 400, 300), "Pump", "A pump.")]}
     text = compose.compose_markdown(page)
     assert links(text) == [("Gauge", 1)] and "[Figure: Pump. A pump.]" in text
+
+
+def test_a_drawing_whose_only_picture_has_no_box_keeps_the_picture_of_the_page(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHREW_CONTRACT", "v0.6")
+    (tmp_path / "f.pdf").write_bytes(form((words([(72, 740, LINES[0])]), [])).replace(b"/MediaBox [0 0 612 792]", b"/MediaBox [0 0 1728 1224]"))
+    answer = _convert(tmp_path / "f.pdf", tmp_path, Client(json.dumps({**json.loads(_reply(LINES[:1])), "figures": [figure(None)]})))
+    (whole,) = answer["images"]
+    assert whole["index"] == 1 and whole["data"] and whole["bbox"][2] == [1000.0, 1000.0]
+    assert "](img:1)" in answer["markdown"] and "[Figure: Gauge. A round gauge with one hand.]" in answer["markdown"]
+    assert len(answer["processing_log"]["pictures_not_made"]) == 1

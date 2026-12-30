@@ -1546,11 +1546,13 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # descriptive error rather than a bare KeyError inside the projection.
     _validate_document(doc)
     page_pictures.same_picture_once(doc)
-    not_made = page_pictures.take_out_not_made(doc, hires_images) if hires_images and is_v05(decode.contract) and not raw else []
+    not_made: list[dict] = []
     if hires_images and is_v05(decode.contract) and not raw:
         by_model = {pr["page"]: hires_images[pr["page"]] for pr in page_results
                     if pr["ok"] and pr["source"] == "model" and pr["page"] in hires_images}
         drawing_page.pictures(doc, page_dims, by_model, os.path.join(output_dir, "crops"), _texts_of_pages(doc))
+        # After it: a picture that cannot be made also says that the page is a drawing.
+        not_made = page_pictures.take_out_not_made(doc, hires_images)
 
     # Bounded document-level summary (platform ops 2026-09-23): the joined
     # per-page summaries grew linearly with page count (1.1 MB on a 3,501-page
