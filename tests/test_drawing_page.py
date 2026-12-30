@@ -1,4 +1,4 @@
-"""A page that is a drawing has one picture of the whole page, with the title and the data of its title block."""
+"""A page that is a drawing has one picture of the whole page, with its number and the data of its title block."""
 import json
 
 import pytest
@@ -41,31 +41,32 @@ def test_which_page_is_a_drawing(name, page, figures, size, drawing):
 
 
 def named(page, figures=(VIEW, {**VIEW, "caption": "SECTION B"}), chunks=()):
-    return drawing_page.title_and_data(page, list(chunks), list(figures))
+    return drawing_page.number_and_data(page, list(chunks), list(figures))
 
 
-def test_title_and_data_of_the_title_block():
-    caption, description = named(text(*BLOCK))
-    assert caption == "C-07 PLAN AND SECTIONS"
+def test_number_and_data_of_the_title_block():
+    number, description = named(text(*BLOCK))
+    assert number == "C-07"
     assert description == "Sheet 9 of 12. Project: NEW WEIR AT MILL CREEK. Project No. 4711. Client: TOWN OF EXAMPLE. SECTION A. SECTION B"
 
 
 @pytest.mark.parametrize("line", ["Sheet No. C-07", "Sheet No.: C-07", "- Sheet No. — C-07", "**SHEET NO:** C-07", "<td>Sheet No.</td><td>C-07</td>", "Sheet No.\n\nC-07",
                                   "Project No. 4711 Title PLAN AND SECTIONS Sheet No. C-07 Sheet 9 of 12"])
 def test_forms_of_the_sheet_number(line):
-    assert named(text("# PLAN AND SECTIONS", line))[0] == "C-07 PLAN AND SECTIONS"
+    assert named(text("# PLAN AND SECTIONS", line))[0] == "C-07"
 
 
-def test_a_number_without_its_label_is_not_used():
-    assert named(text("# PLAN AND SECTIONS", "C-07", "Sheet No."))[0] == "PLAN AND SECTIONS"
-    assert named(text("# PLAN AND SECTIONS", "Sheet No. see list"))[0] == "PLAN AND SECTIONS"
+@pytest.mark.parametrize("page", [text("C-07", "Sheet No."), "Sheet No. see list", "Title: PLAN AND SECTIONS", "# PLAN AND SECTIONS"])
+def test_without_a_number_there_is_none_and_no_title_in_its_place(page):
+    assert named(page)[0] is None
 
 
 def test_the_drawing_number_stands_in_for_the_sheet_number():
-    caption, description = named(text("# TANK", "Drawing No. EX-100", "Rev. 3"))
-    assert caption == "EX-100 TANK" and "Revision 3" in description
-    caption, description = named(text("# TANK", "Sheet No. 4", "Drawing No. EX-100"))
-    assert caption == "4 TANK" and "Drawing No. EX-100" in description
+    number, description = named(text("# TANK", "Drawing No. EX-100", "Rev. 3"))
+    assert number == "EX-100" and "Revision 3" in description
+    number, description = named(text("# TANK", "Sheet No. 4", "Drawing No. EX-100"))
+    assert number == "4" and "Drawing No. EX-100" in description
+    assert named(text("# TANK", "SHEET 8 OF 12")) == ("Sheet 8 of 12", "SECTION A. SECTION B")
 
 
 @pytest.mark.parametrize("line", ["PROJECT TRAFFIC CONTROL PLAN", "Project Manager: A. Person", "Project Coordinator AB"])
@@ -73,30 +74,15 @@ def test_a_word_that_is_no_label_gives_no_project(line):
     assert "Project" not in named(text("# PLAN", line))[1]
 
 
-def test_a_title_that_is_only_the_client_is_not_the_title():
-    assert named(text("# SITE PLAN", "Client: TOWN OF EXAMPLE", "Title: TOWN OF EXAMPLE"))[0] == "SITE PLAN"
-
-
 def test_labels_without_values_do_not_take_the_next_line():
     """The file's own text can have all labels first and the values far below."""
     page = text("# SITE PLAN", "## From the file's own text: left out by the conversion", "Title", "12 Main Street", "Client", "Baton")
     chunks = [{"title": "From the file's own text: left out by the conversion"}]
-    assert named(page, chunks=chunks) == ("SITE PLAN", "SECTION A. SECTION B")
-
-
-def test_the_caption_of_the_only_picture_is_the_title():
-    assert named("Rev. 4 of the report", [{**VIEW, "caption": "Figure 9-1 Cooling system"}]) == ("Figure 9-1 Cooling system", "A section of the weir")
-
-
-def test_a_title_that_the_model_made_up_is_not_used():
-    page = text("## Header and client data", "Notes")
-    figures = [{**VIEW, "caption": None}]
-    assert named(page, figures, [{"title": "Header and client data", "title_source": "model"}])[0] is None
-    assert named(page, figures, [{"title": "Header and client data", "title_source": "document"}])[0] == "Header and client data"
+    assert named(page, chunks=chunks) == (None, "SECTION A. SECTION B")
 
 
 def test_a_page_without_pictures_names_its_headings():
-    assert named(text("# LEGEND", "# VALVES", "# PIPES"), []) == ("LEGEND", "VALVES. PIPES")
+    assert named(text("# LEGEND", "# VALVES", "# PIPES"), []) == (None, "LEGEND. VALVES. PIPES")
 
 
 # --- the pictures
@@ -129,7 +115,7 @@ def test_the_whole_page_comes_after_the_views(page):
     figures = add(page)
     assert [f["figure_id"] for f in figures] == ["f1", "f2", "d_p1_page"]
     whole = figures[-1]
-    assert (whole["page"], whole["caption"]) == (1, "C-07 PLAN AND SECTIONS")
+    assert (whole["page"], whole["caption"]) == (1, "C-07")
     assert whole["bbox"] == [[0.0, 0.0], [1000.0, 0.0], [1000.0, 1000.0], [0.0, 1000.0]]
     assert Image.open(whole["crop_path"]).size == (1800, 1200)
 
@@ -176,19 +162,19 @@ def test_a_drawing_gets_its_picture_and_one_line_in_the_text(tmp_path, monkeypat
     answer = converted(tmp_path, monkeypatch, b"/MediaBox [0 0 1728 1224]", lines, [figure("SECTION A")])
     assert [i["index"] for i in answer["images"]] == [1, 2]
     whole = answer["images"][1]
-    assert whole["data"] and whole["format"] == "png" and whole["page"] == 1 and whole["caption"] == "C-07 PLAN AND SECTIONS"
-    assert links(answer["markdown"])[-1] == ("C-07 PLAN AND SECTIONS", 2)
+    assert whole["data"] and whole["format"] == "png" and whole["page"] == 1 and whole["caption"] == "C-07"
+    assert links(answer["markdown"])[-1] == ("C-07", 2)
     for line in lines:
         assert line in answer["markdown"]           # the picture takes the place of no line of the page
 
 
-def test_the_title_as_a_line_of_the_page_stays_text(tmp_path, monkeypatch):
+def test_the_number_as_a_line_of_the_page_stays_text(tmp_path, monkeypatch):
     """The caption of a view can stand in the text as its own part, and the picture takes its place. The whole page does not."""
-    parts = [{"chunk_id": str(i), "title": None, "content": line, "keywords": [], "section_type": "body"}
-             for i, line in enumerate(["C-07 PLAN AND SECTIONS", *BLOCK], start=1)]
-    answer = converted(tmp_path, monkeypatch, b"/MediaBox [0 0 1728 1224]", ["C-07 PLAN AND SECTIONS", *BLOCK], [figure("SECTION A")], semantic_chunks=parts)
-    assert answer["markdown"].replace("![C-07 PLAN AND SECTIONS]", "").count("C-07 PLAN AND SECTIONS") == 1
-    assert links(answer["markdown"])[-1] == ("C-07 PLAN AND SECTIONS", 2)
+    lines = ["C-07", *BLOCK]
+    parts = [{"chunk_id": str(i), "title": None, "content": line, "keywords": [], "section_type": "body"} for i, line in enumerate(lines, start=1)]
+    answer = converted(tmp_path, monkeypatch, b"/MediaBox [0 0 1728 1224]", lines, [figure("SECTION A")], semantic_chunks=parts)
+    assert "C-07" in answer["markdown"].split("\n")
+    assert links(answer["markdown"])[-1] == ("C-07", 2)
 
 
 def test_an_ordinary_page_is_as_before(tmp_path, monkeypatch):
@@ -268,3 +254,51 @@ def test_a_long_document_is_not_searched_again_for_each_page():
     text_of = _texts_of_pages(doc)
     assert all(f"text {n}" in text_of(n) for n in range(1, pages + 1))
     assert Counted.read <= 2
+
+
+# --- the model marked the whole sheet
+
+WHOLE = [[0, 0], [1000, 0], [1000, 1000], [0, 1000]]
+
+
+def marked(page, caption, lines=BLOCK, **more):
+    page[0]["figures"] = [{**page[0]["figures"][0], "bbox": WHOLE, "caption": caption, **more}]
+    (one,) = add(page, lines=lines)
+    return one
+
+
+@pytest.mark.parametrize("caption, after", [
+    (None, "C-07"),
+    ("Arch D", "C-07"),
+    ("Arch D; Sheet No.", "C-07"),
+    ("Original size: A1", "C-07"),
+    ("D", "C-07 D"),
+    ("PLAN AND SECTIONS", "C-07 PLAN AND SECTIONS"),
+    ("Sheet C-07: PLAN AND SECTIONS", "Sheet C-07: PLAN AND SECTIONS"),
+    ("PLAN AND SECTIONS (C-070)", "C-07 PLAN AND SECTIONS (C-070)"),
+])
+def test_the_whole_picture_of_the_model_gets_the_number(page, caption, after):
+    assert marked(page, caption)["caption"] == after
+
+
+@pytest.mark.parametrize("caption, after", [("STAGE 4 DETAILS", "4 STAGE 4 DETAILS"), ("4 STAGE DETAILS", "4 STAGE DETAILS"), ("Sheet 4, STAGE DETAILS", "Sheet 4, STAGE DETAILS")])
+def test_a_plain_number_in_the_caption_is_not_always_the_sheet(page, caption, after):
+    assert marked(page, caption, ["Sheet No. 4", "Drawn: AB", "Scale: 1:10"])["caption"] == after
+
+
+@pytest.mark.parametrize("caption", [None, "Arch D", "PLAN AND SECTIONS"])
+def test_without_a_number_the_caption_of_the_model_stays(page, caption):
+    assert marked(page, caption, ["Drawn: AB", "Scale: 1:10", "Checked: CD"])["caption"] == caption
+
+
+def test_a_view_keeps_its_caption(page):
+    assert [f["caption"] for f in add(page)] == ["SECTION A", "SECTION B", "C-07"]
+
+
+def test_the_picture_with_the_number_keeps_its_place_in_the_text(tmp_path, monkeypatch):
+    lines = ["PLAN AND SECTIONS", *BLOCK]
+    parts = [{"chunk_id": str(i), "title": None, "content": line, "keywords": [], "section_type": "body"} for i, line in enumerate(lines, start=1)]
+    answer = converted(tmp_path, monkeypatch, b"/MediaBox [0 0 1728 1224]", lines, [{**figure("PLAN AND SECTIONS"), "bbox": WHOLE}], semantic_chunks=parts)
+    assert [i["caption"] for i in answer["images"]] == ["C-07 PLAN AND SECTIONS"]
+    assert links(answer["markdown"]) == [("PLAN AND SECTIONS", 1)]
+    assert answer["markdown"].index("PLAN AND SECTIONS") < answer["markdown"].index("Client: TOWN OF EXAMPLE")

@@ -822,12 +822,17 @@ Notes on the shape:
 - A part of a page is in `images` one time. When the model gives it several captions, `caption` has all of them,
   separated by "; ". The markdown then has one reference for each caption, all with the same number.
 - A page that is a drawing always has one picture of the whole page. When the model marked only parts of it, one
-  more entry comes after all others: `bbox` is the whole page, `caption` the sheet number and the title,
-  `description` the other data of the title block (sheet, drawing number, revision, project, client) and the
-  captions of the views. All of this comes from the text of the page. A page counts as a drawing when it is 11 x 17
-  inch or larger and has a picture that is not a photo (and less than 300 words of running text) or a title block, or
-  when a smaller page has both a title block and such a picture. Title blocks are found in English only. This is for
-  the contracts v0.5 and v0.6, not for `pipeline_mode=raw`.
+  more entry comes after all others: `bbox` is the whole page, `caption` the sheet number (without one the drawing
+  number, or "Sheet 8 of 71"; `null` when the text of the page names none), and `description` the other data of the
+  title block (sheet, drawing number, revision, project, client) and the captions of the views. All of this comes
+  from the text of the page. The answer names no title for the sheet: the lines of the title block are in the text.
+  When the model itself marked the whole sheet, its picture has the number before the caption of the model.
+  Limits: many sheets have no number in the text of the page, then it is missing. When a new label covers the title
+  block of an old drawing, the number can be the old one.
+- A page counts as a drawing when it is 11 x 17 inch or larger and has a picture that is not a photo (and less than
+  300 words of running text) or a title block, or when a smaller page has both a title block and such a picture. A
+  poster with diagrams can count as a drawing too; it then has one picture more. Title blocks are found in English
+  only. This is for the contracts v0.5 and v0.6, not for `pipeline_mode=raw`.
 - The pictures of a drawing are PNG files with 256 colours and at most 4,000 points on the long edge. This is about a
   tenth of the size of a picture in full colour. The pictures of all other pages are cut from the page as they are.
 - `rows_narrower_than_head` of a table is `true` when more than half of its rows end before the last

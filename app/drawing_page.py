@@ -1,7 +1,7 @@
 """A page that is a drawing has one picture of the whole page.
 
 The model marks the views of a drawing as pictures, and only sometimes the whole sheet. A
-reader who looks for a drawing wants the sheet, with its title and number.
+reader who looks for a drawing wants the sheet, with its number.
 """
 
 from __future__ import annotations
@@ -15,8 +15,7 @@ from PIL import Image
 
 from .contract import envelope, flat_to_quad
 from .coverage import ADDED_TITLE
-from .page_pictures import save_small
-from .titles import DOCUMENT
+from .page_pictures import captions, save_small
 
 logger = logging.getLogger("shrew.drawing_page")
 
@@ -55,6 +54,7 @@ _LABELS = {
 _LABEL = {name: re.compile(rf"(?:{p})(?![a-z])\s*(?:[:=—–|]|\s-\s)?\s*(.*)$", re.I) for name, p in _LABELS.items()}
 _ONLY_A_LABEL = re.compile(r"^(?:" + "|".join(_LABELS.values()) +
                            r"|date|drawn|checked|approved|designed|scale|issue|description|original size)\b\.?:?$", re.I)
+_SIZE = re.compile(r"(?:(?:original|plot|sheet)\s+)?size(?:\s*:?\s*(?:(?:arch|ansi)\s+)?[A-E]\d?)?|(?:arch|ansi)\s+[A-E]\d?", re.I)
 _NOT_A_PROJECT = re.compile(r"(coordinat|manager|no\b|number|#|file|header|\d+$)", re.I)
 _CODE = re.compile(r"[A-Z0-9][A-Z0-9./_-]*", re.I)
 _SHEET_CODE = re.compile(r"[A-Z]{1,3}-?\d+[A-Z]?")
@@ -116,7 +116,7 @@ def _value(name: str, line: str, after: str, added: bool) -> str | None:
     if not found:
         return None
     value, label = found[1].strip(" *:—"), line[:found.start(1)].strip()
-    if name in ("project", "client", "title") and value.isupper() and label.isupper() and label[-1].isalpha():
+    if name in ("project", "client") and value.isupper() and label.isupper() and label[-1].isalpha():
         return None                         # a name in capitals: "PROJECT TRAFFIC CONTROL PLAN"
     if not value and name in ("sheet no", "drawing no") and _SHEET_CODE.fullmatch(after):
         value = after
@@ -143,33 +143,45 @@ def _title_block(text: str, titles: set) -> dict[str, str]:
             continue
         if of := _SHEET_OF.search(line):
             found.setdefault("sheet of", f"Sheet {of[1]} of {of[2]}")
-        for name in _LABELS:
-            if name not in found and (value := _value(name, line, after, added)):
+        for name in _LABELS:                # not the title: it was right on 3 of 4 new sheets only
+            if name != "title" and name not in found and (value := _value(name, line, after, added)):
                 found[name] = value
-    title = found.get("title", "").lower()
-    if title and any(title in found.get(name, "").lower() for name in ("client", "project")):
-        del found["title"]
     return found
 
 
-def title_and_data(text: str, chunks: list[dict], figures: list[dict]) -> tuple[str | None, str | None]:
-    """(caption, description) for the picture of the whole page: only what the page's answer has."""
+def number_and_data(text: str, chunks: list[dict], figures: list[dict]) -> tuple[str | None, str | None]:
+    """(sheet number, description) for the picture of the whole page: only what the page's answer has."""
     titles = {c["title"].strip() for c in chunks if c.get("title")}
     block = _title_block(text, titles)
-    headings = [h for h in (m.strip(" *#") for m in re.findall(r"^#{1,6} (.+)$", text, re.M)) if h not in titles and not _ONLY_A_LABEL.match(h)]
-    captions = [f["caption"] for f in figures if f.get("caption")]
-    on_page = [c["title"].strip() for c in chunks if c.get("title") and c.get("title_source") == DOCUMENT]
-    only = captions if len(figures) == 1 else []
-    title = next(iter([*filter(None, [block.get("title")]), *only, *headings, *captions, *on_page]), None)
-    number = block.get("sheet no") or block.get("drawing no")
-    caption = " ".join(part for part in (number, title) if part and not (part == number and title and number in title)) or block.get("sheet of")
-
+    number = block.get("sheet no") or block.get("drawing no") or block.get("sheet of")
     data = [block.get("sheet of"), "drawing no" in block and "sheet no" in block and f"Drawing No. {block['drawing no']}",
             "revision" in block and f"Revision {block['revision']}", "project" in block and f"Project: {block['project']}",
             "project no" in block and f"Project No. {block['project no']}", "client" in block and f"Client: {block['client']}"]
-    views = [f["caption"] if f.get("caption") and f["caption"] != title else f.get("description") for f in figures] if figures else headings
-    parts = [p for p in dict.fromkeys([*data, *views]) if p and p not in (caption, title)]
-    return caption or None, ". ".join(p.rstrip(".") for p in parts) or None
+    headings = [h for h in (m.strip(" *#") for m in re.findall(r"^#{1,6} (.+)$", text, re.M)) if h not in titles and not _ONLY_A_LABEL.match(h)]
+    views = [f.get("caption") or f.get("description") for f in figures] if figures else headings
+    parts = [p for p in dict.fromkeys([*data, *views]) if p and p != number]
+    return number, ". ".join(p.rstrip(".") for p in parts) or None
+
+
+def _has_number(caption: str, number: str) -> bool:
+    code = re.escape(number)
+    if number.isdigit():                    # "STAGE 4 DETAILS" is not sheet 4
+        return bool(re.search(rf"^{code}\b|\bsheet\s*(?:no\.?\s*)?{code}\b", caption, re.I))
+    return bool(re.search(rf"(?<![\w-]){code}(?![\w-])", caption, re.I))
+
+
+def _put_number(figure: dict, number: str | None) -> None:
+    """The number before the caption of a picture that shows the whole sheet. ``captions`` stay the words of the
+    model: with them the picture finds its place in the text."""
+    own = captions(figure)
+    if all(_ONLY_A_LABEL.match(part.strip()) or _SIZE.fullmatch(part.strip()) for c in own for part in re.split(r"[;,|]", c)):
+        own = []                            # nothing, or only words of the title block
+    if not number:
+        return
+    if not own:
+        figure["caption"], figure["captions"] = number, None
+    elif not _has_number(figure["caption"], number):
+        figure["caption"], figure["captions"] = f"{number} {figure['caption']}", own
 
 
 def _share(figure: dict) -> float:
@@ -216,13 +228,16 @@ def _of_one_page(doc_id, page, text, chunks, figures, size, render, folder) -> d
     for figure in figures:
         if figure.get("crop_path"):
             figure["crop_path"] = _small(figure["crop_path"])
-    if any(_share(f) >= ENOUGH for f in figures):
+    number, description = number_and_data(text, chunks, figures)
+    whole = [f for f in figures if _share(f) >= ENOUGH]
+    for figure in whole:
+        _put_number(figure, number)
+    if whole:
         return None
-    caption, description = title_and_data(text, chunks, figures)
     name = f"{doc_id}_p{page}_page"
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, f"{name}.png")
     with Image.open(render) as picture:
         save_small(picture, path)
-    return {"figure_id": name, "page": page, "bbox": flat_to_quad([0.0, 0.0, 1000.0, 1000.0]), "caption": caption,
+    return {"figure_id": name, "page": page, "bbox": flat_to_quad([0.0, 0.0, 1000.0, 1000.0]), "caption": number,
             "description": description, "chart_data": None, "crop_path": path, "whole_page": True}
