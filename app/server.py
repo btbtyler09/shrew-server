@@ -879,13 +879,16 @@ def _take_in(upload: UploadFile) -> tuple:
 
 
 async def _admit(upload: UploadFile) -> tuple:
-    taken = asyncio.get_running_loop().run_in_executor(_file_pool, _take_in, upload)
+    taken = _file_pool.submit(_take_in, upload)
     try:
-        return await asyncio.shield(taken)
+        return await asyncio.shield(asyncio.wrap_future(taken))
     except asyncio.CancelledError:      # the client left: remove what is still being made
-        def drop(done):
+        def drop(done):                 # hangs on the thread, not on the loop: the server can stop before this
             if not done.cancelled() and done.exception() is None:
-                _file_pool.submit(_remove, *done.result()[:3])
+                try:
+                    _file_pool.submit(_remove, *done.result()[:3])
+                except RuntimeError:    # the server stops: no thread takes work any more
+                    _remove(*done.result()[:3])
         taken.add_done_callback(drop)
         raise
 
