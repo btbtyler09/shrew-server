@@ -194,3 +194,43 @@ def test_the_title_as_a_line_of_the_page_stays_text(tmp_path, monkeypatch):
 def test_an_ordinary_page_is_as_before(tmp_path, monkeypatch):
     answer = converted(tmp_path, monkeypatch, b"/MediaBox [0 0 612 792]", ["Notes for the pump", "The motor is dry"], [figure("SECTION A")])
     assert [i["caption"] for i in answer["images"]] == ["SECTION A"]
+
+
+# --- the views of a drawing
+
+
+def test_the_views_of_a_drawing_have_the_small_form(page):
+    big = str(page[2] / "big.png")
+    Image.effect_noise((5000, 2500), 90).convert("RGB").save(big)
+    page[0]["figures"][1]["crop_path"] = big
+    first, second, _ = add(page)
+    with Image.open(first["crop_path"]) as a, Image.open(second["crop_path"]) as b:
+        assert (a.size, a.mode) == ((540, 480), "P")            # its size stays
+        assert (b.size, b.mode) == ((4000, 2000), "P")
+
+
+def test_a_drawing_with_a_whole_picture_has_the_small_form_too(page):
+    page[0]["figures"] = [{**page[0]["figures"][0], "bbox": [[0, 0], [1000, 0], [1000, 1000], [0, 1000]]}]
+    figures = add(page)
+    assert len(figures) == 1
+    with Image.open(figures[0]["crop_path"]) as picture:
+        assert picture.mode == "P"
+
+
+def test_the_pictures_of_other_pages_stay_byte_for_byte(page):
+    before = [open(f["crop_path"], "rb").read() for f in page[0]["figures"]]
+    assert [open(f["crop_path"], "rb").read() for f in add(page, LETTER, ["Notes"])] == before
+
+
+def test_a_picture_that_would_get_larger_stays(page):
+    """A PNG with two colours is already smaller than one with 256."""
+    line = str(page[2] / "line.png")
+    Image.effect_noise((300, 300), 90).convert("1").save(line)
+    before = open(line, "rb").read()
+    page[0]["figures"][0]["crop_path"] = line
+    assert open(add(page)[0]["crop_path"], "rb").read() == before
+
+
+def test_a_view_without_a_picture_is_no_fault(page):
+    page[0]["figures"][0]["crop_path"] = None
+    assert add(page)[0]["crop_path"] is None

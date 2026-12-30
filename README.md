@@ -828,6 +828,8 @@ Notes on the shape:
   inch or larger and has a picture that is not a photo (and less than 300 words of running text) or a title block, or
   when a smaller page has both a title block and such a picture. Title blocks are found in English only. This is for
   the contracts v0.5 and v0.6, not for `pipeline_mode=raw`.
+- The pictures of a drawing are PNG files with 256 colours and at most 4,000 points on the long edge. This is about a
+  tenth of the size of a picture in full colour. The pictures of all other pages are cut from the page as they are.
 - `rows_narrower_than_head` of a table is `true` when more than half of its rows end before the last
   heading. Values can then stand under a wrong heading: compare the table with the page before you use it.
   Under three or more headings, a line of one cell, such as "Part A", does not count as a row.

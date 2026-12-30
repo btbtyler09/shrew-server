@@ -172,15 +172,28 @@ def _share(figure: dict) -> float:
     return (x1 - x0) * (y1 - y0) / 1e6
 
 
+def _small(path: str) -> str:
+    """The picture in the small form, or as it was when that is not larger."""
+    small = f"{path}.small.png"
+    with Image.open(path) as picture:
+        save_small(picture, small)
+    return small if os.path.getsize(small) < os.path.getsize(path) else path
+
+
 def pictures(doc: dict, sizes: dict, renders: dict, folder: str, text_of) -> None:
-    """Add the picture of the whole page to each drawing that has none, after all other pictures: their
-    numbers stay. ``text_of(page)``: the markdown of a page. Changes ``doc``."""
+    """Give the pictures of each drawing the small form. Add the picture of the whole page to each drawing
+    that has none, after all other pictures: their numbers stay. ``text_of(page)``: the markdown of a page. Changes ``doc``."""
     of_page: dict = {}
     for figure in doc["figures"]:
         of_page.setdefault(figure["page"], []).append(figure)
     for page in sorted(renders):
         figures, text = of_page.get(page, []), text_of(page)
-        if not is_drawing(text, figures, sizes.get(page)) or any(_share(f) >= ENOUGH for f in figures):
+        if not is_drawing(text, figures, sizes.get(page)):
+            continue
+        for figure in figures:
+            if figure.get("crop_path"):
+                figure["crop_path"] = _small(figure["crop_path"])
+        if any(_share(f) >= ENOUGH for f in figures):
             continue
         caption, description = title_and_data(text, [c for c in doc["chunks"] if c["page"] == page], figures)
         name = f"{doc['doc_id']}_p{page}_page"
