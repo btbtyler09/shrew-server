@@ -22,9 +22,14 @@ RUN python3 -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml LICENSE ./
+# Placeholder only, so this layer survives README edits; the real README is
+# used for the reinstall below, which rebuilds the metadata.
+RUN printf '# shrew\n' > README.md
 COPY docker/requirements.lock ./
-COPY app/ app/
+# Only the version file: lets pip resolve and install the dependencies before
+# the source tree is copied, so code edits reuse the cached package layers.
+COPY app/__init__.py app/__init__.py
 COPY --from=opencv /wheels /wheels
 RUN pip install -c requirements.lock /wheels/*.whl \
     && pip install -c requirements.lock .[server,figures] && pip check
@@ -33,9 +38,16 @@ RUN pip install -c requirements.lock /wheels/*.whl \
 RUN python -c "from transformers import RTDetrV2ForObjectDetection, RTDetrImageProcessor; \
     RTDetrV2ForObjectDetection.from_pretrained('ds4sd/docling-layout-heron-101'); \
     RTDetrImageProcessor.from_pretrained('ds4sd/docling-layout-heron-101')"
+
+# Our own code last: reinstall shrew from the real tree (no deps, cached before).
+COPY README.md ./
+COPY app/ app/
+# The first install leaves a build/ tree that setuptools would otherwise pick
+# up as a namespace package on reinstall.
+RUN rm -rf build && pip install --no-deps --force-reinstall -c requirements.lock . && pip check
 RUN pip uninstall -y pip
 
-FROM ubuntu:26.04
+FROM ubuntu:26.04 AS final
 # The Noto fonts are for the scripts that Liberation does not have. LibreOffice leaves
 # letters without a font out of the page, and out of the text of the PDF too.
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get upgrade -y \
