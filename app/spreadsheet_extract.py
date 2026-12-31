@@ -460,9 +460,8 @@ def _cell_text(cell) -> str:
         text = _stringify(value)
         if cell.has_style and cell.number_format not in (None, "", "General"):
             text = number_format.number(value, _stringify(abs(value)), cell.number_format)
-    elif isinstance(value, time) and cell.parent.parent.epoch == CALENDAR_MAC_1904 and "y" in cell.number_format.lower():
-        # Day 0 of these workbooks is a date; openpyxl takes it for a time of the day.
-        text = _stringify(datetime.combine(CALENDAR_MAC_1904.date(), value))
+    elif isinstance(value, (date, time)):           # a datetime is a date
+        text = number_format.moment(value, cell.number_format or "", cell.parent.parent.epoch == CALENDAR_MAC_1904)
     else:
         text = _stringify(value)
     return _struck(text) if font is not None and font.strike else text
