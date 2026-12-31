@@ -55,10 +55,26 @@ def test_a_summary_of_one_page_is_as_the_page_has_it(text):
     ("公差は0.5です。次の章。第三章！", ["公差は0.5です。", "次の章。", "第三章！"]),
     ("The part, approx. five of them, is old.", ["The part, approx. five of them, is old."]),
     ("The U.S. Army and J. Person agree.", ["The U.S. Army and J. Person agree."]),
+    ("The plant stands in Sample County, TX. It is new.", ["The plant stands in Sample County, TX.", "It is new."]),
+    ("The flow is up to 400 GPM. The PDF. The end.", ["The flow is up to 400 GPM.", "The PDF.", "The end."]),
+    ("See SAMPLE LTD. BOSTON and DWG. A on SHT. B.", ["See SAMPLE LTD. BOSTON and DWG. A on SHT. B."]),
     ("2. Terms of the contract. The next one.", ["2. Terms of the contract.", "The next one."]),
 ])
 def test_where_a_sentence_ends(text, sentences):
     assert ds._sentences(text) == sentences
+
+
+@pytest.mark.parametrize("piece", [
+    "18 in. Pipe", "40 lbs. Packaging", "6 sq. ft. Panels", "2 yd. Cable", "5 gal. Solvent", "25 oz. Liquid", "12 kg. Freight", "4 cc. Epoxy",
+    "14.30 hrs. Shift", "3 cu. ft. Packing", "Pg. Annex", "Pgs. B and C", "Par. II", "Seq. Table C", "Exh. Schedule D", "Att. E", "Apdx. Table F",
+    "Secs. J and K", "Chs. I and II", "Iss. H", "Ann. G", "op. cit. Table C", "Ibid. Table C", "et al. The", "12 Sample Av. North", "8 Sample Bd. North",
+    "14 Sample Ct. Building", "9 Sample Rte. Depot", "44 Sample Avda. Norte", "Hr. Muster", "Fr. Muster", "Okt. Bericht", "Dez. Bericht",
+    "Mär. Bericht", "3 Mrd. Euro", "5 Tsd. Euro", "S. 42 ff. Anhang B", "usw. Anhang B", "Cía. Ejemplo", "cap. II", "pág. IV", "págs. IV",
+    "núm. II", "ej. II", "arts. IV", "aprox. IV", "Mme. Exemple", "Mlle. Exemple", "réf. Annexe B", "éd. Exemple", "trad. Exemple", "févr. Rapport",
+])
+def test_a_short_form_or_a_unit_ends_no_sentence(piece):
+    assert ds._sentences(f"The list names {piece} for the work. The next one follows.") == [
+        f"The list names {piece} for the work.", "The next one follows."]
 
 
 VALUE = re.compile(r"[$€£]?\w*\d[\w.,:/%°@-]*|(?:[A-Za-z]\.){2,}|\w+(?:[.@]\w+)+")
@@ -77,8 +93,11 @@ def test_each_value_of_the_summary_stands_in_the_pages(max_chars):
         there = set().union(*map(values, pages))
         assert found and len(found) <= max_chars
         assert values(found) <= there, (pages, values(found) - there)
-        for sentence in ds._sentences(found):
-            assert any(sentence.removesuffix("...").rstrip() in plain(p) for p in pages) , sentence
+        rest = found                    # whole sentences of the pages in their order, and nothing between them
+        for sentence in (one for page in pages for one in ds._sentences(page)):
+            if rest == sentence or rest.startswith(sentence + " "):
+                rest = rest[len(sentence) + 1:]
+        assert rest == "", (pages, rest)
 
 
 def test_a_repeated_sentence_is_left_out_as_a_whole():
