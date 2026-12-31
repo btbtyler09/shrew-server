@@ -1219,7 +1219,7 @@ for _g in ("table|tab", "figure|fig|figs", "section|sec|sect|§|§§|paragraph|p
     for _w in _g.split("|"):
         _ALIAS.setdefault(_w, set()).update(_g.split("|"))
 _LABEL_ALT = "|".join(sorted((re.escape(w).replace(r"\ ", r"\s+") for w in _LABEL_WORDS), key=len, reverse=True))
-_DECIMAL_LABELS = set("table section sec sect figure fig version ver clause paragraph para appendix chapter part article rev revision item".split())
+_DECIMAL_LABELS = set("table exhibit section sec sect figure fig version ver clause paragraph para appendix chapter part article rev revision item".split())
 _ROMAN = {w: i for i, w in enumerate("I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX".split(), 1)}
 _TO_ROMAN = {v: k for k, v in _ROMAN.items()}
 _SKIP = re.compile(r"https?://\S+|www\.\S+|\S+@\S+\.\w+|(?<![\w-])(?:CO2|H2O|SO2|NO2|N2O|CH4|O2|N2|H2|O3|NH3|SF6|H2S|PM ?2\.5|PM ?10|"

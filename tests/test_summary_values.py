@@ -168,3 +168,9 @@ def test_the_unit_in_the_heading_of_a_long_table_counts(summary, text):
 ])
 def test_a_unit_that_the_table_does_not_have_stays_an_alarm(summary, text, value):
     assert sv.not_found(summary, text, lambda: text) == [value]
+
+
+def test_the_number_of_an_exhibit_with_a_point_is_a_label():
+    page = "## Exhibit 4.8: What the new pipes are made of"
+    assert sv.not_found("It shows Exhibit 4.8, the new pipes.", page, lambda: page) == []
+    assert sv.not_found("It shows Exhibit 4.9, the new pipes.", page, lambda: page) == ["Exhibit 4.9"]
