@@ -26,6 +26,7 @@ The model client is injectable so tests never hit a live endpoint.
 
 import base64
 import difflib
+import functools
 import hashlib
 import logging
 import os
@@ -42,7 +43,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, drawing_page, exact_text, last_look, lookalike, ooxml, page_pictures, page_store, second_look, sent_name, set_boxes, table_place, titles, undrawn, word_text
+from . import cell_pages, coverage, drawing_page, exact_text, last_look, lookalike, ooxml, page_pictures, page_store, second_look, sent_name, set_boxes, summary_values, table_place, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -1560,12 +1561,20 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # the first ~8k-token section; any failure yields summary: null, never a
     # concatenation. Single-page documents are untouched.
     trace.phase("doc_summary")
-    if cell_summary is not None:
-        doc["doc_summary"], doc_summary_report = cell_summary
-    else:
-        doc_summary_report = apply_document_summary(doc, synthesize_markdown(doc), client,
-                                                    mode=summary_mode, max_chars=summary_max_chars,
-                                                    contract=decode.contract)
+    markdown = functools.lru_cache(1)(lambda: synthesize_markdown(doc))
+    results = {pr["page"]: pr for pr in page_results}
+
+    def compose_summary():
+        if cell_summary is not None:
+            doc["doc_summary"], report = cell_summary
+            return report
+        return apply_document_summary(doc, markdown(), client, mode=summary_mode, max_chars=summary_max_chars,
+                                      contract=decode.contract)
+    doc_summary_report = summary_values.apply(
+        doc, compose_summary,
+        lambda page, turn: summary_values.new_summary(results[page], os.path.join(output_dir, "pages", f"page_{page:04d}_model.png"),
+                                                      client, decode, turn),
+        _texts_of_pages(doc), markdown, progress.is_cancelled if progress is not None else lambda: False)
 
     trace.phase("json_build")
     if raw:

@@ -472,6 +472,15 @@ concatenation of page summaries; treat `null` as "no summary". The
 response's `processing_log.doc_summary.mode_used` says which mode actually
 produced it (for example `deterministic_fallback`).
 
+Each number, date and identifier of the summary is looked up in the text of its page, and then in the whole
+document. When one is not there, the page is asked again, at most two times and only to the end of its summary
+(about a second each). The first new summary without such a value takes the place of the old one. If there is none,
+the old one stays, because a value can stand only in a picture. `processing_log.doc_summary` then has
+`pages_asked_again` (page numbers) and `values_not_found` (the values of the final summary that do not stand in the
+text). These are notes for a program or a person, and never text of the document. The summary of a workbook, and one that
+a model wrote from all pages (`model`, `summary_of_summaries`, `contract_sos`), is only looked at. The check finds
+wrong values, not a right value for the wrong thing, and is made for English text.
+
 Versions from September to 0.6.8 could cut a value in the summary of a document with two or more pages
 ("53." for "53.9%"). `python3 scripts/look_at_summaries.py FILE...` names the stored answers where this is
 visible. Convert these documents again. A file is one answer of the server, or has one JSON object with `id`,
