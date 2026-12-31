@@ -821,6 +821,27 @@ Notes on the shape:
   those boxes; `tables` carry both the crop and the model's `html` /
   `flat_text` transcriptions, with `continues`/`continued_by` linking
   cross-page table fragments.
+- A part of a page is in `images` one time. When the model gives it several captions, `caption` has all of them,
+  separated by "; ". The markdown then has one reference for each caption, all with the same number.
+- Each picture that the model marks is in `images`, also a small one. Only a box with a side under 0.5 % of the page,
+  or no box, gives no picture. Then there is no entry: the text has a line `[Figure: caption. description]`, and
+  `processing_log.pictures_not_made` has the page, the reason (`its box has no area`, `it has no box`), `bbox`,
+  `caption` and `description`. Under the contract v0.4 such an entry stays in `images`, with `data` null. In files
+  that are not drawn as pages (plain text, for example) a picture has no box, and its entry has only the caption.
+- A page that is a drawing always has one picture of the whole page. When the model marked only parts of it, one
+  more entry comes after all others: `bbox` is the whole page, `caption` the sheet number (without one the drawing
+  number, or "Sheet 8 of 71"; `null` when the text of the page names none), and `description` the other data of the
+  title block (sheet, drawing number, revision, project, client) and the captions of the views. All of this comes
+  from the text of the page. The answer names no title for the sheet: the lines of the title block are in the text.
+  When the model itself marked the whole sheet, its picture has the number before the caption of the model.
+  Limits: many sheets have no number in the text of the page, then it is missing. When a new label covers the title
+  block of an old drawing, the number can be the old one.
+- A page counts as a drawing when it is 11 x 17 inch or larger and has a picture that is not a photo (and less than
+  300 words of running text) or a title block, or when a smaller page has both a title block and such a picture. A
+  poster with diagrams can count as a drawing too; it then has one picture more. Title blocks are found in English
+  only. This is for the contracts v0.5 and v0.6, not for `pipeline_mode=raw`.
+- The pictures of a drawing are PNG files with 256 colours and at most 4,000 points on the long edge. This is about a
+  tenth of the size of a picture in full colour. The pictures of all other pages are cut from the page as they are.
 - `rows_narrower_than_head` of a table is `true` when more than half of its rows end before the last
   heading. Values can then stand under a wrong heading: compare the table with the page before you use it.
   Under three or more headings, a line of one cell, such as "Part A", does not count as a row.
@@ -940,6 +961,12 @@ Notes on the shape:
     before them, in the chunk for added lines. That page is an estimate: the entry in
     `missing_text` then has `"page_estimated": true`. Install the font, and the text
     stands in its place. Signs (✓, 😀) are not checked.
+  - `outside_page_text` (PDF only; only when there is some): text that the file holds outside of the visible
+    page, for example beside a cropped page. Nobody sees it on the page, so it is **not** in the answer's text.
+    Each entry has `page` and `text`: `{"page": 1, "text": "Old remark"}`. At most 500 entries, each with at most
+    1,000 characters; a text that was cut has its full length in `characters`. `outside_page_text_lines` is the
+    number of all. Values of text fields and lists outside of the page are named too; hidden fields, password
+    fields and check boxes are not. With `SHREW_MISSING_TEXT=0`, this field is not made.
   - `incomplete_pages`: the file's text is good, and the finished page has less than
     half of it. The model was asked a second time, the better answer is used, and the
     lines that are surely missing are added. A page that has its text after that is not
@@ -999,11 +1026,14 @@ Notes on the shape:
   (they cannot be read). Five more are also named by a sentence in the text:
   `charts` (charts of a sheet that cannot be read), `chart_data` (charts with too
   much data to repeat), `mail_body` (mails whose text cannot be read; an attached
-  mail counts too), `attached_mails` (attached mails that are only named), and
+  mail counts too), `attached_mails` (attached mails that are only named; this entry has their
+  `names`, at most 500), and
   `tracked_changes` of a Word or OpenDocument file: `kept` is 0 when the deleted
   text is left out, and 1 when deleted and new text can stand side by side.
   `content_cut`, `page_notes` and `failed_page_numbers` are the same in the last
   event of `/v1/convert/stream` and with `pipeline_mode=raw`.
+- `processing_log.hidden_slides` (only when there are some) has the numbers of the hidden slides
+  of a presentation, at most 500. `hidden_slides_count` is the number of all. Their text is in the answer.
 - `server_version`, `model` and `contract` at the top level name what made the
   answer.
 - `processing_log.fidelity` (born-digital PDFs and office docs only) is a

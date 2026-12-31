@@ -1,5 +1,14 @@
 # Changelog
 
+## Next version
+
+- **Text outside of the visible page of a PDF is named.** Since 0.6.8 it is not in the answer. Now `processing_log.outside_page_text` has it, with the page. The text of the answer is the same as before.
+- **The status fields say more.** `content_cut` has the `names` of the attached mails that were not converted, and `hidden_slides` the numbers of the hidden slides. The sentences in the text stay.
+- **A picture that the model names more than once is in `images` one time.** The model can give several captions to one part of a page. Before, the answer had this picture two to five times. Now the one entry has all different captions and descriptions. Each caption keeps its place in the markdown, and all of them point to this entry.
+- **A drawing always has a picture of the whole page.** Before, this was so only when the model marked the whole sheet as one picture. Now such a page gets one more entry in `images`, after all others. Its caption is the sheet number, and its description has the data of the title block and the captions of the views, all from the text of the page. A picture of the whole sheet that the model marked gets the number before its caption. The README says which page counts as a drawing.
+- **Small pictures are in the answer.** Before, a picture under 1.5 % of the page had an entry in `images` without data. Now it has its picture. When a picture cannot be made, there is no empty entry: its caption and description are in the text, and `processing_log.pictures_not_made` names it.
+- **The pictures of a drawing need about a tenth of the space.** They have 256 colours and at most 4,000 points on the long edge. The pictures of one public set with 43 large sheets were 163 MB in one answer, more than some clients take. The pictures of all other pages are as before.
+
 ## v0.6.9 — 2026-12-31
 
 - **The summary of a document has its values whole.** Each full stop counted as the end of a sentence, also inside a number or a short form. So the document `summary` of a file with two or more pages could have "$472. 6 billion" for "$472.6 billion", "53." for "53.9%", and "the U. Department" for "the U.S. Department". This was so since September. Now a full stop ends a sentence only before a space and a new sentence, and not after a short form. Summaries that you stored can have this fault: convert such a file again when its summary matters. The text, the tables and the summary of a one-page file never had it.

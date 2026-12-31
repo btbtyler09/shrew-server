@@ -335,7 +335,10 @@ def _mail_not_converted(name: str) -> str:
 
 
 def _mail_losses() -> dict:
-    return {"mail_body": 0, "attached_total": 0, "attached_kept": 0}
+    return {"mail_body": 0, "attached_total": 0, "attached_kept": 0, "attached_lost": []}
+
+
+_MOST_NAMES = 500           # of the attached mails that are not converted; `total` minus `kept` is the number of all
 
 
 def _record_mail_cuts(cuts: list | None, losses: dict) -> None:
@@ -345,7 +348,7 @@ def _record_mail_cuts(cuts: list | None, losses: dict) -> None:
         cuts.append({"sheet": None, "what": "mail_body", "kept": 0, "total": losses["mail_body"]})
     if losses["attached_total"] != losses["attached_kept"]:
         cuts.append({"sheet": None, "what": "attached_mails", "kept": losses["attached_kept"],
-                     "total": losses["attached_total"]})
+                     "total": losses["attached_total"], "names": [name[:1000] for name in losses["attached_lost"][:_MOST_NAMES]]})
 
 
 def _words(text: str) -> set[str]:
@@ -413,6 +416,7 @@ def _walk_mail(part, depth: int, names: list[str], mails: list[str], others: lis
         losses["attached_total"] += 1
         if inner is None or depth >= MAX_MAIL_DEPTH:
             title = (_header(inner, "subject") if inner is not None else None) or name or "mail without a subject"
+            losses["attached_lost"].append(title)
             mails.append(_mail_not_converted(title))
         else:
             losses["attached_kept"] += 1
@@ -525,6 +529,7 @@ def _outlook_text(fields: dict, losses: dict | None = None) -> str:
     for mail in fields["mails"]:
         losses["attached_total"] += 1
         if isinstance(mail, str):
+            losses["attached_lost"].append(mail)
             attached.append(_mail_not_converted(mail))
         else:
             losses["attached_kept"] += 1

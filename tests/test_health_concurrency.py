@@ -596,6 +596,25 @@ def test_documents_that_are_cancelled_at_their_start_leave_nothing(api_client, m
     assert len(kept) > 50
 
 
+def test_an_upload_that_is_saved_after_its_loop_ended_leaves_nothing(api_client, monkeypatch, tmp_path):
+    """The caller leaves, and the server stops, while the upload is still being saved."""
+    saved, take_in = threading.Event(), server_module._take_in
+
+    def slow(upload):
+        saved.wait(10)
+        return take_in(upload)
+    monkeypatch.setattr(server_module, "_take_in", slow)
+
+    async def leave():
+        request = asyncio.ensure_future(server_module._admit(server_module.UploadFile(io.BytesIO(b"made up"), filename="a.txt")))
+        await asyncio.sleep(0.05)
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+    asyncio.run(leave())
+    saved.set()
+    _wait_until(lambda: _conversions(api_client) == {"running": 0, "queued": 0}, timeout=3, msg="no document")
+
+
 # ── first come, first served ───────────────────────────────────────────────
 
 

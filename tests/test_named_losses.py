@@ -104,7 +104,7 @@ def test_unreadable_nested_mail_body_and_unconverted_attachment(tmp_path, monkey
     assert tx.BODY_NOT_CONVERTED in text
     assert cuts == [
         {"sheet": None, "what": "mail_body", "kept": 0, "total": 1},
-        {"sheet": None, "what": "attached_mails", "kept": 1, "total": 2},
+        {"sheet": None, "what": "attached_mails", "kept": 1, "total": 2, "names": ["Lost mail"]},
     ]
 
 
@@ -136,7 +136,7 @@ def test_eml_counts_attached_mails_at_every_level(tmp_path):
     assert "**Attached mail (content not converted):**" in text
     assert cuts == [{
         "sheet": None, "what": "attached_mails",
-        "kept": msg_extract.MAX_MAIL_DEPTH, "total": msg_extract.MAX_MAIL_DEPTH + 1,
+        "kept": msg_extract.MAX_MAIL_DEPTH, "total": msg_extract.MAX_MAIL_DEPTH + 1, "names": ["Level 0"],
     }]
 
 
@@ -180,7 +180,7 @@ def test_old_text_pipeline_uses_the_same_mail_losses(tmp_path):
     )
     assert result.processing_log["content_cut"] == [{
         "sheet": None, "what": "attached_mails",
-        "kept": msg_extract.MAX_MAIL_DEPTH, "total": msg_extract.MAX_MAIL_DEPTH + 1,
+        "kept": msg_extract.MAX_MAIL_DEPTH, "total": msg_extract.MAX_MAIL_DEPTH + 1, "names": ["Level 0"],
     }]
     assert result.processing_log["page_notes"] == []
     assert result.processing_log["failed_page_numbers"] == []
@@ -239,7 +239,7 @@ def test_stream_final_result_has_the_same_loss_fields(api_client, monkeypatch, t
         filename = "deep.eml"
         expected_cut = [{
             "sheet": None, "what": "attached_mails",
-            "kept": msg_extract.MAX_MAIL_DEPTH, "total": msg_extract.MAX_MAIL_DEPTH + 1,
+            "kept": msg_extract.MAX_MAIL_DEPTH, "total": msg_extract.MAX_MAIL_DEPTH + 1, "names": ["Level 0"],
         }]
         expected_failed = []
     else:

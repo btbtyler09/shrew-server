@@ -42,7 +42,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, exact_text, last_look, lookalike, ooxml, page_store, second_look, sent_name, set_boxes, table_place, titles, undrawn, word_text
+from . import cell_pages, coverage, drawing_page, exact_text, last_look, lookalike, ooxml, page_pictures, page_store, second_look, sent_name, set_boxes, table_place, titles, undrawn, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -644,35 +644,47 @@ def _figure_placements(doc: dict) -> tuple[dict, set]:
     other ordering. So we render the image ref at that chunk's position instead
     of dumping it at the page bottom.
 
-    Returns (placements, placed): placements maps chunk_id -> figure; placed is
-    the set of figure_ids that found a home inline. First match wins; each chunk
-    and each figure is used at most once. Only a chunk of the same page counts: a
+    Returns (placements, placed): placements maps chunk_id -> (figure, caption);
+    placed is the set of (figure_id, caption) that found a home inline. First match
+    wins; each chunk and each caption is used at most once. Only a chunk of the same page counts: a
     list of figures has the same captions.
     """
     placements: dict = {}
     placed: set = set()
     used_chunks: set = set()
     for f in doc["figures"]:
-        if not f.get("crop_path"):
-            continue  # no image to link — nothing to place
-        cap = _norm_caption(f.get("caption"))
-        if not cap:
-            continue
-        for ch in doc["chunks"]:
-            if ch["chunk_id"] in used_chunks:
+        if not f.get("crop_path") or f.get("whole_page"):
+            continue  # no image to link — nothing to place; a whole page takes the place of no line
+        for caption in page_pictures.captions(f):
+            cap = _norm_caption(caption)
+            if not cap:
                 continue
-            if _pages_of(ch) & _pages_of(f) and _chunk_matches_caption(ch, cap):
-                placements[ch["chunk_id"]] = f
-                used_chunks.add(ch["chunk_id"])
-                placed.add(f["figure_id"])
-                break
+            for ch in doc["chunks"]:
+                if ch["chunk_id"] in used_chunks:
+                    continue
+                if _pages_of(ch) & _pages_of(f) and _chunk_matches_caption(ch, cap):
+                    placements[ch["chunk_id"]] = f, caption
+                    used_chunks.add(ch["chunk_id"])
+                    placed.add((f["figure_id"], caption))
+                    break
     return placements, placed
+
+
+def _picture_lines(figure: dict, number: int, placed: set) -> list[str]:
+    """The lines at the end of a page for the captions of a picture that have no place in the text."""
+    own = page_pictures.captions(figure) or [""]
+    left = [c for c in own if (figure["figure_id"], c) not in placed]
+    if figure.get("crop_path"):
+        return [f"![{caption}](img:{number})" for caption in left]
+    # No crop (null bbox, or a text-modality page with nothing to crop from). An
+    # ![](img:N) ref here would point at an image that isn't in the response.
+    return [f"[Figure: {caption or 'untitled'}]" for caption in left]
 
 
 def _caption_placeholders(doc: dict) -> dict[str, str]:
     """{chunk_id: its text beside the caption} for the chunks that repeat the
     caption of a figure or table."""
-    caps = [(x["caption"], _pages_of(x)) for x in [*doc["figures"], *doc["tables"]] if _norm_caption(x.get("caption"))]
+    caps = [(c, _pages_of(x)) for x in [*doc["figures"], *doc["tables"]] if not x.get("whole_page") for c in page_pictures.captions(x) if _norm_caption(c)]
     found: dict[str, str] = {}
     for ch in doc["chunks"]:
         cap = next((c for c, pages in caps if pages & _pages_of(ch) and _chunk_matches_caption(ch, _norm_caption(c))), None)
@@ -712,13 +724,12 @@ def synthesize_markdown(doc: dict) -> str:
         p = page["page"]
         parts, text_at = [], set()      # text_at: the parts that are text of the page
         for chunk in chunks_by_page.get(p, []):
-            fig = placements.get(chunk["chunk_id"])
-            if fig is not None:
+            if chunk["chunk_id"] in placements:
                 # This chunk is a figure's caption echoed in reading order.
                 # Render the image ref HERE, where the figure belongs. The
                 # caption rides along as the image's alt text, so it is not
                 # repeated; a heading of its own and other text stay.
-                caption = fig.get("caption") or ""
+                fig, caption = placements[chunk["chunk_id"]]
                 title = chunk.get("title") or ""
                 there = _CAPTION_LABELS.union(coverage.words(caption))
                 own = [w for w in coverage.words(title) if w not in there]
@@ -746,17 +757,8 @@ def synthesize_markdown(doc: dict) -> str:
                            t.get("between") if len(t.get("pages") or [p]) == 1 else None))
         parts = table_place.put([(part, i in text_at) for i, part in enumerate(parts)], tables)
         for f in figures_by_page.get(p, []):
-            if f["figure_id"] in placed:
-                continue  # already emitted inline at its placeholder chunk
-            caption = f.get("caption") or ""
-            if f.get("crop_path"):
-                # No placeholder chunk to anchor it — fall back to the page end.
-                parts.append(f"![{caption}](img:{fig_index[f['figure_id']]})")
-            else:
-                # No crop (null bbox, or a text-modality page with nothing to
-                # crop from). An ![](img:N) ref here would point at an image
-                # that isn't in the response.
-                parts.append(f"[Figure: {caption or 'untitled'}]")
+            parts += _picture_lines(f, fig_index[f["figure_id"]], placed)
+        parts += [page_pictures.line_of_not_made(f) for f in doc.get("not_made", ()) if f["page"] == p]
         inner = "\n\n".join(parts)
         blocks.append(f"<page {p}>\n{inner}\n</page {p}>")
 
@@ -766,21 +768,20 @@ def synthesize_markdown(doc: dict) -> str:
     # them (GitLab #8). The <page N> tag must stay numeric — the UI parser only
     # matches /^<page (\d+)>$/ — so we use the page after the last rendered one.
     rendered = {page["page"] for page in doc["pages"]}
-    orphans = [f for f in doc["figures"]
-               if f["page"] not in rendered and f["figure_id"] not in placed]
+    orphans = [line for f in doc["figures"] if f["page"] not in rendered
+               for line in _picture_lines(f, fig_index[f["figure_id"]], placed)]
     if orphans:
-        parts = []
-        for f in orphans:
-            caption = f.get("caption") or ""
-            if f.get("crop_path"):
-                parts.append(f"![{caption}](img:{fig_index[f['figure_id']]})")
-            else:
-                parts.append(f"[Figure: {caption or 'untitled'}]")
         p = max((x for x in rendered if isinstance(x, int)), default=0) + 1
-        inner = "\n\n".join(parts)
+        inner = "\n\n".join(orphans)
         blocks.append(f"<page {p}>\n{inner}\n</page {p}>")
 
     return "\n\n".join(blocks).strip()
+
+
+def _texts_of_pages(doc: dict):
+    """A function: the markdown of one page."""
+    parts = {part: _by_page(doc[part]) for part in ("pages", "chunks", "tables", "figures")}
+    return lambda page: synthesize_markdown({**doc, **{part: of_page.get(page, []) for part, of_page in parts.items()}})
 
 
 _META_LABELS = (
@@ -1532,8 +1533,9 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
                 "keywords": [], "section_type": "other"})
     fidelity_report = _fidelity_check(
         doc, file_path, output_dir, input_class, sorted({pr["page"] for pr in page_results} - {*_not_readable(page_results)}))
+    hidden_slides: list[int] = []
     if input_class == "office":
-        notes, notes_cut = _speaker_notes(file_path, output_dir, page_results)
+        notes, notes_cut, hidden_slides = _speaker_notes(file_path, output_dir, page_results)
         remarks, remarks_cut = _changes_and_comments(file_path, output_dir, page_results)
         notes, cuts = [*notes, *remarks], [*cuts, *notes_cut, *remarks_cut]
         for chunk in notes:
@@ -1543,6 +1545,14 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     # Fail fast on an assembly defect (e.g. a figure with no figure_id) with a
     # descriptive error rather than a bare KeyError inside the projection.
     _validate_document(doc)
+    page_pictures.same_picture_once(doc)
+    not_made: list[dict] = []
+    if hires_images and is_v05(decode.contract) and not raw:
+        by_model = {pr["page"]: hires_images[pr["page"]] for pr in page_results
+                    if pr["ok"] and pr["source"] == "model" and pr["page"] in hires_images}
+        drawing_page.pictures(doc, page_dims, by_model, os.path.join(output_dir, "crops"), _texts_of_pages(doc))
+        # After it: a picture that cannot be made also says that the page is a drawing.
+        not_made = page_pictures.take_out_not_made(doc, hires_images)
 
     # Bounded document-level summary (platform ops 2026-09-23): the joined
     # per-page summaries grew linearly with page count (1.1 MB on a 3,501-page
@@ -1600,6 +1610,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         processing_log.update(missing_text_report)
     if lost_in_document:
         processing_log["lost_in_document"] = lost_in_document[:_MISSING_TEXT_MAX]
+    if not_made:
+        processing_log["pictures_not_made"] = not_made
+    if hidden_slides:
+        processing_log["hidden_slides"] = hidden_slides[:_MOST_HIDDEN_SLIDES]
+        processing_log["hidden_slides_count"] = len(hidden_slides)
     if input_class == "spreadsheet":
         processing_log["workbook"] = {"sheets": workbook_report}
     if is_v05(decode.contract):
@@ -1646,6 +1661,7 @@ def _text_layer_pdf(file_path, output_dir, input_class) -> str | None:
 
 # Lines in the report; a document with more has a larger problem than lost lines.
 _MISSING_TEXT_MAX = 500
+_MOST_HIDDEN_SLIDES = 500
 # Labels inside figures are no fault: one large drawing has some hundred tags, and a
 # search finds the drawing by them. The answer grows by about the size of the PDF's text.
 _PICTURE_TEXT_MAX, _PICTURE_TEXT_MAX_CHARS = 20_000, 2_000_000
@@ -1814,6 +1830,15 @@ def _first_labels(labels: list[dict]) -> list[dict]:
     return kept
 
 
+def _outside_page_text(source: dict[int, dict]) -> dict:
+    """The status fields for text that the file holds outside of the visible page. It never goes into the answer's text."""
+    found = {n: page["outside"] for n, page in sorted(source.items()) if page.get("outside")}
+    return {
+        "outside_page_text": [{"page": n, **entry} for n, outside in found.items() for entry in outside["texts"]][:rasterizer.OUTSIDE_LINES],
+        "outside_page_text_lines": sum(outside["count"] for outside in found.values()),
+    } if found else {}
+
+
 def _check_missing_text(page_results, file_path, output_dir, input_class,
                         ask_again=None, concurrency=1) -> tuple[dict | None, list[dict]]:
     """Compare each page with the file's own text, before pages are joined.
@@ -1954,6 +1979,7 @@ def _check_missing_text(page_results, file_path, output_dir, input_class,
     no_points = [n for n, c in checks.items() if not c.numbers_compared]
     return {
         **letters_report,
+        **(_outside_page_text(source) if input_class == "pdf" else {}),
         **({"numbers_not_compared_pages": no_points} if no_points else {}),
         "missing_text": missing[:_MISSING_TEXT_MAX],
         "missing_text_lines": len(missing),
@@ -2011,12 +2037,12 @@ def _undrawn_letters(page_results, file_path, output_dir) -> list[dict]:
         return []
 
 
-def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], list[dict]]:
+def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], list[dict], list[int]]:
     """(a chunk for each slide with speaker notes, and for each hidden slide; what
-    could not be read). The page picture does not show them, so the model cannot."""
+    could not be read; the numbers of the hidden slides). The page picture does not show them, so the model cannot."""
     stem, ext = os.path.splitext(os.path.basename(file_path))
     if ext.lower() not in rasterizer.SLIDE_EXTENSIONS:
-        return [], []
+        return [], [], []
     try:
         if ext.lower() != ".pptx":
             rasterizer.run_libreoffice("pptx", file_path, output_dir)
@@ -2025,17 +2051,19 @@ def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], lis
         slides = ooxml.slide_notes(file_path)
     except Exception as e:  # noqa: BLE001 - the notes must never cost the slides
         logger.warning("the speaker notes cannot be read: %s", type(e).__name__)
-        return [], [{"sheet": None, "what": "speaker_notes", "kept": 0, "total": 1}]
-    chunks = []
+        return [], [{"sheet": None, "what": "speaker_notes", "kept": 0, "total": 1}], []
+    chunks, hidden = [], []
     for n, slide in enumerate(slides, start=1):
         if not any(pr["page"] == n for pr in page_results):
             continue
+        if slide["hidden"]:
+            hidden.append(n)
         for title, text in (("Hidden slide", "This slide is hidden in the presentation." if slide["hidden"] else ""),
                             ("Speaker notes", slide["notes"]), ("Comments", "\n\n".join(slide["comments"]))):
             if text:
                 chunks.append({"chunk_id": f"p{n}_{title.split()[0].lower()}", "pages": [n], "page": n, "title": title,
                                "content": text, "keywords": [], "section_type": "other"})
-    return chunks, []
+    return chunks, [], hidden
 
 
 def _changes_and_comments(file_path, output_dir, page_results) -> tuple[list[dict], list[dict]]:
