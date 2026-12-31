@@ -370,10 +370,13 @@ _BEFORE_A_START = re.compile(r"(?:[-•*–]\s+)?[\"'“‘«„(\[¿¡*_#]*")
 _NO_END = re.compile(
     r"(?:(?<![^\W\d_])[^\W\d_]"          # one letter: U.S., e.g., J. Person
     r"|(?<![\w.,])\d{1,2}"                # the number of a list: 2. Terms
-    r"|(?<![^\W_])(?:nos?|nr|figs?|dr|dra|mrs?|ms|sra?|prof|ing|inc|corp|co|cos|ltd|llc|plc|bros|assn|univ|inst|dept|gov|gen|col"
-    r"|lt|sgt|capt|rev|hon|jr|vs|approx|ca|cf|etc|al|ed|eds|est|ex|incl|st|ste|ave|blvd|rd|hwy|mt|ft|sec|sect|ch|chap|vols?|pp|para"
-    r"|abs|abb|bzw|mio|art|eqs?|refs?|tab|app|div|spec|specs|dwg|sht|qty|elev?|dia|typ|max|min|avg|ext|tel|jan|feb|mar|apr|jun|jul"
-    r"|aug|sept?|oct|nov|dec))\.$", re.I)
+    r"|(?-i:(?<![^\W_])[B-DF-HJ-NP-TV-XZ]?[b-df-hj-np-tv-xz]{1,5})"   # no vowel: hrs., kg., Mrd. But not "Austin, TX."
+    r"|(?-i:\d\s?[a-zµ]{1,3})"            # a unit: 18 in., 5 gal.
+    r"|(?<![^\W_])(?:nos?|nr|figs?|mrs?|dra?|sra?|prof|ing|inc|corp|ltd|jr|co|cos|bros|assn|univ|inst|dept|gov|gen|col"
+    r"|capt|rev|hon|approx|ca|etc|al|ed|eds|est|ex|incl|ste|ave|blvd|sec|sect|ch|chap|vols?|para"
+    r"|abs|abb|mio|arts?|eqs?|refs?|réf|tab|app|div|spec|specs|dwg|sht|qty|elev?|dia|typ|max|min|avg|ext|tel|jan|feb|mar|apr|jun|jul"
+    r"|aug|sept?|oct|nov|dec|okt|dez|mär|ene|abr|ago|dic|janv|févr|avr|juil|déc|par|seq|exh|att|apdx|secs|iss|ann|cit|ibid|av|avda|rte"
+    r"|usw|c[ií]a|cap|p[aá]gs?|n[uú]m|ej|aprox|mme|mlle|éds?|trad))\.$", re.I)
 
 
 def _starts_a_sentence(text: str, at: int) -> bool:
