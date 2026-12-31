@@ -29,6 +29,7 @@ from openpyxl.utils.datetime import CALENDAR_MAC_1904, WINDOWS_EPOCH, from_excel
 
 from . import number_format, sent_name, symbols
 from .password import has_password
+from .protected_files import check_file
 from .refusal import PASSWORD, Refusal, the_file_is_the_cause
 
 logger = logging.getLogger("shrew.spreadsheet_extract")
@@ -1195,6 +1196,7 @@ def _read_media(path: str, output_dir: str, max_images: int, in_file: int) -> tu
 
 def read_workbook(path: str, output_dir: str) -> list[Sheet]:
     """Read every sheet of a workbook (.xlsx/.xlsm/.xls/.ods) in file order."""
+    check_file(path)
     ext = os.path.splitext(path)[1].lower()
     work_path = path
     # .xlsm is the same OOXML container as .xlsx (plus a VBA macro part that

@@ -1123,6 +1123,8 @@ same file with the same settings is refused again, so do not send it again. With
 | 422 | `time_limit` | The workbook needs more processor time than `SHREW_WORKBOOK_MAX_S` |
 | 422 | `not_readable` | The file is damaged or of another kind, or none of its pages can be drawn |
 | 422 | `password` | The file has a password |
+| 422 | `rights_protected` | The file is locked for certain people by its organization. Ask its owner for a copy without this protection |
+| 422 | `certificate` | The file is locked for named people with a digital certificate. Ask one of them for a copy without this protection |
 | 422 | `wrong_pages` | All pages of `pages` are outside of the document. A range that ends after the last page is good |
 | 422 | `no_text`, `model_empty_answers` | See [Failure handling](#failure-handling-large-document-resilience) |
 | 500 | `timed_out` | A time limit on the clock: a busy machine can be the cause |
@@ -1132,6 +1134,8 @@ same file with the same settings is refused again, so do not send it again. With
 | 507 | `scratch_full` | The scratch space is full |
 
 Known limit: a password on an old PowerPoint file (`.ppt`) is not recognized. Its `reason` is `not_readable` or `crashed`.
+
+No real file from Microsoft's rights management was available. The tests use made-up outer forms only.
 
 A refusal without `reason` is a request that is not valid (400, 422) or an error in the server (500). The log of the server has the
 cause of each refusal. `/v1/convert/stream` checks the request first and gives these codes too. After its start, the code is 200, and
