@@ -12,8 +12,8 @@ UNEXPECTED = "The document was not converted because of an error in the server. 
 # 4xx: the same file with the same settings fails again. 5xx: a new try can help.
 # 413 is only for the number of bytes that are sent (`code`), because a proxy gives it too.
 CODES = {
-    "file_too_large": 422, "memory_limit": 422, "time_limit": 422, "not_readable": 422, "password": 422, "wrong_pages": 422,
-    "no_text": 422, "model_empty_answers": 422,
+    "file_too_large": 422, "memory_limit": 422, "time_limit": 422, "not_readable": 422, "password": 422,
+    "rights_protected": 422, "certificate": 422, "wrong_pages": 422, "no_text": 422, "model_empty_answers": 422,
     "timed_out": 500, "crashed": 500, "model_backend_unavailable": 503, "not_ready": 503, "scratch_full": 507,
 }
 
@@ -30,6 +30,10 @@ class Refusal(RuntimeError, ValueError):
 
 
 PASSWORD = "The file has a password, so it was not converted. Remove the password, then send the file again."
+RIGHTS_PROTECTED = ("The file is locked for certain people by its organization. "
+                    "Ask its owner for a copy without this protection.")
+CERTIFICATE = ("The file is locked for named people with a digital certificate. "
+               "Ask one of them for a copy without this protection.")
 
 
 def body(text: str, reason: str | None = None) -> dict:
