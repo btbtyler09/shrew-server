@@ -134,6 +134,12 @@ def test_length_and_abort_are_distinguishable():
     assert over_budget == "length" and looped == "degenerate"
 
 
+def test_an_answer_that_the_model_server_stopped_for_repetition_is_not_whole():
+    """vLLM ends such an answer with this word. Its text can be complete JSON all the same."""
+    text = '{"metadata": {}, "semantic_chunks": [], "summary": "A page."}'
+    assert _gate(text, "repetition", None)[:2] == (None, "degenerate")
+
+
 # ── §3.1 output budget ──────────────────────────────────────────────────────
 
 

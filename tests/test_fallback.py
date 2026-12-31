@@ -144,8 +144,9 @@ def test_degenerate_fallback_output_is_discarded(hires, tmp_path):
                                  output_path=str(tmp_path / "fb.png")) is None
 
 
-def test_truncated_fallback_output_is_discarded(hires, tmp_path):
-    client = FakeFallbackClient('{"metadata": {', finish_reason="length")
+@pytest.mark.parametrize("text, reason", [('{"metadata": {', "length"), (None, "length"), (None, "repetition")])
+def test_truncated_fallback_output_is_discarded(hires, tmp_path, text, reason):
+    client = FakeFallbackClient(text or json.dumps(GOOD), finish_reason=reason)
     assert extract_page_fallback(hires, 12.0, client,
                                  output_path=str(tmp_path / "fb.png")) is None
 

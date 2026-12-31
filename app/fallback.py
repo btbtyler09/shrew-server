@@ -191,7 +191,7 @@ def extract_page_fallback(hires_path, glyph_px, client, *, output_path=None,
         )
         choice = result["choices"][0]
         text = choice["message"].get("content") or ""
-        if not text.strip() or choice.get("finish_reason") == "length":
+        if not text.strip() or choice.get("finish_reason") in ("length", "repetition"):
             return None
         if zlib_ratio(text) > ZLIB_GATE_RATIO:
             # No attempt label: the fallback makes a single blocking attempt.

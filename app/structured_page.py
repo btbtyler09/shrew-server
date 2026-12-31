@@ -1263,6 +1263,8 @@ def _gate(text: str, finish_reason: str | None, guard: "RepetitionGuard | None" 
         # Truncated mid-object. Never parse a partial per §3 — treat as a
         # parse-class failure so it takes the one enforcement retry.
         return None, "length", "hit max_tokens"
+    if finish_reason == "repetition":
+        return None, "degenerate", "the model server stopped the answer, because its text repeated"
     if not text.strip():
         # §5.3: empty completion with HTTP 200. Surfaced distinctly so the
         # server-side watchdog can count consecutive occurrences.

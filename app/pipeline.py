@@ -348,6 +348,9 @@ def _vlm_transcribe_one_page(
             if vlm.last_finish_reason == "length":
                 logger.warning(f"VLM transcribe: page {page_no} is cut at {max_tokens} tokens")
                 notes[page_no] = "cut_at_max_tokens"
+            elif vlm.last_finish_reason == "repetition":
+                logger.warning(f"VLM transcribe: the model server stopped page {page_no}, because its text repeated")
+                notes[page_no] = "repeated_text"
 
         elapsed = time.time() - start
         logger.info(f"VLM transcribe: page {page_no} -> {len(text)} chars in {elapsed:.1f}s")

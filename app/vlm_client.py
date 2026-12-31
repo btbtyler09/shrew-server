@@ -497,6 +497,8 @@ class VLMClient:
             reasoning = msg.get("reasoning", "")
             if reasoning and self.last_finish_reason == "length":
                 raise ValueError(f"The model used all of its max_tokens ({max_tokens}) before the answer began.")
+            if reasoning and self.last_finish_reason == "repetition":
+                raise ValueError("The model repeated its text before the answer began.")
             if reasoning:
                 content = reasoning
 

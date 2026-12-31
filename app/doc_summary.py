@@ -303,6 +303,8 @@ def summarize_document(source_text: str, client, *, source: str = "markdown",
 
     if finish == "length":
         return fail(f"completion hit the {DOC_SUMMARY_MAX_TOKENS}-token cap (runaway)")
+    if finish == "repetition":
+        return fail("the model server stopped the completion, because its text repeated")
     if not text:
         return fail("empty completion")
     if is_degenerate(text):

@@ -128,6 +128,7 @@ def test_3000_chunk_document_model_mode_is_bounded(monkeypatch):
     (_ReplyClient(exc=ConnectionError("backend down")), "ConnectionError"),
     (_ReplyClient(""), "empty completion"),
     (_ReplyClient("partial abstract that ran on", finish="length"), "token cap"),
+    (_ReplyClient("The rate rose to 53", finish="repetition"), "repeated"),
     (_ReplyClient("the same words " * 400), "degenerate"),
     (_ReplyClient(" ".join(f"w{i * 7919 % 104729}" for i in range(900))), "fits the"),
     (_ReplyClient(json.dumps({"metadata": {}, "summary": "s"})), "structured JSON"),

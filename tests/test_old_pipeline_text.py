@@ -90,6 +90,8 @@ class _Answer(VLMClient):
 def test_the_reasoning_of_a_cut_answer_is_not_the_answer():
     with pytest.raises(ValueError, match="max_tokens"):
         _Answer(None, "length", "The user wants me to").simple_completion("s", "u")
+    with pytest.raises(ValueError, match="repeated"):
+        _Answer(None, "repetition", "The user wants me to").simple_completion("s", "u")
     assert _Answer(None, "stop", "42").simple_completion("s", "u") == "42"
 
 
@@ -98,12 +100,13 @@ def test_an_answer_that_is_cut_is_known():
     assert client.simple_completion("s", "u") == "first part" and client.last_finish_reason == "length"
 
 
-def test_a_page_that_is_cut_is_named(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reason, note", [("length", "cut_at_max_tokens"), ("repetition", "repeated_text"), ("stop", None)])
+def test_a_page_that_is_cut_is_named(tmp_path, monkeypatch, reason, note):
     Image.new("RGB", (10, 10)).save(tmp_path / "p.png")
-    monkeypatch.setattr(pl, "VLMClient", lambda **k: _Answer("first part", "length"))
+    monkeypatch.setattr(pl, "VLMClient", lambda **k: _Answer("first part", reason))
     notes = {}
     text, _ = pl._vlm_transcribe_one_page(4, tmp_path / "p.png", 5, pl.PipelineConfig(vlm_url="http://u", vlm_model="m"), notes=notes)
-    assert text == "first part" and notes == {4: "cut_at_max_tokens"}
+    assert text == "first part" and notes == ({4: note} if note else {})
 
 
 @pytest.mark.parametrize("chunks,number", [([], 1), ([{"content": "x"}], 1)])
