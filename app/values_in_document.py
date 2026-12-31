@@ -17,7 +17,8 @@ found, and 30 of 764 right ones were called wrong. So "does not stand" is a reas
 again, and no reason to throw a sentence away. The usual causes of a wrong alarm are signs
 of LaTeX, a unit that stands only in a picture or on another page, and a name of a unit that
 is not known here. A number alone in a cell of an HTML table has the unit of the heading of
-that table. After this rule was added, the count was not made again. Replace "~" by a space in the document first. The rules are for English text.
+that table; this rule came after the blind count. Replace "~" by a space in the document
+first. The rules are for English text.
 
 The time grows in step with the length of the document. Every look around one place
 reads a fixed number of characters, and the LIMITS below stop the number of looks.
