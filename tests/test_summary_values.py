@@ -133,3 +133,38 @@ def test_a_text_file_is_asked_with_its_own_text(tmp_path):
     result = run_structured_pipeline(str(tmp_path / "a.txt"), str(tmp_path / "out"), PipelineConfig(vlm_url="http://u", vlm_model="m"), client=client,
                                      decode=DecodePolicy(contract="v0.6", figure_check=False, heading_fix=False))
     assert result.structured_json["summary"] == RIGHT and len(client.new) == 1
+
+
+def _table(rows, caption="", heads=("State", "Fresh", "Total"), above=""):
+    """A table like one that goes over a whole page: the total is far below its heading."""
+    body = [(f"Place {n}", f"{n * 3},100", f"{n * 7},300") for n in range(1, 56)] + rows
+    return (f"{above}\n\n<table>\n" + f"<caption>{caption}</caption>\n" * bool(caption) + "<thead>\n<tr>\n" + "".join(f"<th>{h}</th>\n" for h in heads)
+            + "</tr>\n</thead>\n<tbody>\n" + "".join("<tr>\n" + "".join(f"<td>{c}</td>\n" for c in row) + "</tr>\n" for row in body) + "</tbody>\n</table>\n")
+
+
+WATER = "Table 4. Water that was taken, 2031, in million gallons per day."
+
+
+@pytest.mark.parametrize("summary, text", [
+    ("The total is 871,300 million gallons.", _table([("TOTAL", "640,900", "871,300")], WATER)),
+    ("The total is 871,300 million gallons.", _table([("TOTAL", "640,900", "871,300")], above=WATER)),
+    ("The total is 844,000 thousand acre-feet.", _table([("TOTAL", "640,900", "844,000")], "Table 3. Water, in thousand acre-feet per year.")),
+    ("The need is $818,211.4 million.", _table([("Total", "$132,117.9", "$818,211.4")], "Table 2. The need, in millions of dollars.")),
+    ("The total is 871,300 million gallons.", _table([("TOTAL", "640,900", "871,300")], heads=("State", "Fresh", "Total, million gallons per day"))),
+    ("The total is 871,300 million gallons.", _table([("Million gallons per day, all places", "640,900", "871,300")])),
+])
+def test_the_unit_in_the_heading_of_a_long_table_counts(summary, text):
+    assert sv.not_found(summary, text, lambda: text) == []
+
+
+@pytest.mark.parametrize("summary, text, value", [
+    ("The total is 871,300 million cubic feet.", _table([("TOTAL", "640,900", "871,300")], "Table 4. Water that was taken, 2031."), "871,300 million cubic feet"),
+    ("The total is 871,300 million gallons.", _table([], WATER) + "\nThe roads were repaired.\n" + _table([("TOTAL", "640,900", "871,300")], "Table 5. Roads."),
+     "871,300 million gallons"),
+    ("It says that 94% were moved.", _table([("TOTAL", "268 million tons", "94 million tons")], "Table 6. What was moved, in percent."), "94%"),
+    ("The total is 871,300 million gallons.", _table([("TOTAL", "640,900", "871,300")], WATER, heads=("State", "Fresh", "Cost in dollars")), "871,300 million gallons"),
+    ("The total is 871,300 million gallons.", _table([("TOTAL", "640,900", "871,300")], above="The city used a million gallons."), "871,300 million gallons"),
+    ("The total is 871,300 million gallons.", _table([("TOTAL", "640,900", "1,871,300")], WATER), "871,300 million gallons"),
+])
+def test_a_unit_that_the_table_does_not_have_stays_an_alarm(summary, text, value):
+    assert sv.not_found(summary, text, lambda: text) == [value]

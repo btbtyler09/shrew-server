@@ -15,8 +15,9 @@ wrong thing "stands".
 In a blind count with 150 pairs of a summary and a document, 61 of 64 wrong values were
 found, and 30 of 764 right ones were called wrong. So "does not stand" is a reason to look
 again, and no reason to throw a sentence away. The usual causes of a wrong alarm are signs
-of LaTeX, a unit that stands only in a heading, and a name of a unit that is not known
-here. Replace "~" by a space in the document first. The rules are for English text.
+of LaTeX, a unit that stands only in a picture or on another page, and a name of a unit that
+is not known here. A number alone in a cell of an HTML table has the unit of the heading of
+that table. After this rule was added, the count was not made again. Replace "~" by a space in the document first. The rules are for English text.
 
 The time grows in step with the length of the document. Every look around one place
 reads a fixed number of characters, and the LIMITS below stop the number of looks.
@@ -1405,6 +1406,20 @@ _SCALE_HINT = re.compile(r"[Tt][Hh][Oo][Uu]|[Ii][Ll][Ll][Ii][Oo][Nn]|[Mm][Ii][Ll
 _BLOCK = 40                # lines above a number that can hold its heading
 
 
+# An HTML table with one cell on each line: the heading of a number can stand hundreds of lines above it
+_CELL = re.compile(r"<(t[dh])\b([^>]*)>(.*?)</t[dh]>", re.S)
+_TAG = re.compile(r"<[^>]{0,200}>")
+_NOTE_SIGN = re.compile(r"<sup>[^<]{0,12}</sup>|[*†‡]")
+_ALONE = re.compile(r"\s*[$€£]?\s?[-+(]?\s?[$€£]?\s?\d[\d.,]*\s?\)?\s*$")
+_TITLE_LINE = re.compile(r"[#*\s]*(?:table|exhibit|schedule|figure)\b|#|\[|\(", re.I)
+_SIZE_WORD = re.compile(r"\b(?:(thousand)|(million)|(billion))s?\s(?:of\s)?$", re.I)
+
+
+def _span(signs, kind):
+    m = re.search(kind + r"span\s?=\s?[\"']?(\d{1,3})", signs)
+    return max(1, int(m.group(1))) if m else 1
+
+
 class _Doc:
     def __init__(self, text):
         self.t, self.places = _simplify(text)
@@ -1420,7 +1435,7 @@ class _Doc:
         self._squashed = None
         self._cells = {}
         self._columns = {}
-        self._units = self._scales = self._percents = None
+        self._units = self._scales = self._percents = self._tables = None
         self.si_units = re.search(r"\b(?:MKS|SI)\b\s{1,9}units?\b", t[:200000], re.I) is not None
 
     def units_near(self, a, b, here, wanted):
@@ -1548,6 +1563,69 @@ class _Doc:
         first = others[0][:120] if others and cells[0] is not mine else ""
         table = mine is not None and (mine[2] is not None or len(cells) > 1)
         return (self.column(k, mine) if table else []), near, first, others[1:], table
+
+    def table_heading(self, pos):
+        """For a number that stands alone in a cell of an HTML table: the texts that can give its unit, the nearest
+        first: (heading of its column, first cell of its row, caption and title). None for each other place."""
+        t = self.t
+        if self._tables is None:
+            self._tables = [m.start() for m in re.finditer(r"<table\b", t)]
+            self._table_heads = {}
+        i = bisect_right(self._tables, pos)
+        if not i or t.find("</table>", self._tables[i - 1], pos) >= 0:
+            return None
+        start = self._tables[i - 1]
+        row = t.rfind("<tr", max(start, pos - 20000), pos)
+        end = t.find("</tr>", pos, pos + 20000)
+        if row < 0 or end < 0:
+            return None
+        cells, mine, column = [], None, 0
+        for m in _CELL.finditer(t, row, end):
+            if m.start(3) <= pos < m.end(3):
+                mine = column, m.group(3)
+            cells.append(m.group(3))
+            column += _span(m.group(2), "col")
+        if mine is None or not _ALONE.match(_TAG.sub(" ", _NOTE_SIGN.sub("", mine[1]))):
+            return None
+        if start not in self._table_heads:
+            self._table_heads[start] = self._read_head(start)
+        title, heads, width, head_end = self._table_heads[start]
+        if pos < head_end:
+            return None
+        if width == column:
+            above = [text for a, b, text in heads if a <= mine[0] < b]
+        else:                                              # the columns cannot be counted: each heading can be the one
+            above = [text for _, _, text in heads]
+        return above, [_TAG.sub(" ", cells[0])[:300]] if mine[0] else [], title
+
+    def _read_head(self, start):
+        """(caption and title, headings as (first column, column after it, text), number of columns, end of the heading)"""
+        t = self.t
+        end = t.find("</table>", start, start + 20000)
+        end = end if end >= 0 else min(len(t), start + 20000)
+        title = [_TAG.sub(" ", m.group(1))[:600] for m in re.finditer(r"<caption[^>]*>(.*?)</caption>", t[start:end], re.S)]
+        for line in reversed([x.strip() for x in t[max(0, start - 1500):start].split("\n") if x.strip()][-2:]):
+            if not _TITLE_LINE.match(line):
+                break
+            title.append(line[:600])
+            if line[0] not in "[(":
+                break
+        heads, taken, head_end, width = [], {}, start, 0
+        for r, m in enumerate(re.finditer(r"<tr\b.*?</tr>", t[start:end], re.S)):
+            cells = _CELL.findall(m.group())
+            if r > 5 or not cells or any(kind != "th" for kind, _, _ in cells):
+                break
+            column = 0
+            for _, signs, text in cells:
+                while taken.get(column, 0) > r:
+                    column += 1
+                after = column + _span(signs, "col")
+                for c in range(column, after):
+                    taken[c] = r + _span(signs, "row")
+                heads.append((column, after, _TAG.sub(" ", text)[:300]))
+                column = after
+            width, head_end = max(width, max(taken) + 1), start + m.end()
+        return title, heads, width, head_end
 
     def in_date(self, a, b):
         i = bisect_right(self.taken, (a, 1 << 60))
@@ -1861,6 +1939,8 @@ class _Numbers:
                 got = self.scaled(k, d) or got
         else:
             got, rank = self.headed(k, d)
+        if got is None and s.unit is not None and d.kind == "figures" and (d.unit is None or _is_money(d.unit) and _is_money(s.unit)):
+            got, rank = self.table_unit(k, d), 0
         if got is None:
             if d.unit is not None and s.unit is not None and abs(d.value - s.value) <= _EPS * abs(s.value):
                 self.refused[k] = self.refused[k] or (d.start, d.end, "The document has this number with another unit.")
@@ -1872,6 +1952,32 @@ class _Numbers:
             if not self.down[k] and not (s.negative and _carries_minus(self.doc.t, d.start, d.end)):
                 grade, words = min(grade, 1), "the sign is different"
         self.found[k].append(Match(grade, d.start, max(d.end, d.b), words, rank))
+
+    def table_unit(self, k, d):
+        """A number alone in a cell has the unit of its own table: "in million gallons" in the caption. The heading of
+        the column goes before the row, and the row before the caption. One with another unit ends the search."""
+        s, hint = self.wanted[k], self.hints[k]
+        if not any(_near(s, d.value * g, d.step * g, None) or _compare(s, d._replace(value=d.value * g, step=d.step * g), s.unit, hint)
+                   for g in (1, 1e3, 1e6, 1e9)):
+            return None
+        for texts in self.doc.table_heading(d.a) or ():
+            units = False
+            for text in texts:
+                general = _HEAD_SCALE.search(text)
+                general = _scale_size(general) if general else 1
+                found = [(pos, u) for pos, u, number in _all_units(text) if not number]
+                if d.unit is not None:                      # "$818.4" in a table "in millions"
+                    found = [(pos, u) for pos, u in found if not _is_money(u)] + ([(0, d.unit)] if general > 1 else [])
+                for pos, u in found:
+                    units = True
+                    m = _SIZE_WORD.search(text[max(0, pos - 14):pos])
+                    size = (1e3 if m.group(1) else 1e6 if m.group(2) else 1e9) if m else general
+                    got = _compare(s, d._replace(value=d.value * size, step=d.step * size), u, hint)
+                    if got and got[0] > 1:
+                        return got[0], got[1] + "; the unit stands in the heading of the table"
+            if units:
+                return None
+        return None
 
     def scaled(self, k, d):
         """The heading says "in thousands"."""

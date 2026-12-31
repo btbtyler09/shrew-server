@@ -196,6 +196,14 @@ def test_a_pdf_with_a_certificate_is_not_converted(tmp_path):
     assert error.value.reason == "certificate" and error.value.code == 422
 
 
+def test_the_check_runs_also_when_the_first_page_is_not_asked_for(tmp_path):
+    path = tmp_path / "cover.pdf"
+    _pdf(path, pages=3, attachment=("locked.bin", "/EncryptedPayload"))
+    with pytest.raises(Refusal) as error:
+        rasterizer.prepare_pages(str(path), str(tmp_path / "out"), page_range=(2, 3))
+    assert error.value.reason == "rights_protected"
+
+
 def test_office_refusal_happens_before_libreoffice(tmp_path, monkeypatch):
     path = tmp_path / "locked.doc"
     _compound(path, {"\tDRMContent": b"made up", "WordDocument": b"made up"})
