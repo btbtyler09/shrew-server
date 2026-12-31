@@ -6,6 +6,8 @@ import hashlib
 
 from PIL import Image
 
+from .contract import has_area
+
 DRAWING_LONG_EDGE = 4000            # points: the small letters of a 36 x 24 inch sheet stay readable
 
 
@@ -61,6 +63,14 @@ def same_picture_once(doc: dict) -> None:
     doc["figures"] = kept
 
 
+def _not_made_reason(figure: dict) -> str:
+    if not figure.get("bbox"):
+        return "it has no box"
+    if not has_area(figure["bbox"]):
+        return "its box has no area"
+    return "the picture could not be cut out of the page"
+
+
 def take_out_not_made(doc: dict, pages) -> list[dict]:
     """The pictures of these pages that could not be made leave ``figures``: an entry without a picture helps
     nobody. Their captions and descriptions stay in the text (``doc["not_made"]``). Returns the notes."""
@@ -68,7 +78,7 @@ def take_out_not_made(doc: dict, pages) -> list[dict]:
     if gone:
         doc["figures"] = [f for f in doc["figures"] if not any(f is one for one in gone)]
         doc["not_made"] = gone
-    return [{"page": f["page"], "reason": "its box has no area" if f.get("bbox") else "it has no box", "bbox": f.get("bbox"),
+    return [{"page": f["page"], "reason": _not_made_reason(f), "bbox": f.get("bbox"),
              "caption": f.get("caption"), "description": f.get("description")} for f in gone]
 
 
