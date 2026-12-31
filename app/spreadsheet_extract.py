@@ -23,7 +23,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 
 from openpyxl.cell.rich_text import CellRichText
-from openpyxl.styles.numbers import is_date_format
+from openpyxl.styles.numbers import is_date_format, is_timedelta_format
 from openpyxl.utils import column_index_from_string
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, WINDOWS_EPOCH, from_excel
 
@@ -741,7 +741,20 @@ def _parse_range(ref: str) -> tuple[str, int, int, int, int] | None:
     return (sheet, row1, col1, row2, col2)
 
 
-def _resolve_values(wb, ref: str) -> list[Any] | None:
+def _chart_cell(cell, epoch, code=None):
+    """A cell value as a chart shows it."""
+    if cell is None:
+        return None
+    value = cell.value
+    own = cell.number_format or ""
+    code = code if code and is_date_format(code) else own
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, (date, time)) or number and code and is_date_format(code):
+        return _shown_date(value, code, epoch)
+    return value
+
+
+def _resolve_values(wb, ref: str, code: str | None = None) -> list[Any] | None:
     parsed = _parse_range(ref)
     if parsed is None:
         return None
@@ -754,7 +767,7 @@ def _resolve_values(wb, ref: str) -> list[Any] | None:
     late = getattr(cells, "late", None)
     if late:
         cells.missing.update((r, c) for r, c in places if r in late and c in late[r].values and (r, c) not in cells.wanted)
-    return [getattr(cells.get(place), "value", None) for place in places]
+    return [_chart_cell(cells.get(place), wb.epoch, code) for place in places]
 
 
 def _places_with_value(ws):
@@ -835,16 +848,26 @@ def _with_cache(values, cached):
     return values
 
 
-def _date(value, epoch=WINDOWS_EPOCH):
+def _date(value, epoch=WINDOWS_EPOCH, hours=False):
     try:
-        return from_excel(value, epoch) if isinstance(value, float) else value
+        return from_excel(value, epoch, timedelta=hours) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
     except (ValueError, OverflowError):         # no date that anybody can write
         return value
 
 
-def _numbers(data, epoch) -> list[Any] | None:
-    code = getattr(data, "formatCode", None)
-    return _stored_copy(data, (lambda v: _date(v, epoch)) if code and is_date_format(code) else lambda v: v)
+def _shown_date(value, code, epoch):
+    value = _date(value, epoch, is_timedelta_format(code))
+    if isinstance(value, (date, time)):
+        return number_format.moment(value, code or "", epoch == CALENDAR_MAC_1904)
+    return value
+
+
+def _numbers(data, epoch, code=None) -> list[Any] | None:
+    own = getattr(data, "formatCode", None)
+    code = code if code and is_date_format(code) else own
+    if code and is_date_format(code):
+        return _stored_copy(data, lambda v: _shown_date(v, code, epoch))
+    return _stored_copy(data)
 
 
 class _TooLarge(Exception):
@@ -883,7 +906,7 @@ def _names_of_levels(cache, room: int) -> list[str] | None:
     return [" / ".join(filter(None, names)) for names in zip(*reversed(columns))] or None
 
 
-def _source_values(wb, source, room: int) -> tuple[list[Any] | None, str | None]:
+def _source_values(wb, source, room: int, code: str | None = None) -> tuple[list[Any] | None, str | None]:
     """(values, reference) of one source of a series: the cells, else the copy in
     the chart. The cells can be in another file or deleted. Only ``_names_of_levels``
     makes new texts, so only it needs ``room``."""
@@ -892,25 +915,25 @@ def _source_values(wb, source, room: int) -> tuple[list[Any] | None, str | None]
     for name, copy in (("numRef", "numCache"), ("strRef", "strCache")):
         ref = getattr(source, name, None)
         if ref is not None:
-            values = _resolve_values(wb, ref.f) if ref.f else None
+            values = _resolve_values(wb, ref.f, code) if ref.f else None
             stored = getattr(ref, copy, None)
             if values is None or not _has_values(values):
-                cached = _numbers(stored, wb.epoch) if name == "numRef" else _stored_copy(stored)
+                cached = _numbers(stored, wb.epoch, code) if name == "numRef" else _stored_copy(stored)
                 values = _with_cache(values, cached)
             return values, ref.f
     levels = getattr(source, "multiLvlStrRef", None)
     if levels is not None and levels.multiLvlStrCache is not None:
         return _names_of_levels(levels.multiLvlStrCache, room), levels.f
-    return _numbers(getattr(source, "numLit", None), wb.epoch) or _stored_copy(getattr(source, "strLit", None)), None
+    return _numbers(getattr(source, "numLit", None), wb.epoch, code) or _stored_copy(getattr(source, "strLit", None)), None
 
 
-def _series_data(wb, series, room: int) -> tuple[list[Any] | None, list[Any] | None, bool]:
+def _series_data(wb, series, room: int, axis_code: str | None = None) -> tuple[list[Any] | None, list[Any] | None, bool]:
     """Return (values, categories, is_external)."""
     # Bar/line/pie series have `val` and `cat`; scatter/bubble series `yVal` and `xVal`.
     values, ref = _source_values(wb, getattr(series, "val", None) or getattr(series, "yVal", None), room)
-    categories, _ = _source_values(wb, getattr(series, "cat", None), room)
+    categories, _ = _source_values(wb, getattr(series, "cat", None), room, axis_code)
     if categories is None:
-        categories, _ = _source_values(wb, getattr(series, "xVal", None), room)
+        categories, _ = _source_values(wb, getattr(series, "xVal", None), room, axis_code)
     return values, categories, values is None and "[" in (ref or "")
 
 
@@ -941,6 +964,17 @@ def _unit_header(name: str, unit: str | None) -> str:
     if not unit or unit.lower() in name.lower():
         return name
     return f"{name} ({unit})"
+
+
+def _axis_date_format(chart, whole=None):
+    for source in (chart, whole):
+        fmt = getattr(getattr(source, "x_axis", None), "numFmt", None)
+        if fmt is not None:
+            code = getattr(fmt, "formatCode", None)
+            if not getattr(fmt, "sourceLinked", False) and code and is_date_format(code):
+                return code
+            return None
+    return None
 
 
 def _render_charts(wb, chart, counts: Counts) -> list[str]:
@@ -976,6 +1010,7 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None, again: bo
     counts = counts or Counts()
     title = _walk_title(getattr(whole or chart, "title", None)) or "(untitled)"
     ctype = _chart_type(chart)
+    axis_code = _axis_date_format(chart, whole)
 
     x_label: str | None = None
     y_label: str | None = None
@@ -1000,7 +1035,7 @@ def _render_chart(wb, chart, counts: Counts | None = None, whole=None, again: bo
     for i, s in enumerate(series_list, 1):
         name = _series_name(wb, s, f"Series {i}")
         try:
-            values, categories, is_external = _series_data(wb, s, counts.chart_room)
+            values, categories, is_external = _series_data(wb, s, counts.chart_room, axis_code)
         except _TooLarge:
             cost = counts.chart_room + 1
         else:

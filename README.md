@@ -1005,7 +1005,9 @@ Notes on the shape:
   brackets for a negative amount, units, signs (`±0.05`, `< 0.05`) and the dashes
   of a part number. A word that the format shows for some values (`yes`, `none`)
   is written in place of the number. Superscripts are written as `10⁶` or `10^{n}`,
-  struck-out text as `~~45~~`. Dates are ISO dates. A formula without a stored value is written as
+  struck-out text as `~~45~~`. A date with year, month and day is written as `2031-03-04`, in cells and charts.
+  A date that shows less is written as the sheet shows it, and what the sheet does not show of a date is left out.
+  A formula without a stored value is written as
   `[no stored value: =A2*B2]`; nothing is calculated. A picture inside a cell is
   written as `[picture]`. In an .xls file, TRUE and FALSE of a formula are 1 and 0:
   LibreOffice does not keep the kind of the value. Hidden sheets, rows and
