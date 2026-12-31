@@ -40,18 +40,55 @@ def test_a_small_picture_is_in_the_answer(tmp_path, monkeypatch, side):
     assert "pictures_not_made" not in answer["processing_log"]
 
 
-@pytest.mark.parametrize("place, reason", [
-    (box(100, 300, 400, 300), "its box has no area"),
-    (box(100, 300, 400, 300.5), "its box has no area"),     # half a thousandth of the page
-    (None, "it has no box"),
-])
-def test_a_picture_that_cannot_be_made_is_in_the_text_and_the_notes(tmp_path, monkeypatch, place, reason):
-    answer = converted(tmp_path, monkeypatch, figure(place), figure(box(500, 500, 800, 800), "Pump", "A pump."))
+def assert_not_made(answer, reason):
     assert [(i["index"], i["caption"]) for i in answer["images"]] == [(1, "Pump")]
     assert links(answer["markdown"]) == [("Pump", 1)]
     assert "[Figure: Gauge. A round gauge with one hand.]" in answer["markdown"]
     (note,) = answer["processing_log"]["pictures_not_made"]
     assert (note["page"], note["reason"], note["caption"], note["description"]) == (1, reason, "Gauge", "A round gauge with one hand.")
+
+
+@pytest.mark.parametrize("place", [box(100, 300, 400, 300), box(100, 300, 400, 300.5)])
+def test_a_picture_with_a_box_that_has_no_area_is_in_the_text_and_the_notes(tmp_path, monkeypatch, place):
+    answer = converted(tmp_path, monkeypatch, figure(place), figure(box(500, 500, 800, 800), "Pump", "A pump."))
+    assert_not_made(answer, "its box has no area")
+
+
+def test_a_picture_without_a_box_is_in_the_text_and_the_notes(tmp_path, monkeypatch):
+    answer = converted(tmp_path, monkeypatch, figure(None), figure(box(500, 500, 800, 800), "Pump", "A pump."))
+    assert_not_made(answer, "it has no box")
+
+
+def test_a_picture_with_area_but_a_failed_cut_is_in_the_text_and_the_notes(tmp_path, monkeypatch):
+    from app import assembly
+
+    place = box(100, 100, 300, 300)
+    real_cut = assembly.crop_bbox
+
+    def cut(image, bbox, **kwargs):
+        return None if bbox == place else real_cut(image, bbox, **kwargs)
+
+    monkeypatch.setattr(assembly, "crop_bbox", cut)
+    answer = converted(tmp_path, monkeypatch, figure(place), figure(box(500, 500, 800, 800), "Pump", "A pump."))
+    assert_not_made(answer, "the picture could not be cut out of the page")
+
+
+def test_a_disk_error_when_a_picture_is_saved_is_not_hidden(tmp_path, monkeypatch):
+    from app import assembly
+
+    place = box(100, 100, 300, 300)
+    real_cut = assembly.crop_bbox
+
+    class FullDisk:
+        def save(self, path):
+            raise OSError(28, "No space left on device")
+
+    def cut(image, bbox, **kwargs):
+        return FullDisk() if bbox == place else real_cut(image, bbox, **kwargs)
+
+    monkeypatch.setattr(assembly, "crop_bbox", cut)
+    with pytest.raises(OSError, match="No space left"):
+        converted(tmp_path, monkeypatch, figure(place))
 
 
 def test_a_box_with_changed_corners_gives_a_picture(tmp_path, monkeypatch):

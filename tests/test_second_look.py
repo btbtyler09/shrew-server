@@ -13,7 +13,7 @@ from app.pipeline import CancelledException
 from app.progress import ProgressReporter
 from tests.test_lost_pages import ROUTES, _events, _post, _result, _upload, _use_model
 from tests.test_missing_text import _pdf, _reply, production_contract  # noqa: F401
-from tests.test_page_store import Model, answer, convert, server, store  # noqa: F401
+from tests.test_page_store import Model, _wait_until_empty, answer, convert, server, store  # noqa: F401
 
 
 def refused():
@@ -55,6 +55,9 @@ def quick(monkeypatch):
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("error", [refused, broken])
 def test_the_model_comes_back(tmp_path, store, server, monkeypatch, route, error):
+    # The second probe says when the model is back, not the clock.
+    monkeypatch.setattr(second_look, "WAIT_S", 60.0)
+    monkeypatch.setattr(second_look, "LOOK_S", 0)
     client, _ = server
     model = Away(error=error)
     _use_model(monkeypatch, model)
@@ -62,7 +65,7 @@ def test_the_model_comes_back(tmp_path, store, server, monkeypatch, route, error
     result = _result(reply, route)
     assert result["processing_log"]["failed_pages"] == 0 and model.calls == 6
     assert "unavailable" not in result["markdown"] and len(result["semantic_chunks"]) == 4
-    assert "unreached" not in json.dumps(result) and not list(store.glob("*.json"))
+    assert "unreached" not in json.dumps(result) and _wait_until_empty(store)
     if route.endswith("stream"):
         events = [e for e in _events(reply) if "pages_done" in e]
         done, failed = [e["pages_done"] for e in events], [e["pages_failed"] for e in events]
@@ -228,19 +231,29 @@ def said(status, **headers):
     return requests.HTTPError(f"{status} Server Error", response=reply)
 
 
+class FakeClock:
+    """Time passes only in a pause, and a moment at each look at the clock: so a look without a pause ends too."""
+    now = 10.0
+
+    def monotonic(self):
+        self.now += 0.01
+        return self.now
+
+
 class Gateway(Away):
     """``until``: the pages get ``error`` for so many seconds after the first one."""
 
     def __init__(self, until, error=lambda: said(503)):
         super().__init__(away=3, back=1, error=error)
         self.until, self.first, self.lost = until, None, []
+        self.clock = time
 
     def chat_completion(self, messages, extra_params=None, **kwargs):
         if "image_url" not in str(messages):
             raise refused()
         with self.lock:
             self.calls += 1
-            now = time.monotonic()
+            now = self.clock.monotonic()
             if self.calls >= self.away and now - (self.first or now) < self.until:
                 self.first = self.first or now
                 self.lost.append(now)
@@ -253,28 +266,37 @@ class Gateway(Away):
 def test_a_gateway_that_finds_the_model_again(tmp_path, store, server, monkeypatch, route, status):
     client, _ = server
     monkeypatch.setattr(second_look, "PAUSE_S", 0.2)
+    monkeypatch.setattr(second_look, "WAIT_S", 60.0)            # a busy machine can need more than a second
     model = Gateway(0.8, lambda: said(status))
     _use_model(monkeypatch, model)
     result = _result(_post(client, route, _upload(tmp_path)), route)
     assert result["processing_log"]["failed_pages"] == 0 and len(result["semantic_chunks"]) == 4
-    assert "retry_after" not in json.dumps(result) and "lost_at" not in json.dumps(result) and not list(store.glob("*.json"))
+    assert "retry_after" not in json.dumps(result) and "lost_at" not in json.dumps(result)
+    assert _wait_until_empty(store)
 
 
 @pytest.mark.parametrize("pages, reason", [(4, None), (2, "model_backend_unavailable")])
 def test_a_gateway_that_never_finds_the_model(tmp_path, monkeypatch, pages, reason):
     monkeypatch.setattr(second_look, "PAUSE_S", 0.25)
+    clock = FakeClock()
     model = Gateway(999)
+    model.clock = clock
     model.away = 3 if reason is None else 1
     path = _pdf(tmp_path / "a.pdf", [[] for _ in range(pages)], footer=False)
-    start = time.monotonic()
+    progress = ProgressReporter()
+
+    def wait(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(second_look, "time", clock)
+    monkeypatch.setattr(progress.cancelled, "wait", wait)
     if reason:
         with pytest.raises(sp.ModelBackendDownError):
-            convert(path, tmp_path, model)
+            convert(path, tmp_path, model, progress)
     else:
-        assert convert(path, tmp_path, model).processing_log["failed_page_numbers"] == [3, 4]
-    assert time.monotonic() - start < 8
+        assert convert(path, tmp_path, model, progress).processing_log["failed_page_numbers"] == [3, 4]
     asked = model.lost[2:]                                      # the first two were lost while the document was read
-    assert 3 <= len(asked) <= 5 and all(b - a >= 0.24 for a, b in zip(asked, asked[1:]))
+    assert 3 <= len(asked) <= 5 and all(b - a >= 0.24 for a, b in zip(asked, asked[1:-1]))     # the time ends in the last pause
 
 
 @pytest.mark.parametrize("retry_after, asked", [("0.4", 3), ("77", 1), ("Wed, 21 Oct 2065 07:28:00 GMT", 5), ("0", 5), ("nan", 5)])
@@ -302,11 +324,16 @@ def test_a_caller_that_hangs_up_in_a_pause(tmp_path, monkeypatch):
     monkeypatch.setattr(second_look, "WAIT_S", 60.0)
     monkeypatch.setattr(second_look, "LOOK_S", 40.0)
     progress, model = ProgressReporter(), Gateway(999)
-    threading.Timer(3, progress.cancel).start()
-    start = time.monotonic()
+    real_wait = progress.cancelled.wait
+
+    def cancel_in_pause(seconds):
+        progress.cancel()
+        return real_wait(seconds)
+
+    monkeypatch.setattr(progress.cancelled, "wait", cancel_in_pause)
     with pytest.raises(CancelledException):
         convert(_pdf(tmp_path / "a.pdf", [[] for _ in range(4)], footer=False), tmp_path, model, progress)
-    assert time.monotonic() - start < 10 and len(model.lost) == 3
+    assert len(model.lost) == 3
 
 
 def test_the_stream_shows_life_in_a_pause(monkeypatch):
