@@ -472,6 +472,12 @@ concatenation of page summaries; treat `null` as "no summary". The
 response's `processing_log.doc_summary.mode_used` says which mode actually
 produced it (for example `deterministic_fallback`).
 
+Versions from September to 0.6.8 could cut a value in the summary of a document with two or more pages
+("53." for "53.9%"). `python3 scripts/look_at_summaries.py FILE...` names the stored answers where this is
+visible. Convert these documents again. A file is one answer of the server, or has one JSON object with `id`,
+`summary` and `markdown` in each line. In a test on 82 damaged summaries 64 were found, and none of 714 good
+ones was named. Without `markdown` fewer are found, and an initial of a name can be a false alarm.
+
 | `SHREW_DOC_SUMMARY_MODE` | What it does | Model calls |
 |---|---|---|
 | `deterministic` (default) | First page's summary, then the pages the model labelled abstract / introduction / conclusion (abstract only for documents over `SHREW_DOC_SUMMARY_LONG_DOC_PAGES` pages); near-duplicate sentences dropped | 0 |
