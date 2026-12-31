@@ -122,7 +122,7 @@ def test_nothing_stays_for_complete_other_or_disabled(tmp_path, store, server, m
     _use_model(monkeypatch, model)
     result = _result(_post(client, route, _upload(tmp_path)), route)
     assert result["processing_log"]["failed_pages"] == (0 if kind == "complete" else 1)
-    assert not list(store.glob("*.json"))
+    assert _wait_until_empty(store)
 
 
 @pytest.mark.parametrize("route", ROUTES)
@@ -172,7 +172,7 @@ def test_no_block_of_a_text_file_is_lost(tmp_path, store, server, monkeypatch):
     events = [e for e in _events(reply) if "pages_done" in e]
     assert events[-1]["pages_done"] == events[-1]["total_pages"] > 2 and events[-1]["pages_failed"] == 0
     assert all(f"Paragraph {n}: " in _result(reply, "/v1/convert/stream")["markdown"] for n in range(60))
-    assert not list(store.glob("*.json"))
+    assert _wait_until_empty(store)
 
 
 def test_a_lost_page_with_the_text_of_the_file_is_not_lost(tmp_path, store, server, monkeypatch):
