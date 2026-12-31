@@ -1,6 +1,6 @@
 # Changelog
 
-## Next version
+## v0.7.0 — 2027-01-01
 
 - **Text outside of the visible page of a PDF is named.** Since 0.6.8 it is not in the answer. Now `processing_log.outside_page_text` has it, with the page. The text of the answer is the same as before.
 - **The status fields say more.** `content_cut` has the `names` of the attached mails that were not converted, and `hidden_slides` the numbers of the hidden slides. The sentences in the text stay.
@@ -10,10 +10,19 @@
 - **The pictures of a drawing need about a tenth of the space.** They have 256 colours and at most 4,000 points on the long edge. The pictures of one public set with 43 large sheets were 163 MB in one answer, more than some clients take. The pictures of all other pages are as before.
 - **The values of a summary are looked up in the document.** The model writes the summary, and now and then a value in it is wrong, for example "94%" for "94 million tons". Now the page is asked again when a value does not stand in the text. `processing_log.doc_summary` has the new fields `pages_asked_again` and `values_not_found`. The text of the document is not touched.
 - **A file that is locked for certain people is refused.** A PDF under rights management opens without an error and shows only a cover page, so the text of the cover was the document. Now such a file has code 422 with the `reason` `rights_protected`, and a file that is locked with a certificate has `certificate`.
-- **The dates of a chart are written as the sheet shows them.** A date that shows only a year is `1960`, and not `1960-01-01`.
+- **The dates of a workbook are written as the sheet shows them**, in cells and in charts. A date that shows only a year is `1960`, and not `1960-01-01`. A date with year, month and day is `2031-03-04`, as before. Words beside a date are not lost, and a hidden time is not written.
 - **A picture that could not be made has its true reason** in `processing_log.pictures_not_made`.
 - **An answer that the model server stops for repeated text is not complete.** vLLM can end an answer with `finish_reason` `repetition`. Such an answer was taken as whole.
+- **More short forms end no sentence in a summary**, for example "18 in.", "kg." and "hrs.".
+- **An upload that is still being saved when the server stops leaves no document in the queue.**
 - **A script finds stored summaries with a cut value.** `scripts/look_at_summaries.py` names the documents that need a new conversion because of the fault that version 0.6.9 repaired.
+
+**Known limits**
+
+- The look at the values of a summary does not see a wrong value that stands somewhere else in the document, a right value for the wrong thing, or an invention without a number. In a test on 593 public pages it found 6 wrong summaries and missed at least 9. The summary of a workbook is only looked at, and not asked for again.
+- `outside_page_text` holds mostly scraps in scanned files: do not show it to users there.
+- Text that is hidden inside of a PDF page can still come into the answer, for example the cut-off part of a pasted form. This was so before.
+- A page whose summary has a value that is not in the text is asked again. This needs about a second for each such page.
 
 ## v0.6.9 — 2026-12-31
 

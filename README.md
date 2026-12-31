@@ -175,7 +175,7 @@ must have only one OpenCV: if you have your own build, or want Alpine's package,
 **1. Get the source of the release.** All commands below run in this folder.
 
 ```bash
-git clone --branch v0.6.9 --depth 1 https://github.com/btbtyler09/shrew-server
+git clone --branch v0.7.0 --depth 1 https://github.com/btbtyler09/shrew-server
 cd shrew-server
 ```
 
@@ -230,13 +230,13 @@ CMD ["/venv/bin/shrew", "serve"]
 start fails.
 
 ```bash
-docker build -f Dockerfile.alpine -t shrew-server:0.6.9-alpine .
+docker build -f Dockerfile.alpine -t shrew-server:0.7.0-alpine .
 docker run -d --name shrew -p 8080:8080 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --memory 16g --memory-swap 16g \
   --tmpfs /scratch:size=4g,mode=1777 --tmpfs /tmp:size=1g,mode=1777 \
   -e VLM_URL=http://<model server>:8000 -e VLM_MODEL=<served name> \
-  shrew-server:0.6.9-alpine
+  shrew-server:0.7.0-alpine
 ```
 
 - **Docker installed as a snap:** the container may not start with
@@ -249,13 +249,13 @@ docker run -d --name shrew -p 8080:8080 \
 **4. Check the image.**
 
 ```bash
-curl -s localhost:8080/health          # "server_version": "0.6.9" and "status": "ok"
+curl -s localhost:8080/health          # "server_version": "0.7.0" and "status": "ok"
 docker exec shrew apk info -e -v glib gstreamer  # glib-2.88.4-r1, gstreamer-1.28.9-r0 or newer: CVE-2026-58016 and CVE-2026-111183 are repaired there
 docker exec shrew sh -c 'for l in ja zh-cn ko ar th hi; do echo $l $(fc-list :lang=$l | wc -l); done'   # no 0
 docker exec shrew sh -c 'find / -name "libavmedia*" ! -name libavmedialo.so; find /usr -path "*/gstreamer-1.0/*.so"' 2>/dev/null   # nothing
 docker exec shrew find / -name 'libavcodec*' 2>/dev/null   # nothing: no FFmpeg
-grype shrew-server:0.6.9-alpine --only-fixed --fail-on critical
-trivy image --severity HIGH,CRITICAL shrew-server:0.6.9-alpine     # the same with Trivy
+grype shrew-server:0.7.0-alpine --only-fixed --fail-on critical
+trivy image --severity HIGH,CRITICAL shrew-server:0.7.0-alpine     # the same with Trivy
 ```
 
 The OpenCV build prepares the page for the model, so it must give the same
@@ -383,8 +383,8 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.vulkan.yml 
   the server itself is in `app/__init__.py`; `/health` and each answer show it.
 
 ```bash
-docker build -f docker/Dockerfile.server -t shrew-server:0.6.9 \
-  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.6.9 .
+docker build -f docker/Dockerfile.server -t shrew-server:0.7.0 \
+  --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg VERSION=0.7.0 .
 ```
 
 ### Running without Compose
@@ -479,7 +479,9 @@ the old one stays, because a value can stand only in a picture. `processing_log.
 `pages_asked_again` (page numbers) and `values_not_found` (the values of the final summary that do not stand in the
 text). These are notes for a program or a person, and never text of the document. The summary of a workbook, and one that
 a model wrote from all pages (`model`, `summary_of_summaries`, `contract_sos`), is only looked at. The check finds
-wrong values, not a right value for the wrong thing, and is made for English text.
+wrong values, not a right value for the wrong thing, and is made for English text. It also does not see a wrong
+value that stands somewhere else in the document, or an invention without a number. So an empty
+`values_not_found` does not mean that the summary is right.
 
 Versions from September to 0.6.8 could cut a value in the summary of a document with two or more pages
 ("53." for "53.9%"). `python3 scripts/look_at_summaries.py FILE...` names the stored answers where this is
@@ -793,7 +795,7 @@ Convert a document to markdown + structured JSON.
       "caption": "...", "description": "...", "page": 2, "bbox": [557.1, 155.0, 830.0, 300.0]
     }
   ],
-  "server_version": "0.6.9", "model": "shrew", "contract": "v0.6",
+  "server_version": "0.7.0", "model": "shrew", "contract": "v0.6",
   "processing_log": {
     "total_pages": 12, "total_figures": 4, "total_time_seconds": 45.2,
     "modality": "image",
@@ -982,6 +984,9 @@ Notes on the shape:
     1,000 characters; a text that was cut has its full length in `characters`. `outside_page_text_lines` is the
     number of all. Values of text fields and lists outside of the page are named too; hidden fields, password
     fields and check boxes are not. With `SHREW_MISSING_TEXT=0`, this field is not made.
+    In a scanned file it holds mostly scraps of the text recognition of the scanner: do not show it to users there.
+    Text that is hidden inside of the page, for example the cut-off part of a pasted form, is not named here. It
+    can still come into the answer's text.
   - `incomplete_pages`: the file's text is good, and the finished page has less than
     half of it. The model was asked a second time, the better answer is used, and the
     lines that are surely missing are added. A page that has its text after that is not
