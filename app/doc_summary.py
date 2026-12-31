@@ -27,6 +27,7 @@ SHREW_DOC_SUMMARY_MODE:
        kept (DEDUPE_MIN_NOVELTY; the first sentence is always kept);
     4. joined with a single space and cut at the budget on a SENTENCE
        boundary (the first sentence that does not fit ends the selection).
+       When already the first one is too long, its first words and "...".
   Every other page summary is left out: the result is page 1's abstract plus
   the document's own overview pages, never a walk over the whole document.
 * ``model`` — the pre-cutover legacy step: ONE text call with the same prompt
@@ -228,7 +229,7 @@ def _cap_tokens(text: str, max_tokens: int) -> str:
 
 
 def _cut_to_budget(text: str, budget: int) -> str | None:
-    """Leading whole sentences within ``budget`` chars; None if none fits."""
+    """Leading whole sentences within ``budget`` chars, or the start of the first one; None if no word fits."""
     if len(text) <= budget:
         return text
     out, used = [], 0
@@ -238,7 +239,7 @@ def _cut_to_budget(text: str, budget: int) -> str | None:
             break
         out.append(sent)
         used += add
-    return " ".join(out) or None
+    return " ".join(out) or _first_words(text, budget)
 
 
 def summarize_document(source_text: str, client, *, source: str = "markdown",
@@ -312,7 +313,7 @@ def summarize_document(source_text: str, client, *, source: str = "markdown",
         return fail("the answer is structured JSON, not a plain-text summary")
     cut = _cut_to_budget(text, budget)
     if cut is None:
-        return fail(f"no sentence of the {len(text)}-char completion fits the "
+        return fail(f"no word of the {len(text)}-char completion fits the "
                     f"{budget}-char budget (SHREW_DOC_SUMMARY_MAX_CHARS)")
     if len(cut) < len(text):
         logger.warning("doc summary for %s cut from %d to %d chars at a sentence "
@@ -361,11 +362,44 @@ def _novelty(tokens: set, kept: set) -> float:
     return len(tokens - kept) / len(tokens)
 
 
-_SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s*")
+# A Chinese or Japanese sign ends a sentence with or without a space. A Latin one only before white space, and
+# only when the next word starts as a sentence does. "$472.6 billion", "4.2.1" and "www.example.org" stay whole.
+_SENTENCE_END = re.compile(r"(?<=[。！？])\s*|(?<=[.!?])[\"'”’»)\]]*\s+")
+_BEFORE_A_START = re.compile(r"(?:[-•*–]\s+)?[\"'“‘«„(\[¿¡*_#]*")
+# When in doubt there is no cut: one longer sentence does no harm, half a value does.
+_NO_END = re.compile(
+    r"(?:(?<![^\W\d_])[^\W\d_]"          # one letter: U.S., e.g., J. Person
+    r"|(?<![\w.,])\d{1,2}"                # the number of a list: 2. Terms
+    r"|(?<![^\W_])(?:nos?|nr|figs?|dr|dra|mrs?|ms|sra?|prof|ing|inc|corp|co|cos|ltd|llc|plc|bros|assn|univ|inst|dept|gov|gen|col"
+    r"|lt|sgt|capt|rev|hon|jr|vs|approx|ca|cf|etc|al|ed|eds|est|ex|incl|st|ste|ave|blvd|rd|hwy|mt|ft|sec|sect|ch|chap|vols?|pp|para"
+    r"|abs|abb|bzw|mio|art|eqs?|refs?|tab|app|div|spec|specs|dwg|sht|qty|elev?|dia|typ|max|min|avg|ext|tel|jan|feb|mar|apr|jun|jul"
+    r"|aug|sept?|oct|nov|dec))\.$", re.I)
+
+
+def _starts_a_sentence(text: str, at: int) -> bool:
+    first = text[_BEFORE_A_START.match(text, at).end():][:1]
+    return first.isupper() or first.isalpha() and not first.islower()     # or a script without capital letters
 
 
 def _sentences(text: str) -> list[str]:
-    return [s for s in (p.strip() for p in _SENTENCE_END.split(text)) if s]
+    out, start = [], 0
+    for end in _SENTENCE_END.finditer(text):
+        if text[end.start() - 1:end.start()] in ".!?" and (
+                not _starts_a_sentence(text, end.end()) or _NO_END.search(text, max(start, end.start() - 12), end.start())):
+            continue
+        out.append(text[start:end.end()].strip())
+        start = end.end()
+    out.append(text[start:].strip())
+    return [sentence for sentence in out if sentence]
+
+
+def _first_words(text: str, budget: int) -> str | None:
+    """The start of a sentence that is longer than the space. The cut is between two words, and not near a
+    number: "$472.6" without its "billion" is another value."""
+    words = text[:max(0, budget - 2)].split(" ")[:-1]        # the last one can be a part of a word
+    while words and (not words[-1] or any(c.isdigit() for word in words[-2:] for c in word)):
+        words.pop()
+    return " ".join(words) + "..." if words else None
 
 
 def compose_document_summary(doc: dict, *, max_chars: int | None = None) -> tuple[str | None, dict]:
@@ -424,6 +458,9 @@ def compose_document_summary(doc: dict, *, max_chars: int | None = None) -> tupl
             add = (1 if parts else 0) + len(sent)
             if used + add > budget:
                 full = True
+                if not parts and (start := _first_words(sent, budget)):
+                    parts.append(start)
+                    took = True
                 break
             parts.append(sent)
             kept_tokens |= toks
@@ -436,7 +473,7 @@ def compose_document_summary(doc: dict, *, max_chars: int | None = None) -> tupl
 
     if not parts:
         report["status"] = "failed"
-        report["error"] = (f"the first page summary has no sentence that fits the "
+        report["error"] = (f"the first page summary has no word that fits the "
                            f"{budget}-char budget (SHREW_DOC_SUMMARY_MAX_CHARS)")
         logger.error("doc summary FAILED for %s: %s — returning summary: null",
                      doc.get("doc_id") or "document", report["error"])
@@ -658,7 +695,7 @@ def summarize_via_contract(page_summaries: str, client, *, max_chars: int | None
     report["seconds"] = round(time.time() - t0, 2)
     cut = _cut_to_budget(value, budget)
     if cut is None:
-        return fail(f"no sentence of the {len(value)}-char last summary fits the "
+        return fail(f"no word of the {len(value)}-char last summary fits the "
                     f"{budget}-char limit (SHREW_DOC_SUMMARY_MAX_CHARS)")
     report["status"] = "ok"
     report["chars"] = len(cut)

@@ -1,5 +1,9 @@
 # Changelog
 
+## Next version
+
+- **The summary of a document has its values whole.** Each full stop counted as the end of a sentence, also inside a number or a short form. So the document `summary` of a file with two or more pages could have "$472. 6 billion" for "$472.6 billion", "53." for "53.9%", and "the U. Department" for "the U.S. Department". This was so since September. Now a full stop ends a sentence only before a space and a new sentence, and not after a short form. Summaries that you stored can have this fault: convert such a file again when its summary matters. The text, the tables and the summary of a one-page file never had it.
+
 ## v0.6.8 — 2026-12-29
 
 - **Error answers no longer contain internal details.**

@@ -463,7 +463,9 @@ Configure in `docker/.env` or pass with `-e`:
 
 **Document summary (structured mode).** Each model call for a page gives a page summary. The
 document `summary` is made from the page summaries and is always bounded by
-`SHREW_DOC_SUMMARY_MAX_CHARS`, cut on a sentence boundary. Single-page
+`SHREW_DOC_SUMMARY_MAX_CHARS`, cut on a sentence boundary. When already the first sentence is
+longer, the summary is its first words and `...`. A number, an amount or a short form such as
+"U.S." is never cut. Single-page
 documents return the page summary unchanged. If the document summary cannot be
 produced it is returned as `null` (and logged at ERROR) — never as a
 concatenation of page summaries; treat `null` as "no summary". The
