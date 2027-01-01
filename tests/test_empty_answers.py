@@ -8,6 +8,7 @@ import pytest
 from app.models import PipelineConfig
 from app.server import _build_response
 from app.structured_pipeline import run_structured_pipeline
+from tests.faults import in_this_process
 
 BODY = [f"Step {n}: turn the wheel {n * 11} to the mark {n * 7} and close the valve." for n in range(1, 25)]
 DATE = "The completion date changes from 20 December 2031 to 28 February 2032."
@@ -16,7 +17,7 @@ DATE = "The completion date changes from 20 December 2031 to 28 February 2032."
 @pytest.fixture(autouse=True)
 def production_contract(monkeypatch):
     monkeypatch.setenv("SHREW_CONTRACT", "v0.6")
-    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
+    in_this_process(monkeypatch)
 
 
 def _pdf(path, pages, mode=0, footer=True, turn=0, picture=None):

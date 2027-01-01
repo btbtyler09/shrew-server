@@ -13,6 +13,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 import app.server as server
 from app import cell_pages, spreadsheet_extract as sheets, structured_pipeline as structured, text_extract as texts
 from tests.test_health_concurrency import GOOD_PAGE_JSON, FakeVLMClient, api_client  # noqa: F401
+from tests.faults import set_faults
 
 
 CONVERT = "/v1/convert"
@@ -150,12 +151,12 @@ def _case(case, monkeypatch):
         return "doc.tiff", _large_picture(), {}, 422, "file_too_large", False
     if case == "drawing_memory":
         # Keep the child alive long enough for the parent to sample its memory.
-        monkeypatch.setenv("SHREW_RASTER_TEST_MB", "300")
+        set_faults(monkeypatch, mb=300)
         monkeypatch.setenv("SHREW_RASTER_MAX_MB", "20")
         return "doc.png", _png(), {}, 422, "memory_limit", False
     if case == "workbook_memory":
         monkeypatch.setattr(sheets, "OWN_PROCESS_MB", 0)
-        monkeypatch.setenv("SHREW_RASTER_TEST_MB", "300")
+        set_faults(monkeypatch, mb=300)
         monkeypatch.setenv("SHREW_WORKBOOK_MAX_MB", "20")
         return "doc.xlsx", _workbook(), {}, 422, "memory_limit", False
     if case == "password":
@@ -166,10 +167,10 @@ def _case(case, monkeypatch):
     if case == "wrong_pages":
         return "doc.pdf", _pdf(["page 1 alpha", "page 2 beta", "page 3 gamma"]), {"pages": "5-9"}, 422, "wrong_pages", False
     if case == "drawing_crash":
-        monkeypatch.setenv("SHREW_RASTER_TEST_CRASH", "1")
+        set_faults(monkeypatch, crash=True)
         return "doc.pdf", _pdf(["made-up page"]), {}, 500, "crashed", False
     if case == "drawing_timeout":
-        monkeypatch.setenv("SHREW_RASTER_TEST_HANG", "30")
+        set_faults(monkeypatch, wait=30)
         monkeypatch.setenv("SHREW_RASTER_TIMEOUT_S", "1")
         return "doc.pdf", _pdf(["made-up page"]), {}, 500, "timed_out", False
     if case == "model_unavailable":

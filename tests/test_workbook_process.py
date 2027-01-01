@@ -13,6 +13,7 @@ from PIL import Image
 
 from app import rasterizer
 from app import spreadsheet_extract as se
+from tests.faults import set_faults
 
 
 def book(path, rows=40, pictures=0):
@@ -70,7 +71,7 @@ def test_the_pictures_are_the_same(tmp_path, monkeypatch):
 def test_pictures_that_cannot_be_read_are_named(tmp_path, monkeypatch):
     path, cuts = book(tmp_path / "a.xlsx", pictures=3), []
     monkeypatch.setattr(se, "OWN_PROCESS_MB", 0)
-    monkeypatch.setenv("SHREW_RASTER_TEST_CRASH", "1")
+    set_faults(monkeypatch, crash=True)
     assert se.extract_spreadsheet_media(path, str(tmp_path), cuts=cuts) == []
     assert cuts == [{"sheet": None, "what": "images", "kept": 0, "total": 3}]
 
@@ -107,7 +108,7 @@ def test_an_error_keeps_its_kind_and_its_sentence(tmp_path, monkeypatch):
 def test_a_process_that_ends_without_a_word_is_an_error(tmp_path, monkeypatch):
     path = book(tmp_path / "a.xlsx")
     only_in_a_new_process(monkeypatch)
-    monkeypatch.setenv("SHREW_RASTER_TEST_CRASH", "1")
+    set_faults(monkeypatch, crash=True)
     with pytest.raises(RuntimeError, match=r"^The reading of the workbook ended without a result \(exit code -11\)\. It was not converted\."):
         se.read_workbook(path, str(tmp_path))
 

@@ -9,11 +9,12 @@ import pytest
 from app import exact_text, text_extract
 from tests.test_cell_pages import _convert
 from tests.test_empty_answers import TextClient
+from tests.faults import in_this_process
 
 @pytest.fixture(autouse=True)
 def production_contract(monkeypatch):
     monkeypatch.setenv("SHREW_CONTRACT", "v0.6")
-    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
+    in_this_process(monkeypatch)
 
 
 EXAMPLES = {

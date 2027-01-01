@@ -15,6 +15,7 @@ from app.refusal import CODES, Refusal, body
 from tests.damaged_files import ole
 from tests.test_answers_without_internals import NOISE, _pdf
 from tests.test_health_concurrency import _BlockingPipeline, api_client  # noqa: F401
+from tests.faults import set_faults
 
 
 def _zip(parts):
@@ -112,7 +113,7 @@ def test_a_fault_of_the_machine_is_not_a_fault_of_the_workbook(tmp_path, monkeyp
 def test_a_workbook_has_a_limit_of_processor_time(monkeypatch):
     """The same workbook reaches it again, so a new try cannot help."""
     monkeypatch.setenv("SHREW_WORKBOOK_MAX_S", "1")
-    monkeypatch.setenv("SHREW_RASTER_TEST_SPIN", "30")
+    set_faults(monkeypatch, work=30)
     began = time.monotonic()
     with pytest.raises(Refusal) as error:
         rasterizer.read_large_workbook("_read_sheets", "/nowhere.xlsx", "a.xlsx")
@@ -122,7 +123,7 @@ def test_a_workbook_has_a_limit_of_processor_time(monkeypatch):
 def test_a_workbook_that_only_waits_ends_by_the_clock(monkeypatch):
     """A busy machine can be the cause, so a new try can help."""
     monkeypatch.setenv("SHREW_WORKBOOK_MAX_S", "1")
-    monkeypatch.setenv("SHREW_RASTER_TEST_HANG", "60")
+    set_faults(monkeypatch, wait=60)
     with pytest.raises(Refusal) as error:
         rasterizer.read_large_workbook("_read_sheets", "/nowhere.xlsx", "a.xlsx")
     assert error.value.reason == "timed_out"

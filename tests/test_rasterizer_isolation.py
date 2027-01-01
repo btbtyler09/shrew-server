@@ -28,6 +28,7 @@ from app.rasterizer import (
     RASTERIZE_LOCK,
     prepare_pages,
 )
+from tests.faults import set_faults
 
 
 @pytest.fixture
@@ -54,22 +55,20 @@ def test_isolated_roundtrip_renders_and_reports_dims(two_page_pdf, tmp_path):
 
 def test_worker_segfault_is_contained_and_server_recovers(
         two_page_pdf, tmp_path, monkeypatch):
-    # The env var crosses the spawn boundary (monkeypatched attrs don't) and
-    # makes the worker SIGSEGV itself before touching PDFium.
-    monkeypatch.setenv("SHREW_RASTER_TEST_CRASH", "1")
+    set_faults(monkeypatch, crash=True)
     with pytest.raises(RuntimeError, match="Rasterization crashed"):
         prepare_pages(two_page_pdf, str(tmp_path / "a"))
 
     # The contract that matters in production: the process that just lost a
     # worker serves the next document normally.
-    monkeypatch.delenv("SHREW_RASTER_TEST_CRASH")
+    set_faults(monkeypatch)
     page_images, total, _ = prepare_pages(two_page_pdf, str(tmp_path / "b"))
     assert total == 2 and len(page_images) == 2
 
 
 def test_hung_worker_times_out_and_lock_is_released(
         two_page_pdf, tmp_path, monkeypatch):
-    monkeypatch.setenv("SHREW_RASTER_TEST_HANG", "60")
+    set_faults(monkeypatch, wait=60)
     monkeypatch.setenv("SHREW_RASTER_TIMEOUT_S", "2")
     with pytest.raises(RuntimeError, match="timed out"):
         prepare_pages(two_page_pdf, str(tmp_path / "a"))
@@ -78,17 +77,10 @@ def test_hung_worker_times_out_and_lock_is_released(
     assert RASTERIZE_LOCK.acquire(timeout=1)
     RASTERIZE_LOCK.release()
 
-    monkeypatch.delenv("SHREW_RASTER_TEST_HANG")
+    set_faults(monkeypatch)
     monkeypatch.delenv("SHREW_RASTER_TIMEOUT_S")
     _, total, _ = prepare_pages(two_page_pdf, str(tmp_path / "b"))
     assert total == 2
-
-
-def test_inproc_escape_hatch(two_page_pdf, tmp_path, monkeypatch):
-    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
-    page_images, total, dims = prepare_pages(two_page_pdf, str(tmp_path / "out"))
-    assert total == 2 and set(page_images) == {1, 2}
-    assert dims[2] == (612, 1008)
 
 
 def test_high_page_count_repeated_rasterization(tmp_path):
@@ -230,7 +222,7 @@ def test_a_whole_file_needs_one_try(tmp_path):
 def test_a_document_that_needs_too_much_memory_is_stopped(tmp_path, monkeypatch):
     path = tmp_path / "a.png"
     Image.new("RGB", (100, 100), "white").save(path)
-    monkeypatch.setenv("SHREW_RASTER_TEST_MB", "900")
+    set_faults(monkeypatch, mb=900)
     monkeypatch.setenv("SHREW_RASTER_MAX_MB", "400")
     with pytest.raises(RuntimeError, match="more than 400 MB of memory"):
         rasterizer.prepare_image_pages(str(path), str(tmp_path), 100, 200)

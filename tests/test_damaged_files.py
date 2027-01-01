@@ -16,6 +16,7 @@ from tests.test_health_concurrency import api_client  # noqa: F401
 from tests.test_empty_answers import _pdf as _printed
 from tests.test_refusal_words import CONVERT, ROUTES, _pdf, _send
 from tests.test_sent_name import _docx, _field
+from tests.faults import set_faults
 
 EML = (b"From: a@example.com\r\nSubject: Pump\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=XX\r\n\r\n--XX\r\nContent-Type: text/plain; "
        b"charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nVGhlIHB1bXAgaXMgb3Blbi4=\r\n--XX\r\nContent-Type: message/rfc822\r\n\r\nSubject: inner\r\n\r\n"
@@ -208,7 +209,7 @@ def test_a_damaged_page_after_a_page_that_was_stopped(tmp_path, monkeypatch):
     """The drawing goes on in a new process there: the note of the damaged page must not be lost or stand twice."""
     path = tmp_path / "a.pdf"
     path.write_bytes(_damaged_pages(1, 3))
-    monkeypatch.setenv("SHREW_RASTER_TEST_KILL", f"2 {tmp_path}/once")
+    set_faults(monkeypatch, kill=(2, f"{tmp_path}/once"))
     images, total, sizes = rasterizer.prepare_pages(str(path), str(tmp_path), 50, 50)
     assert total == 3 and [note["page"] for note in images.notes] == [1, 3] and set(images) == {2} and set(sizes) == {1, 2, 3}
 

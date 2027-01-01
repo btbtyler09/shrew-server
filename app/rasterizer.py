@@ -238,21 +238,6 @@ def _isolated_entry(conn, fn_name: str, args: tuple) -> None:
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
     threading.Thread(target=_end_with_the_server, daemon=True).start()
-    # Test-only fault injection: spawn children inherit os.environ, and a
-    # fresh import can't see pytest monkeypatches — env vars are the only
-    # practical way to make the worker crash/hang on demand in tests.
-    if os.environ.get("SHREW_RASTER_TEST_CRASH"):
-        os.kill(os.getpid(), signal.SIGSEGV)
-    if os.environ.get("SHREW_RASTER_TEST_HANG"):
-        time.sleep(float(os.environ["SHREW_RASTER_TEST_HANG"]))
-    if os.environ.get("SHREW_RASTER_TEST_SPIN"):
-        while time.process_time() < float(os.environ["SHREW_RASTER_TEST_SPIN"]):
-            pass
-    if os.environ.get("SHREW_RASTER_TEST_MB"):
-        held = []
-        for _ in range(int(os.environ["SHREW_RASTER_TEST_MB"]) // 10):
-            held.append(b"x" * 10_000_000)
-            time.sleep(0.02)
     global _tell
     def _tell(*what):
         conn.send(("told", what))
@@ -275,14 +260,9 @@ def _run_isolated(fn_name: str, *args, watch: _PageWatch | None = None, timeout:
 
     Returns its result, or raises RuntimeError if the worker segfaults, hangs
     past the timeout, or errors — the server process itself is never at risk.
-    SHREW_RASTER_INPROC=1 skips the subprocess (debugging escape hatch; the
-    crash containment is gone but the fixed close-ordering still applies).
     With a ``watch``, raises _PageStopped when the present page needs too much.
     """
     with RASTERIZE_LOCK:
-        if os.environ.get("SHREW_RASTER_INPROC") == "1":
-            return globals()[fn_name](*args)
-
         if timeout is None:
             timeout = float(os.environ.get("SHREW_RASTER_TIMEOUT_S", RASTER_TIMEOUT_S_DEFAULT))
         work = kind(timeout)
@@ -1080,7 +1060,6 @@ def _raster_worker(
     Returns str paths (picklable across the process boundary).
     """
     doc = _open_pdf(pdf_path)
-    kept = []
     try:
         form = _Form(doc, pdf_path, fields)
         total_pages = len(doc)
@@ -1099,7 +1078,6 @@ def _raster_worker(
                 _tell("done", page_no, dims[page_no], None)
                 continue
             _tell("drawing", page_no)
-            _test_faults(page_no, kept)
             try:
                 page = form.page(page_idx)
             except pypdfium2.PdfiumError as e:      # the entry of this page is damaged: the others must not be lost
@@ -1139,7 +1117,6 @@ def _raster_worker(
             finally:
                 page.close()
             _tell("done", page_no, dims[page_no], result[page_no])
-            _test_kill(f"{page_no}.5")
         return result, total_pages, dims
     finally:
         doc.close()
@@ -1157,7 +1134,6 @@ class _Form:
     def _open(self) -> None:
         self.wanted = False                 # one time
         _tell("form")
-        _test_form_crash(0)
         try:
             self.doc.init_forms()
         except Exception as e:  # noqa: BLE001 - the pages are there without the values
@@ -1175,7 +1151,6 @@ class _Form:
             self._open()
             page = self.doc[index]
         if self.doc.formenv:
-            _test_form_crash(index + 1)
             _hide_passwords(self.doc, page)
         return page
 
@@ -1210,27 +1185,5 @@ def _has_fields(page) -> bool:
     return any(pypdfium2.raw.FPDFAnnot_GetSubtype(note) == pypdfium2.raw.FPDF_ANNOT_WIDGET for note in _notes(page))
 
 
-def _test_form_crash(page_no: int) -> None:
-    """For tests only: the process breaks at the form fields of this page, or with 0 when the form is opened."""
-    if os.environ.get("SHREW_RASTER_TEST_FORM_CRASH") == str(page_no):
-        os.kill(os.getpid(), signal.SIGSEGV)
-
-
 # Widget flags: hidden, not on the screen. Field flags: several lines, password.
 _PASSWORD, _MOST_FIELDS = 1 << 13, 5000
-def _test_faults(page_no: int, kept: list) -> None:
-    """For tests only, like SHREW_RASTER_TEST_CRASH: memory that stays, a process that the system kills, a list of drawings."""
-    if os.environ.get("SHREW_RASTER_TEST_LOG"):
-        with open(os.environ["SHREW_RASTER_TEST_LOG"], "a") as f:
-            f.write(f"{page_no}\n")
-    kept.append(b"x" * (int(os.environ.get("SHREW_RASTER_TEST_KEEP_MB", 0)) * 2 ** 20))
-    _test_kill(str(page_no))
-
-
-def _test_kill(place: str) -> None:
-    """For tests only. "2": while page 2 is drawn. "2.5": between the pages 2 and 3."""
-    page, _, once = os.environ.get("SHREW_RASTER_TEST_KILL", "").partition(" ")
-    if page == place and not os.path.exists(once):
-        open(once, "w").close()
-        time.sleep(0.2)                 # what was told is read
-        os.kill(os.getpid(), signal.SIGKILL)

@@ -14,6 +14,7 @@ from app import spreadsheet_extract as se
 from app import text_extract as te
 from app import structured_pipeline as spl
 from app.rasterizer import prepare_image_pages, run_libreoffice
+from tests.faults import set_faults
 
 
 # ── #5: workbook picture captioning ─────────────────────────────────────────
@@ -122,11 +123,11 @@ def test_tiff_frame_cap(tmp_path, monkeypatch):
 def test_image_decoder_crash_is_contained(tmp_path, monkeypatch):
     """Same containment contract as the PDF arm: a native codec fault costs
     one conversion, not the server (the archetype exit-139 class)."""
-    monkeypatch.setenv("SHREW_RASTER_TEST_CRASH", "1")
+    set_faults(monkeypatch, crash=True)
     path = _multiframe_tiff(tmp_path, 2)
     with pytest.raises(RuntimeError, match="Rasterization crashed"):
         prepare_image_pages(path, str(tmp_path / "out"))
-    monkeypatch.delenv("SHREW_RASTER_TEST_CRASH")
+    set_faults(monkeypatch)
     _, total, _ = prepare_image_pages(path, str(tmp_path / "out2"))
     assert total == 2
 

@@ -7,6 +7,7 @@ import pytest
 from app.models import PipelineConfig
 from app.server import _build_response
 from app.structured_pipeline import run_structured_pipeline
+from tests.faults import in_this_process
 
 SEEN = ["Valve list of the north station", "The valve ValveStatusOpen_Main is opened by hand.", "Close both valves at the end of the shift."]
 HIDDEN = {"cut off": "Bridge costs ninety thousand", "under a white box": "Tunnel costs eighty thousand",
@@ -17,7 +18,7 @@ HIDDEN = {"cut off": "Bridge costs ninety thousand", "under a white box": "Tunne
 @pytest.fixture(autouse=True)
 def settings(monkeypatch):
     monkeypatch.setenv("SHREW_CONTRACT", "v0.6")
-    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
+    in_this_process(monkeypatch)
 
 
 def _pdf(path, pages=1):

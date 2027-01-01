@@ -8,14 +8,18 @@ from PIL import Image
 from app import rasterizer
 from tests.form_files import box, choice, form, text_field
 from tests.test_empty_answers import production_contract  # noqa: F401
+from tests.faults import in_this_process, set_faults
 
 PASSWORD, SEVERAL, RADIO, COMBO = 1 << 13, 1 << 12, 1 << 15, 1 << 17
 PLACE, SMALL = (200, 500, 460, 540), (200, 500, 218, 518)
 
 
+NEW_PROCESS = rasterizer._run_isolated
+
+
 @pytest.fixture(autouse=True)
 def as_the_server_does(monkeypatch, production_contract):  # noqa: F811
-    monkeypatch.delenv("SHREW_RASTER_INPROC", raising=False)
+    monkeypatch.setattr(rasterizer, "_run_isolated", NEW_PROCESS)
 
 
 def drawn(tmp_path, data, fields=(), turned=False):
@@ -88,7 +92,7 @@ def test_a_password_costs_no_other_field(tmp_path):
 @pytest.mark.parametrize("part", [None, "null"], ids=["whole", "cut-out"])
 def test_a_page_is_opened_one_time_in_the_document_that_draws_it(tmp_path, monkeypatch, part):
     """PDFium can draw a page in another way when the same document has opened it before."""
-    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
+    in_this_process(monkeypatch)
     opened, real = [], rasterizer.pypdfium2.PdfDocument.get_page
     monkeypatch.setattr(rasterizer.pypdfium2.PdfDocument, "get_page", lambda self, index: opened.append((self, index)) or real(self, index))
     page = (["Data sheet"], [text_field("Tag", "P-4471-B", PLACE)])
@@ -124,7 +128,7 @@ def test_a_page_that_has_lost_the_form_part_of_its_file(tmp_path, part):
 
 
 def test_a_file_without_fields_is_not_opened_as_a_form(tmp_path, monkeypatch):
-    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
+    in_this_process(monkeypatch)
     said = []
     monkeypatch.setattr(rasterizer, "_tell", lambda *what: said.append(what[0]))
     drawn(tmp_path, form((["Data sheet"], []), acroform="null"))
@@ -134,7 +138,7 @@ def test_a_file_without_fields_is_not_opened_as_a_form(tmp_path, monkeypatch):
 def test_when_the_form_part_cannot_be_opened_the_page_is_drawn_as_before(tmp_path, monkeypatch, caplog):
     def fail(self, config=None):
         raise rasterizer.pypdfium2.PdfiumError("no")
-    monkeypatch.setenv("SHREW_RASTER_INPROC", "1")
+    in_this_process(monkeypatch)
     monkeypatch.setattr(rasterizer.pypdfium2.PdfDocument, "init_forms", fail)
     field = text_field("Tag", "P-4471-B", PLACE)
     with caplog.at_level(logging.WARNING):
@@ -142,9 +146,9 @@ def test_when_the_form_part_cannot_be_opened_the_page_is_drawn_as_before(tmp_pat
     assert "form fields" in caplog.text
 
 
-@pytest.mark.parametrize("where, lost", [("0", {1, 2, 3}), ("2", {2})])
+@pytest.mark.parametrize("where, lost", [(0, {1, 2, 3}), (2, {2})])
 def test_a_crash_in_the_form_part_costs_only_the_values(tmp_path, monkeypatch, caplog, where, lost):
-    monkeypatch.setenv("SHREW_RASTER_TEST_FORM_CRASH", where)
+    set_faults(monkeypatch, form_crash=where)
     field = text_field("Tag", "P-4471-B", PLACE)
     path = tmp_path / "form.pdf"
     path.write_bytes(form(*[([f"Sheet {n}"], [field]) for n in (1, 2, 3)]))

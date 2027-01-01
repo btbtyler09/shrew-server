@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 
 from app import rasterizer
+from tests.faults import set_faults
 
 
 def pdf(path, *pages):
@@ -99,7 +100,7 @@ def test_a_slow_page_does_not_take_the_time_of_the_others(tmp_path, monkeypatch)
 
 def test_a_page_is_not_heavy_because_of_the_pages_before_it(tmp_path, monkeypatch):
     """The process has the limit already in use, but each page alone is normal."""
-    monkeypatch.setenv("SHREW_RASTER_TEST_KEEP_MB", "60")            # each drawn page leaves 60 MB behind
+    set_faults(monkeypatch, page_mb=60)            # each drawn page leaves 60 MB behind
     monkeypatch.setenv("SHREW_PAGE_MAX_MB", "250")
     images, _, _ = rasterizer.prepare_pages(pdf(tmp_path / "b.pdf", *[NORMAL] * 6), str(tmp_path / "b"))
     assert sorted(images) == [1, 2, 3, 4, 5, 6] and images.notes == []
@@ -108,7 +109,7 @@ def test_a_page_is_not_heavy_because_of_the_pages_before_it(tmp_path, monkeypatc
 def test_a_long_book_with_large_scans_has_no_note(tmp_path, monkeypatch):
     """Together the scans need 2.6 GB, each page only 64 MB."""
     monkeypatch.setenv("SHREW_PAGE_MAX_MB", "300")
-    monkeypatch.setenv("SHREW_RASTER_TEST_LOG", str(tmp_path / "drawn"))
+    set_faults(monkeypatch, log=str(tmp_path / "drawn"))
     images, _, _ = rasterizer.prepare_pages(pdf(tmp_path / "b.pdf", *[(612, 792, words(b"Scan."), 4)] * 40), str(tmp_path / "b"))
     assert sorted(images) == list(range(1, 41)) and images.notes == []
     assert (tmp_path / "drawn").read_text().split() == [str(n) for n in range(1, 41)]       # each page one time
@@ -124,12 +125,11 @@ def test_the_sentence_names_only_the_limits_that_are_set(monkeypatch, mb, s, sen
     assert sentence in rasterizer._not_drawn(3, rasterizer._PageWatch(), 72)["note"]
 
 
-@pytest.mark.parametrize("place,times", [("4", [1, 1, 1, 2, 1, 1, 1]), ("3.5", [1] * 7), ("1.5", [1] * 7), ("7.5", [1] * 7), ("1", [2] + [1] * 6)])
+@pytest.mark.parametrize("place,times", [(4, [1, 1, 1, 2, 1, 1, 1]), (3.5, [1] * 7), (1.5, [1] * 7), (7.5, [1] * 7), (1, [2] + [1] * 6)])
 def test_a_process_that_is_killed_from_outside_loses_no_page(tmp_path, monkeypatch, place, times):
     """The system stops a process when the container has no memory left. The pages before it are drawn once."""
     path = pdf(tmp_path / "b.pdf", *[NORMAL] * 7)
-    monkeypatch.setenv("SHREW_RASTER_TEST_KILL", f"{place} {tmp_path / 'killed'}")       # one time
-    monkeypatch.setenv("SHREW_RASTER_TEST_LOG", str(tmp_path / "drawn"))
+    set_faults(monkeypatch, kill=(place, str(tmp_path / "killed")), log=str(tmp_path / "drawn"))       # one time
     images, total, _ = rasterizer.prepare_pages(path, str(tmp_path / "b"))
     assert (tmp_path / "killed").exists() and sorted(images) == list(range(1, 8)) and images.notes == []
     drawn = (tmp_path / "drawn").read_text().split()
@@ -139,8 +139,9 @@ def test_a_process_that_is_killed_from_outside_loses_no_page(tmp_path, monkeypat
 def test_the_drawing_ends_when_the_server_process_is_killed(tmp_path):
     """Else it goes on with the page, and nobody waits for the picture or stops it."""
     path = pdf(tmp_path / "b.pdf", (612, 792, b"/G gs 1 0 0 rg " + b"0 0 612 792 re f " * 20000, 0))
-    code = "import sys; from app import rasterizer; rasterizer.prepare_pages(sys.argv[1], sys.argv[2])"
-    server = subprocess.Popen([sys.executable, "-c", code, path, str(tmp_path / "out")], env={**os.environ, "SHREW_RASTER_TEST_LOG": str(tmp_path / "log")})
+    code = ("import sys, pytest; from app import rasterizer; from tests.faults import set_faults; "
+            "set_faults(pytest.MonkeyPatch(), log=sys.argv[3]); rasterizer.prepare_pages(sys.argv[1], sys.argv[2])")
+    server = subprocess.Popen([sys.executable, "-c", code, path, str(tmp_path / "out"), str(tmp_path / "log")])
     try:
         _until(lambda: (tmp_path / "log").exists(), 30)
         [drawing] = [pid for pid in _children(server.pid) if b"spawn_main" in _command(pid)]
