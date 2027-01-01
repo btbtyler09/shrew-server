@@ -291,7 +291,7 @@ into the image. For it, or for an OpenCV of your own, change the Dockerfile in t
 ```dockerfile
 RUN apk add --no-cache python3 py3-pip libstdc++ && python3 -m venv --system-site-packages /venv \
  && /venv/bin/pip install --no-cache-dir -c docker/requirements.lock \
-        requests Pillow "pypdfium2>=5.6,<6" "pypdf>=7.4.2,<8" beautifulsoup4 markdownify olefile openpyxl \
+        requests Pillow "pypdfium2>=5.6,<6" beautifulsoup4 markdownify olefile openpyxl \
         numpy tokenizers fastapi "uvicorn[standard]" python-multipart sse-starlette \
  && /venv/bin/pip install --no-cache-dir --no-deps . && /venv/bin/pip uninstall -y pip
 ```
