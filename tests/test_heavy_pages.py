@@ -85,10 +85,10 @@ def test_a_large_page_is_drawn_smaller_and_named(tmp_path, monkeypatch):
     images, total, _ = rasterizer.prepare_pages(pdf(tmp_path / "b.pdf", NORMAL, LARGE, NORMAL), str(tmp_path / "b"))
     assert sorted(images) == [1, 2, 3]
     [note] = images.notes
-    assert note["page"] == 2 and 72 <= note["dpi"] < 200
+    assert note["page"] == 2 and note["dpi"] == 72
     with Image.open(images[2][1]) as picture:
         assert abs(picture.width - 36 * note["dpi"]) <= 2
-    assert ("Small text on it can be unreadable." in note.get("note", "")) == (note["dpi"] < 100)
+    assert "Small text on it can be unreadable." in note["note"]
 
 
 def test_a_slow_page_does_not_take_the_time_of_the_others(tmp_path, monkeypatch):

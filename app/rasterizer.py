@@ -1020,8 +1020,7 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
             alone = stopped == first and not watch.killed or draw(low_dpi, high_dpi, (stopped, stopped))[0] is not None
             if alone:
                 floor = min(_LOWEST_DPI, high_dpi)
-                advised = None if watch.crashed else _advised_dpi(pdf_path, stopped, high_dpi, watch, end)
-                tries = [] if watch.crashed else [(dpi, True) for dpi in dict.fromkeys((advised or floor, floor))]
+                tries = [] if watch.crashed else [(floor, True)]
                 for dpi, fields in tries + [(high_dpi, False)] * watch.form:
                     if draw(min(low_dpi, dpi), dpi, (stopped, stopped), fields)[0] is None:
                         if not fields:
@@ -1043,40 +1042,6 @@ def _draw_pages(pdf_path: str, pages_dir: str, low_dpi: int, high_dpi: int, page
         if dpi < min(high_dpi, _READABLE_DPI) and page not in named:
             notes.append(drawn_smaller(page, dpi, high_dpi))
     return PageImages(sorted(images.items()), sorted(notes, key=lambda note: note["page"])), total, dict(sorted(dims.items()))
-
-
-def _advised_dpi(pdf_path: str, page: int, dpi: int, watch: _PageWatch, end: float) -> int | None:
-    """The largest dpi at which the page stays below the limits, or None when nobody can say it."""
-    try:
-        return _run_isolated("_cost_worker", pdf_path, page, dpi, watch.most_mb, watch.most_s,
-                             timeout=min(15.0, max(1.0, end - time.monotonic())))
-    except RuntimeError as e:
-        logger.warning("page %d: no estimate of its cost: %s", page, str(e).splitlines()[0])
-        return None
-
-
-def _cost_worker(pdf_path: str, page: int, dpi: int, most_mb: float, most_s: float) -> int | None:
-    """See page_cost.py. It never opens the page with PDFium, which would need the memory already."""
-    import resource
-
-    from . import page_cost
-    resource.setrlimit(resource.RLIMIT_DATA, (_COST_MB * 2 ** 20,) * 2)
-    try:
-        facts = page_cost.look(pdf_path, page)
-    except page_cost.Refused:
-        return None
-    if facts["unsure"]:
-        return None
-
-    def fits(at):
-        at = min(at, 72 * RENDER_MAX_LONG_EDGE / max(facts["width"], facts["height"], 1))
-        cost, pixels = page_cost.estimate(facts, at), facts["width"] * facts["height"] * (at / 72) ** 2
-        mb = cost["mb"] + _PNG_BYTES_A_PIXEL * pixels / 2 ** 20
-        return mb * page_cost.SAFETY_MB <= most_mb and cost["seconds"] * page_cost.SAFETY_SECONDS <= most_s
-    return next((at for at in range(dpi - 1, _LOWEST_DPI - 1, -1) if fits(at)), None)
-
-
-_COST_MB, _PNG_BYTES_A_PIXEL = 512, 9
 
 
 _NO_SIZE = 612.0, 792.0
