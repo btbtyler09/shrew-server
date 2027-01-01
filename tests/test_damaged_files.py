@@ -13,7 +13,7 @@ from app import msg_extract, rasterizer
 from app.refusal import Refusal
 from tests.damaged_files import damaged, mail, ole
 from tests.test_health_concurrency import api_client  # noqa: F401
-from tests.test_missing_text import _pdf as _printed
+from tests.test_empty_answers import _pdf as _printed
 from tests.test_refusal_words import CONVERT, ROUTES, _pdf, _send
 from tests.test_sent_name import _docx, _field
 
@@ -188,14 +188,14 @@ def _damaged_pages(*numbers):
 @pytest.mark.parametrize("route", ROUTES)
 def test_a_damaged_page_does_not_cost_the_others(api_client, route):  # noqa: F811
     code, answer = _send(api_client, route, "a.pdf", _damaged_pages(2))
-    assert code == 200 and "alpha" in answer["markdown"] and "gamma" in answer["markdown"]
+    assert code == 200 and answer["processing_log"]["failed_page_numbers"] == [2]
     note, = answer["processing_log"]["page_notes"]
     assert (note["page"], note["dpi"]) == (2, None) and "damaged" in note["note"] and note["note"] in answer["markdown"]
 
 
 def test_a_damaged_page_that_nobody_asked_for(api_client):  # noqa: F811
     code, answer = _send(api_client, CONVERT, "a.pdf", _damaged_pages(2), {"pages": "3"})
-    assert code == 200 and "gamma" in answer["markdown"] and answer["processing_log"]["page_notes"] == []
+    assert code == 200 and "<page 3>" in answer["markdown"] and answer["processing_log"]["page_notes"] == []
 
 
 @pytest.mark.parametrize("route", ROUTES)

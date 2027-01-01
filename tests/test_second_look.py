@@ -12,7 +12,7 @@ from app import second_look, structured_pipeline as sp
 from app.pipeline import CancelledException
 from app.progress import ProgressReporter
 from tests.test_lost_pages import ROUTES, _events, _post, _result, _upload, _use_model
-from tests.test_missing_text import _pdf, _reply, production_contract  # noqa: F401
+from tests.test_empty_answers import _pdf, _reply, production_contract  # noqa: F401
 from tests.test_page_store import Model, _wait_until_empty, answer, convert, server, store  # noqa: F401
 
 

@@ -10,7 +10,7 @@ from app import second_look, structured_page
 from app import structured_pipeline as sp
 from app.vlm_client import VLMClient
 from tests.test_lost_pages import ROUTES, _post, _result, _upload, _use_model
-from tests.test_missing_text import _reply, production_contract  # noqa: F401
+from tests.test_empty_answers import _reply, production_contract  # noqa: F401
 from tests.test_page_store import server, store  # noqa: F401
 
 ERROR = {"error": {"message": "EngineCore encountered an issue", "type": "InternalServerError", "code": 500}}

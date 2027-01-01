@@ -41,7 +41,6 @@ is a pure function (no I/O, no model call) and runs the server's own code (`asse
   the server builds its markdown, so a page with bare LaTeX differs from this function's output by the
   inserted `$`.
 - Cross-page chunk and table stitching.
-- Fidelity identifier corrections (PDF text-layer only).
 
 For a per-page benchmark these do not apply, apart from figure_check removing a figure.
 

@@ -8,9 +8,9 @@ from PIL import Image
 
 from app import compose
 from tests.form_files import form
-from tests.test_missing_text import Client, _convert, _reply
+from tests.test_empty_answers import Client, _convert, _reply
 from tests.test_same_picture_once import links
-from tests.test_set_boxes import words
+from tests.test_empty_answers import words
 
 LINES = ["The gauge stands beside the pump", "Read it each morning"]
 

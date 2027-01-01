@@ -14,7 +14,6 @@ import re
 from PIL import Image
 
 from .contract import envelope, flat_to_quad
-from .coverage import ADDED_TITLE
 from .page_pictures import captions, save_small
 
 logger = logging.getLogger("shrew.drawing_page")
@@ -99,18 +98,17 @@ def is_drawing(text: str, figures: list[dict], size) -> bool:
     return large and (groups >= 3 or picture and _running_words(text) < MOST_RUNNING_WORDS) or picture and groups >= 4
 
 
-def _lines(text: str, titles: set) -> list[tuple[str, bool]]:
-    """(line, it is in the part that the file's own text added). Without the titles of the chunks."""
-    out, added = [], False
+def _lines(text: str, titles: set) -> list[str]:
+    """The lines of the page without the titles of the chunks."""
+    out = []
     for line in _CELL_END.sub("\n", _PICTURE_LINK.sub(" ", text)).split("\n"):
         line = " ".join(html.unescape(_TAG.sub(" ", line)).split()).strip("*# ").removeprefix("- ").strip("* ")
-        added = added or line == ADDED_TITLE
         if line and line not in titles:
-            out += [(part, added) for part in (_NEXT_LABEL.split(line) if _LABEL_FIRST.match(line) else [line])]
+            out += _NEXT_LABEL.split(line) if _LABEL_FIRST.match(line) else [line]
     return out
 
 
-def _value(name: str, line: str, after: str, added: bool) -> str | None:
+def _value(name: str, line: str, after: str) -> str | None:
     """The value of a label in this line, or in the next one when the label stands alone."""
     found = _LABEL[name].match(line)
     if not found:
@@ -120,8 +118,7 @@ def _value(name: str, line: str, after: str, added: bool) -> str | None:
         return None                         # a name in capitals: "PROJECT TRAFFIC CONTROL PLAN"
     if not value and name in ("sheet no", "drawing no") and _SHEET_CODE.fullmatch(after):
         value = after
-    # The added part can have all labels first, and the values far below.
-    if not value and not added and name != "revision" and not _ONLY_A_LABEL.match(after):
+    if not value and name != "revision" and not _ONLY_A_LABEL.match(after):
         value = after
     if name in ("sheet no", "drawing no", "project no", "revision"):
         if name == "revision":              # "Rev. 4 of the report" is a sentence
@@ -138,13 +135,13 @@ def _title_block(text: str, titles: set) -> dict[str, str]:
     """What the labels of the title block name. The first good value of a label counts."""
     found: dict[str, str] = {}
     lines = _lines(text, titles)
-    for (line, added), (after, _) in zip(lines, [*lines[1:], ("", False)]):
+    for line, after in zip(lines, [*lines[1:], ""]):
         if len(line.split()) > 20:
             continue
         if of := _SHEET_OF.search(line):
             found.setdefault("sheet of", f"Sheet {of[1]} of {of[2]}")
         for name in _LABELS:                # not the title: it was right on 3 of 4 new sheets only
-            if name != "title" and name not in found and (value := _value(name, line, after, added)):
+            if name != "title" and name not in found and (value := _value(name, line, after)):
                 found[name] = value
     return found
 

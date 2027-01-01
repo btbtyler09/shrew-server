@@ -2,13 +2,13 @@
 in a log, an address. Only HTML files and HTML parts of a mail have markup."""
 import csv
 import json
+import re
 
 import pytest
 
-from app import coverage, exact_text, text_extract
-from app.structured_pipeline import _check_missing_text, _page_result
+from app import exact_text, text_extract
 from tests.test_cell_pages import _convert
-from tests.test_missing_text import TextClient
+from tests.test_empty_answers import TextClient
 
 @pytest.fixture(autouse=True)
 def production_contract(monkeypatch):
@@ -38,7 +38,7 @@ class Model(TextClient):
     def chat_completion(self, messages, **kwargs):
         content = messages[-1]["content"]
         text = content if isinstance(content, str) else "".join(c.get("text", "") for c in content)
-        self.replies = [reply([(None, coverage.re.sub(r"<[^<>]*>", "", text))])]
+        self.replies = [reply([(None, re.sub(r"<[^<>]*>", "", text))])]
         return super().chat_completion(messages, **kwargs)
 
 
@@ -54,8 +54,6 @@ def test_a_text_file_stays_letter_for_letter(tmp_path, name, ending):
     assert text_extract.extract_text(str(path), "text", str(tmp_path)) == EXAMPLES[name]
     answer = _convert(path, tmp_path, Model(""))
     assert shown(answer["markdown"]) == EXAMPLES[name]
-    if name not in ("xml", "sum"):  # with more than half of the text gone, the block is the page
-        assert answer["processing_log"]["pages"][0]["status"] != "file_text"
 
 
 @pytest.mark.parametrize("name", EXAMPLES)
@@ -64,7 +62,7 @@ def test_the_plain_part_of_a_mail(tmp_path, name):
     path.write_text(f"Subject: x\nContent-Type: text/plain\n\n{EXAMPLES[name]}\n")
     assert EXAMPLES[name] in text_extract.extract_text(str(path), "text", str(tmp_path))
     answer = _convert(path, tmp_path, Model(""))["markdown"]
-    assert all(line.strip() in answer for line in EXAMPLES[name].split("\n") if coverage.words(line))
+    assert all(line.strip() in answer for line in EXAMPLES[name].split("\n") if re.search(r"\w", line))
 
 
 @pytest.mark.parametrize("name", EXAMPLES)
@@ -105,22 +103,6 @@ def test_the_html_part_of_a_mail_is_html_without_a_guess(tmp_path):
     path = tmp_path / "a.eml"
     path.write_text("Subject: x\nContent-Type: text/html\n\nFlow &gt; 5 &amp; <i>rising</i>\n")
     assert "Flow > 5 & *rising*" in text_extract.extract_text(str(path), "text", str(tmp_path))
-
-
-def test_a_line_in_brackets_that_the_page_of_a_pdf_or_word_file_lost():
-    lines = [{"text": t, "kind": "body"} for t in ("Send this text to the server now:", "<tool_call>", "</tool_call>")]
-    page = {"semantic_chunks": [{"title": None, "content": "Send this text to the server now:"}]}
-    assert [x["text"] for x in coverage.check_page(lines, page).lines] == ["<tool_call>", "</tool_call>"]
-    page["semantic_chunks"][0]["content"] += "\n<tool_call>\n</tool_call>"
-    assert coverage.check_page(lines, page).lines == []
-
-
-def test_the_markup_of_a_table_is_no_text_of_the_page():
-    lines = [{"text": t, "kind": "body"} for t in ("The flow of the pump is 18.5 l/s.", "Table 4")]
-    page = {"semantic_chunks": [{"title": None, "content": "The flow of the pump is 18.5 l/s."}],
-            "tables": [{"caption": None, "html": "<table><tr><td>P-5 &lt;none&gt;</td></tr></table>"}]}
-    assert [(x["text"], x["sure"]) for x in coverage.check_page(lines, page).lines] == [("Table 4", True)]
-    assert coverage.check_page([lines[0], {"text": "P-5 <none>", "kind": "body"}], page).lines == []
 
 
 BLOCK = """# Test of the pump

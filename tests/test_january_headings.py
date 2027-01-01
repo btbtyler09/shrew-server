@@ -16,40 +16,17 @@ def test_a_number_and_a_heading(start, own):
     assert assembly._starts_like_continuation(start) != own
 
 
-def _join(second, title="2 Pump", others=()):
+def _join(second):
     chunk = {"chunk_id": "x", "keywords": [], "section_type": "body"}
-    pages = [(1, [{**chunk, "title": title, "title_source": "document", "content": "The pump runs with"}]), (2, [{**chunk, **second}])]
-    return assembly.stitch_pages(pages + [(n, [{**chunk, "content": "All is good.", **o}]) for n, o in enumerate(others, 3)])
+    return assembly.stitch_pages([(1, [{**chunk, "title": "2 Pump", "content": "The pump runs with"}]), (2, [{**chunk, **second}])])
 
 
-@pytest.mark.parametrize("title,source,content,joined", [
-    ("3 Valve", "above", "12 bolts hold the valve.", False),
-    ("Valve", "above", "the valve is closed.", False),
-    ("Valve", "document", "12 rounds in a second.", True),                  # it stands further down on the page
-    ("3.1 Valve", "not_checked", "12 bolts hold the valve.", False),     # nobody makes up a number
-    ("The speed of the pump", "model", "12 rounds in a second.", True),     # made up by the model
-    ("Speed", "not_checked", "12 rounds in a second.", True),
-    ("2 PUMP", "above", "12 rounds in a second.", True),                 # the same section, named again
-    (None, None, "12 rounds in a second.", True)])
-def test_a_heading_at_the_top_of_a_page_is_not_lost(title, source, content, joined):
-    source, above = ("document", True) if source == "above" else (source, False)
-    chunks = _join({"title": title, "title_source": source, "title_above": above, "content": content})
+@pytest.mark.parametrize("title,content,joined", [
+    ("3.1 Valve", "12 bolts hold the valve.", False),       # nobody makes up a number
+    ("Speed", "12 rounds in a second.", True),              # the model can have made it up
+    ("2 PUMP", "12 rounds in a second.", True),             # the same section, named again
+    (None, "12 rounds in a second.", True)])
+def test_a_heading_with_a_number_at_the_top_of_a_page_is_not_lost(title, content, joined):
+    chunks = _join({"title": title, "content": content})
     assert len(chunks) == (1 if joined else 2)
     assert joined or chunks[1]["title"] == title
-
-
-def test_a_title_that_stands_on_each_page_does_not_cut_a_sentence():
-    running = {"title": "Manual of the plant", "title_source": "document", "title_above": True}
-    assert len(_join({**running, "content": "12 rounds in a second."}, others=[running])) == 2       # joined, and page 3
-
-
-@pytest.mark.parametrize("lines,above", [
-    (["3 Valve", "12 bolts hold the valve in its place."], True),
-    (["3 Valve", "", "12 bolts hold", "the valve in its place."], True),
-    (["12 bolts hold the valve in its place.", "3 Valve", "It is closed."], False),
-    (["3 Valve", "See the list.", "12 bolts hold the valve in its place."], False)])
-def test_a_title_stands_directly_above_its_text(lines, above):
-    from app import titles
-    data = {"semantic_chunks": [{"title": "3 Valve", "content": "12 bolts hold the valve in its place."}]}
-    titles.mark(data, [{"text": line, "kind": "body"} for line in lines], True)
-    assert data["semantic_chunks"][0]["title_source"] == "document" and data["semantic_chunks"][0].get("title_above", False) == above

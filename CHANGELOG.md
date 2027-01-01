@@ -2,7 +2,14 @@
 
 ## v0.7.0 — 2027-01-01
 
-- **Text outside of the visible page of a PDF is named.** Since 0.6.8 it is not in the answer. Now `processing_log.outside_page_text` has it, with the page. The text of the answer is the same as before.
+- **Only what is on the page is in the answer.** Before, the server compared each page with the text that the PDF or Office file holds, and added lines that the model left out. But a file can hold text that nobody sees: the cut-off part of a pasted form, text under a white area, the text layer of a scan. Such lines came into the answer. Now the text of the file is not used for a page that is read as a picture.
+  - No lines are added, and no word is changed to the spelling of the file.
+  - A page that fails is in `failed_page_numbers` and has no text. Before, it could get the text of the file. When no page of a document can be read, the document is refused.
+  - A page that lost much of its text is not asked for a second time, and is not named.
+  - Tables stand at the end of their page.
+  - These fields are gone: `missing_text`, `missing_text_lines`, `picture_text`, `picture_text_lines`, `incomplete_pages`, `not_compared_pages`, `numbers_not_compared_pages`, `letters_without_font`, `lost_in_document`, `titles` and `fidelity` of `processing_log`, `asked_again` and `incomplete` of its `pages`, and `title_source` of the chunks.
+  - The settings `SHREW_MISSING_TEXT`, `SHREW_FIDELITY` and `SHREW_FIDELITY_CORRECT` have no effect.
+  - Workbooks, CSV files, text files and mails are as before: their text comes from the file.
 - **The status fields say more.** `content_cut` has the `names` of the attached mails that were not converted, and `hidden_slides` the numbers of the hidden slides. The sentences in the text stay.
 - **A picture that the model names more than once is in `images` one time.** The model can give several captions to one part of a page. Before, the answer had this picture two to five times. Now the one entry has all different captions and descriptions. Each caption keeps its place in the markdown, and all of them point to this entry.
 - **A drawing always has a picture of the whole page.** Before, this was so only when the model marked the whole sheet as one picture. Now such a page gets one more entry in `images`, after all others. Its caption is the sheet number, and its description has the data of the title block and the captions of the views, all from the text of the page. A picture of the whole sheet that the model marked gets the number before its caption. The README says which page counts as a drawing.
@@ -17,8 +24,7 @@
 
 **Known limits**
 
-- `outside_page_text` holds mostly scraps in scanned files: do not show it to users there.
-- Text that is hidden inside of a PDF page can still come into the answer, for example the cut-off part of a pasted form. This was so before.
+- A line that the model leaves out is not found and not named. Large drawings with very small text are read in part only.
 
 ## v0.6.9 — 2026-12-31
 

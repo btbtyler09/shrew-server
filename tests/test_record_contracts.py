@@ -1,5 +1,5 @@
 """Regression tests from the post-#8 review of "record field one step assumes
-another step guaranteed" defects (GitLab #23). Three confirmed instances:
+another step guaranteed" defects (GitLab #23). Two confirmed instances:
 
 1. validate_schema() checked key PRESENCE but not TYPE for chunk content/title/
    keywords and figure/table caption. The first pass runs unenforced, so a
@@ -11,9 +11,6 @@ another step guaranteed" defects (GitLab #23). Three confirmed instances:
 2. Embedded JPEG/GIF workbook pictures were written with their original
    bytes, yet build_structured_json() labels every figure ``format: "png"``.
    Now every extracted picture is normalised to a real PNG.
-3. fidelity scanned a table's flat_text (whose first line IS the caption) but
-   only rewrote html/flat_text — never ``caption`` — so a corrected identifier
-   shipped next to its uncorrected spelling in the same record.
 """
 import json
 import os
@@ -21,8 +18,6 @@ import os
 import pytest
 from openpyxl import Workbook
 
-from app.assembly import table_flat_text
-from app.fidelity import apply_corrections, check_document
 from app.spreadsheet_extract import extract_spreadsheet_media
 from app.structured_page import _gate
 
@@ -117,21 +112,3 @@ def test_embedded_jpeg_and_gif_ship_as_real_png(tmp_path):
 
 
 # ── 3. table caption corrected in sync with flat_text ───────────────────────
-
-
-def test_table_caption_corrected_in_sync_with_flat_text():
-    html = "<table><tr><td>Inst</td><td>Type</td></tr></table>"
-    cap = "DCR instance mapping DCRrectifierControl_PH"  # extra R
-    doc = {"doc_id": "d", "doc_summary": "", "metadata": {"title": None},
-           "pages": [{"page": 1}], "chunks": [], "figures": [],
-           "tables": [{"table_id": "t1", "page": 1, "pages": [1], "bbox": None,
-                       "caption": cap, "html": html,
-                       "flat_text": table_flat_text(html, cap)}]}
-    source = "The instance is DCRectifierControl_PH in section 7."
-    report = check_document(doc, source)
-    assert apply_corrections(doc, report) >= 1
-    t = doc["tables"][0]
-    assert "DCRectifierControl_PH" in t["caption"]
-    assert "DCRrectifierControl_PH" not in t["caption"]
-    # paired representations must agree
-    assert t["caption"] == t["flat_text"].splitlines()[0]

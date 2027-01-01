@@ -268,18 +268,17 @@ def run(tmp_path, monkeypatch, *pages, **config):
     return client, _build_response(result, True)
 
 
-def test_the_text_of_a_page_that_cannot_be_drawn_comes_from_the_file(tmp_path, monkeypatch):
+def test_a_page_that_cannot_be_drawn_is_named_and_has_no_text(tmp_path, monkeypatch):
     client, answer = run(tmp_path, monkeypatch, NORMAL, PICTURES, NORMAL)
     log = answer["processing_log"]
-    assert client.pages == 2 and "The valve is closed." in answer["markdown"] and answer["markdown"].count("The pump is tested.") == 2
-    assert log["fallback_page_numbers"] == [2] and log["failed_page_numbers"] == []
+    assert client.pages == 2 and "The valve is closed." not in str(answer) and answer["markdown"].count("The pump is tested.") == 2
+    assert log["failed_page_numbers"] == [2]
     assert [(note["page"], note["dpi"]) for note in log["page_notes"]] == [(2, None)]
 
 
-def test_a_document_of_one_page_that_cannot_be_drawn_has_the_text_of_the_file(tmp_path, monkeypatch):
-    """The model was asked for no page: that is no outage of its server."""
-    client, answer = run(tmp_path, monkeypatch, PICTURES)
-    assert client.pages == 0 and "The valve is closed." in answer["markdown"]
+def test_a_document_of_one_page_that_cannot_be_drawn_is_no_outage_of_the_model_server(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError, match="The document was not converted. Page 1 could not be drawn"):
+        run(tmp_path, monkeypatch, PICTURES)
 
 
 def test_a_page_without_picture_and_without_text_is_named_in_the_text_too(tmp_path, monkeypatch):
@@ -296,40 +295,6 @@ def test_a_document_without_one_page_that_can_be_drawn_or_read_is_an_error(tmp_p
 def test_a_normal_document_has_no_note(tmp_path, monkeypatch):
     _, answer = run(tmp_path, monkeypatch, NORMAL)
     assert answer["processing_log"]["page_notes"] == []
-
-
-def test_the_text_comparison_opens_only_the_requested_pages(tmp_path, monkeypatch):
-    began = time.monotonic()
-    monkeypatch.setenv("SHREW_RASTER_MAX_MB", "1000")
-    _, answer = run(tmp_path, monkeypatch, DOUBLED, NORMAL, DOUBLED, page_range=(2, 2))
-    assert "The pump is tested." in answer["markdown"] and answer["processing_log"]["page_notes"] == []
-    assert answer["processing_log"]["fidelity"]["flagged"] == [] and "not_compared" not in answer["processing_log"]["fidelity"]
-    assert time.monotonic() - began < 15
-
-
-def test_a_comparison_that_was_left_out_is_named(tmp_path, monkeypatch):
-    def stopped(*a):
-        raise RuntimeError("The text of page 1 needs more than 250 MB of memory or 30 s.")
-    monkeypatch.setattr(rasterizer, "extract_pdf_text", stopped)
-    _, answer = run(tmp_path, monkeypatch, NORMAL)
-    assert "The pump is tested." in answer["markdown"]
-    assert answer["processing_log"]["fidelity"]["not_compared"].startswith("The text of this document was not compared")
-    assert "flagged" not in answer["processing_log"]["fidelity"]
-
-
-def test_the_text_comparison_has_the_limits_of_the_drawing(tmp_path, monkeypatch, caplog):
-    path = pdf(tmp_path / "b.pdf", NORMAL, DOUBLED)
-    monkeypatch.setenv("SHREW_RASTER_MAX_MB", "1000")
-    monkeypatch.setenv("SHREW_PAGE_MAX_MB", "250")
-    with pytest.raises(RuntimeError, match="page 2 needs more than 250 MB of memory or 30 s"):
-        rasterizer.extract_pdf_text(path)
-    used = [int(m) for m in re.findall(r"used (\d+) MB", caplog.text)]
-    assert len(used) == 1 and used[0] < 900
-    monkeypatch.setenv("SHREW_PAGE_MAX_MB", "900")
-    monkeypatch.setenv("SHREW_PAGE_MAX_S", "0.2")
-    with pytest.raises(RuntimeError, match="page 2 needs more than 900 MB of memory or 0 s"):
-        rasterizer.extract_pdf_text(path)
-    assert rasterizer.extract_pdf_pages(path, only=[1]) == ["The pump is tested.", ""]
 
 
 def test_the_old_pipeline_gives_no_document_with_a_page_less(tmp_path, monkeypatch):

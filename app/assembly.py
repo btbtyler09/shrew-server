@@ -186,12 +186,11 @@ def _starts_like_continuation(text: str) -> bool:
 
 
 def _own_heading(chunk: dict, before: dict, titles: Counter) -> bool:
-    """Does the text of the chunk stand directly below its heading? Then it starts a part of its own. The title
-    can also stand further down on the page, or be made up by the model, or be the title of the part before, or
-    stand on other pages too. On a scan nobody can say who made it, but a model makes up no number."""
+    """Has the chunk a heading of its own? Then it starts a part of its own. The title can also be made up by the
+    model, or be the title of the part before, or stand on other pages too. But a model makes up no number."""
     title = _plain(chunk.get("title"))
     return bool(title) and title != _plain(before.get("title")) and titles[title] < 2 and (
-        chunk.get("title_above") or chunk.get("title_source") == "not_checked" and bool(_NUMBERED_START.match(chunk["title"] + "  ")))
+        bool(_NUMBERED_START.match(chunk["title"] + "  ")))
 
 
 def _plain(title: str | None) -> str:
@@ -451,10 +450,14 @@ def _append_rows(ptree, ntree) -> bool:
     return True
 
 
+def words(text: str | None) -> list[str]:
+    """The words and numbers of a text or a table, without marks and in small letters."""
+    return re.findall(r"[^\W_]+", _unescaped(re.sub(r"<[^<>]*>", " ", text or "")).casefold())
+
+
 def keeps_all_words(html: str, prev: dict, nxt: dict) -> bool:
     """Does the joined table have each word and number of both pieces, as often as they do?
     The model sometimes reads only one of the two pieces again."""
-    from .coverage import words
     return not Counter(words(_rowappend_html(prev, nxt))) - Counter(words(html))
 
 
@@ -657,8 +660,6 @@ def assemble_document(doc_id, file_path, source, page_results,
                 "pages": [page],
                 "page": page,
                 "title": chunk.get("title"),
-                "title_source": (chunk.get("title_source") or "not_checked") if chunk.get("title") else None,
-                "title_above": chunk.get("title_above", False),
                 "content": chunk.get("content"),
                 "keywords": chunk.get("keywords", []),
                 "section_type": chunk.get("section_type"),
@@ -669,8 +670,6 @@ def assemble_document(doc_id, file_path, source, page_results,
         chunks = stitch_pages(pages_chunks, [t for pr in ok_pages for t in pr["data"].get("tables") or []])
     else:
         chunks = [c for _, page_chunks in pages_chunks for c in page_chunks]
-    for c in chunks:
-        c.pop("title_above")
 
     tables = []
     last_of_group: dict = {}
@@ -690,8 +689,6 @@ def assemble_document(doc_id, file_path, source, page_results,
                 "description": table.get("description"),
                 "crop_path": None,
                 "by_model": pr.get("source", "model") == "model",
-                # See table_place. An answer of the model has no tuple.
-                "between": table["between"] if isinstance(table.get("between"), tuple) else None,
             })
             # Pages of one sheet: the parts of the table are linked both ways.
             group = table.get("group")
@@ -769,7 +766,7 @@ def assemble_document(doc_id, file_path, source, page_results,
     # to); bbox null (the whole page), crop_path is the hires render.
     if hires_images:
         for pr in page_results:
-            # page_image: the page has the PDF's own text; its picture still helps.
+            # page_image: the model found no text on this page; its picture still helps.
             if pr.get("ok") and not pr.get("page_image"):
                 continue
             page = pr["page"]

@@ -3,17 +3,14 @@ training labels, present in every raw E4/E6 generation inspected) and assembly
 dropped it — 0 of ~1,300 figure records across 200 docs/arm carried one. It
 was generated at full cost and never reached the output or the retrieval
 index. Additive field: carried through assembly, multi-page docs, the
-structured images[] projection, the fidelity layer (a corrected caption next
-to an uncorrected description would be the v0.3.10 paired-field desync again),
-the type gate, and the fallback coercer.
+structured images[] projection, the type gate, and the fallback coercer.
 """
 import json
 
 import pytest
 
-from app.assembly import assemble_document, table_flat_text
+from app.assembly import assemble_document
 from app.fallback import _coerce_five_key
-from app.fidelity import apply_corrections, check_document
 from app.structured_page import _gate
 from app.structured_pipeline import build_structured_json
 
@@ -46,22 +43,6 @@ def test_description_reaches_structured_images_projection():
     sj = build_structured_json(doc, total_pages=1)
     assert sj["images"][0]["description"] == "A gear train."
     assert sj["images"][0]["caption"] == "Fig. 1"
-
-
-def test_fidelity_corrects_description_in_sync_with_caption():
-    # the same corrupted identifier in caption AND description must be fixed in both
-    doc = {"doc_id": "d", "doc_summary": "", "metadata": {"title": None},
-           "pages": [{"page": 1}], "chunks": [], "tables": [],
-           "figures": [{"figure_id": "d_p1_f1", "page": 1, "bbox": None,
-                        "caption": "DCRrectifierControl_PH wiring",
-                        "description": "Shows the DCRrectifierControl_PH block.",
-                        "crop_path": None}]}
-    source = "The DCRectifierControl_PH block is described in section 7."
-    apply_corrections(doc, check_document(doc, source))
-    f = doc["figures"][0]
-    assert "DCRectifierControl_PH" in f["caption"]
-    assert "DCRectifierControl_PH" in f["description"]
-    assert "DCRrectifierControl_PH" not in f["description"]
 
 
 def test_non_string_description_is_a_schema_verdict():

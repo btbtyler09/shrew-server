@@ -9,7 +9,7 @@ import pytest
 
 import app.structured_pipeline as sp
 from app import page_store
-from tests.test_missing_text import BODY, _pdf, _reply, production_contract  # noqa: F401
+from tests.test_empty_answers import BODY, _pdf, _reply, production_contract  # noqa: F401
 from tests.test_page_store import (  # noqa: F401
     Model, _wait_until_empty, answer, server, store,
 )
@@ -173,16 +173,6 @@ def test_no_block_of_a_text_file_is_lost(tmp_path, store, server, monkeypatch):
     assert events[-1]["pages_done"] == events[-1]["total_pages"] > 2 and events[-1]["pages_failed"] == 0
     assert all(f"Paragraph {n}: " in _result(reply, "/v1/convert/stream")["markdown"] for n in range(60))
     assert _wait_until_empty(store)
-
-
-def test_a_lost_page_with_the_text_of_the_file_is_not_lost(tmp_path, store, server, monkeypatch):
-    """Its text is in the answer, and it is named there. So nothing stays in memory."""
-    client, _ = server
-    _use_model(monkeypatch, Pages(fail_at=2))
-    upload = _pdf(tmp_path / "a.pdf", [[f"Sheet {n} of the plant."] + BODY for n in range(1, 4)]).read_bytes()
-    log = _result(_post(client, "/v1/convert", upload), "/v1/convert")["processing_log"]
-    assert log["failed_pages"] == 0 and 2 in log["fallback_page_numbers"]
-    assert not list(store.glob("*.json"))
 
 
 @pytest.mark.parametrize("error", [ConnectionError, requests.ReadTimeout])

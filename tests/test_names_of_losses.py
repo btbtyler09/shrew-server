@@ -10,11 +10,10 @@ import app.server as server_module
 import app.structured_pipeline as sp
 import app.text_extract as tx
 from tests.test_cell_pages import _convert as _convert_with_page_range
-from tests.test_missing_text import BODY, Client, _convert, _reply, production_contract  # noqa: F401
+from tests.test_empty_answers import BODY, Client, _convert, _reply, production_contract  # noqa: F401
 from tests.test_named_losses import _deep_eml, _LossModel, _mail_fields, _msg_with_fields, _stream_answer
 from tests.test_server_structured import api_client  # noqa: F401
 from tests.test_slide_notes import _slides, office  # noqa: F401
-from tests.test_text_outside_the_page import BESIDE, SEEN, cropped
 
 
 def test_deep_eml_names_the_mail_that_was_not_converted(tmp_path):
@@ -105,9 +104,8 @@ def test_hidden_slide_keys_are_absent_outside_the_selection_and_without_hidden_s
     assert "hidden_slides_count" not in log
 
 
-@pytest.mark.parametrize("kind", ["pdf", "mail", "slides"])
+@pytest.mark.parametrize("kind", ["mail", "slides"])
 def test_both_routes_carry_the_new_loss_fields(api_client, monkeypatch, tmp_path, office, kind):
-    monkeypatch.setenv("SHREW_MISSING_TEXT", "add" if kind == "pdf" else "0")      # without the check there is no outside_page_text
     monkeypatch.setenv("SHREW_DOC_SUMMARY_MODE", "off")
     monkeypatch.setattr(server_module._config, "vlm_concurrency", 1)
     if kind == "mail":
@@ -118,14 +116,9 @@ def test_both_routes_carry_the_new_loss_fields(api_client, monkeypatch, tmp_path
             "kept": msg_extract.MAX_MAIL_DEPTH, "total": msg_extract.MAX_MAIL_DEPTH + 1,
             "names": ["Level 0"],
         }]
-    elif kind == "slides":
+    else:
         upload = Path(_slides(tmp_path / "hidden.pptx", [([], False), ([], True), ([], True)])).read_bytes()
         filename = "hidden.pptx"
-        expected_cut = []
-    else:
-        path = cropped(tmp_path, SEEN + BESIDE)
-        upload = Path(path).read_bytes()
-        filename = "cropped.pdf"
         expected_cut = []
 
     answers = []
@@ -141,12 +134,8 @@ def test_both_routes_carry_the_new_loss_fields(api_client, monkeypatch, tmp_path
 
     whole, streamed = answers
     whole_log, streamed_log = whole["processing_log"], streamed["processing_log"]
-    if kind == "pdf":
-        assert whole_log["outside_page_text_lines"] == 2
-        assert {(entry["page"], entry["text"]) for entry in whole_log["outside_page_text"]} == {
-            (1, item[2]) for item in BESIDE}
     if kind == "slides":
         assert whole_log["hidden_slides"] == [2, 3] and whole_log["hidden_slides_count"] == 2
     assert whole_log["content_cut"] == expected_cut
-    for key in ("outside_page_text", "outside_page_text_lines", "hidden_slides", "hidden_slides_count", "content_cut"):
+    for key in ("hidden_slides", "hidden_slides_count", "content_cut"):
         assert streamed_log.get(key) == whole_log.get(key)

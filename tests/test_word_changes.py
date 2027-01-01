@@ -6,10 +6,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+import pypdfium2
 import pytest
 
 from app import rasterizer, word_text
-from tests.test_missing_text import BODY, Client, _convert, _pdf, _reply, production_contract  # noqa: F401
+from tests.test_empty_answers import BODY, Client, _convert, _pdf, _reply, production_contract  # noqa: F401
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 STRICT = "http://purl.oclc.org/ooxml/wordprocessingml/main"
@@ -196,7 +197,7 @@ def test_libreoffice_shows_the_new_number_only(tmp_path, kind):
         path = tmp_path / f"a.{kind}"
     (tmp_path / "out").mkdir()
     pdf = rasterizer.convert_office_to_pdf(str(path), str(tmp_path / "out"))
-    text = rasterizer.extract_pdf_text(pdf)
+    text = pypdfium2.PdfDocument(pdf)[0].get_textpage().get_text_bounded()
     assert "Set the torque to 54 N·m." in text and "45" not in text
 
 

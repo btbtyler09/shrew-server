@@ -12,8 +12,8 @@ from app import page_store
 from app.models import PipelineConfig
 from app.progress import ProgressReporter
 from app.server import _build_response
-from app.structured_pipeline import run_structured_pipeline
-from tests.test_missing_text import BODY, _pdf, _reply, production_contract  # noqa: F401
+from app.structured_pipeline import NoTextError, run_structured_pipeline
+from tests.test_empty_answers import BODY, _pdf, _reply, production_contract  # noqa: F401
 
 
 @pytest.fixture
@@ -117,7 +117,8 @@ def test_a_page_that_failed_is_not_kept(tmp_path, store):
     class Bad(Model):
         def chat_completion(self, *args, **kwargs):
             return answer("no answer")
-    convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, Bad())
+    with pytest.raises(NoTextError):
+        convert(_pdf(tmp_path / "a.pdf", [BODY]), tmp_path, Bad())
     assert not list(store.glob("*.json"))
 
 

@@ -5,7 +5,7 @@ import zipfile
 import pytest
 
 from app import ooxml, rasterizer
-from tests.test_missing_text import BODY, Client, _convert, _pdf, _reply, production_contract  # noqa: F401
+from tests.test_empty_answers import BODY, Client, _convert, _pdf, _reply, production_contract  # noqa: F401
 
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"

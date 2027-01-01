@@ -6,9 +6,9 @@ from PIL import Image
 
 from app import drawing_page
 from tests.form_files import form
-from tests.test_missing_text import Client, _convert, _reply
+from tests.test_empty_answers import Client, _convert, _reply
 from tests.test_same_picture_once import links
-from tests.test_set_boxes import words
+from tests.test_empty_answers import words
 
 SHEET, LETTER, TABLOID = (2592, 1728), (612, 792), (792, 1224)
 VIEW = {"figure_id": "f1", "page": 1, "bbox": [[100, 100], [400, 100], [400, 500], [100, 500]], "caption": "SECTION A", "description": "A section of the weir.", "crop_path": "x.png"}
@@ -72,13 +72,6 @@ def test_the_drawing_number_stands_in_for_the_sheet_number():
 @pytest.mark.parametrize("line", ["PROJECT TRAFFIC CONTROL PLAN", "Project Manager: A. Person", "Project Coordinator AB"])
 def test_a_word_that_is_no_label_gives_no_project(line):
     assert "Project" not in named(text("# PLAN", line))[1]
-
-
-def test_labels_without_values_do_not_take_the_next_line():
-    """The file's own text can have all labels first and the values far below."""
-    page = text("# SITE PLAN", "## From the file's own text: left out by the conversion", "Title", "12 Main Street", "Client", "Baton")
-    chunks = [{"title": "From the file's own text: left out by the conversion"}]
-    assert named(page, chunks=chunks) == (None, "SECTION A. SECTION B")
 
 
 def test_a_page_without_pictures_names_its_headings():

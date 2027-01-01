@@ -18,7 +18,7 @@ import app.structured_pipeline as sp
 import app.text_extract as tx
 import app.word_text as word_text
 from app.models import PipelineConfig
-from tests.test_missing_text import _pdf, _reply  # noqa: F401
+from tests.test_empty_answers import _pdf, _reply  # noqa: F401
 from tests.test_server_structured import api_client  # noqa: F401
 
 
@@ -231,7 +231,6 @@ def _stream_answer(reply):
 @pytest.mark.parametrize("mode", ["structured", "raw"])
 @pytest.mark.parametrize("kind", ["mail", "pdf"])
 def test_stream_final_result_has_the_same_loss_fields(api_client, monkeypatch, tmp_path, mode, kind):
-    monkeypatch.setenv("SHREW_MISSING_TEXT", "0")
     monkeypatch.setenv("SHREW_DOC_SUMMARY_MODE", "off")
     monkeypatch.setattr(server_module._config, "vlm_concurrency", 1)
     if kind == "mail":

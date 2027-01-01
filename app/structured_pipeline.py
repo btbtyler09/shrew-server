@@ -32,7 +32,6 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import replace
 
 from PIL import Image
 from urllib3.exceptions import NewConnectionError
@@ -42,8 +41,8 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, coverage, drawing_page, exact_text, last_look, lookalike, ooxml, page_pictures, page_store, second_look, sent_name, set_boxes, table_place, titles, undrawn, word_text
-from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head
+from . import cell_pages, drawing_page, exact_text, ooxml, page_pictures, page_store, second_look, sent_name, word_text
+from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head, words
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
 from .pipeline import CancelledException
@@ -161,9 +160,6 @@ def _page_result(page_no: int, res: dict, bucket: str | None = None) -> dict:
         "source": res.get("source", "model"),
         # The model's failure on a "file_text" page.
         "model_status": res.get("model_status"),
-        # Set by the check against the file's own text (_check_missing_text).
-        "asked_again": False,
-        "incomplete": False,
     }
 
 
@@ -628,10 +624,10 @@ def _beyond_caption(text: str | None, caption: str | None) -> str:
     text, caption = text or "", caption or ""
     same = re.search(r"\s+".join(map(re.escape, caption.split())), text, re.I) if caption.split() else None
     rest = "\n\n".join(p for p in (text[:same.start()].strip(), text[same.end():].strip()) if p) if same else text.strip()
-    found = coverage.words(rest)
+    found = words(rest)
     if same:
         return rest if found else ""
-    return rest if set(found) - set(coverage.words(caption)) else ""
+    return rest if set(found) - set(words(caption)) else ""
 
 
 def _figure_placements(doc: dict) -> tuple[dict, set]:
@@ -703,7 +699,7 @@ def synthesize_markdown(doc: dict) -> str:
     pipeline's output shape). Within each page: its chunks as headed sections
     (verbatim — this is the retrieval-eval'd surface), then its tables (html
     verbatim, below the caption if no chunk of the page has it; between the
-    chunks when the file proves the place, see table_place), then a ``![caption](img:index)`` reference per figure.
+    chunks), then a ``![caption](img:index)`` reference per figure.
 
     When a figure's caption already appears as a chunk on the page, the image
     ref drops the redundant caption (``![](img:N)``) rather than printing it a
@@ -722,7 +718,7 @@ def synthesize_markdown(doc: dict) -> str:
     blocks = []
     for page in doc["pages"]:
         p = page["page"]
-        parts, text_at = [], set()      # text_at: the parts that are text of the page
+        parts = []
         for chunk in chunks_by_page.get(p, []):
             if chunk["chunk_id"] in placements:
                 # This chunk is a figure's caption echoed in reading order.
@@ -731,13 +727,12 @@ def synthesize_markdown(doc: dict) -> str:
                 # repeated; a heading of its own and other text stay.
                 fig, caption = placements[chunk["chunk_id"]]
                 title = chunk.get("title") or ""
-                there = _CAPTION_LABELS.union(coverage.words(caption))
-                own = [w for w in coverage.words(title) if w not in there]
+                there = _CAPTION_LABELS.union(words(caption))
+                own = [w for w in words(title) if w not in there]
                 if len(own) > 1 or own and not any(w.startswith(own[0]) for w in there):    # a cut title ends in half a word
                     parts.append(f"## {title}")
                 parts.append(f"![{caption}](img:{fig_index[fig['figure_id']]})")
                 if rest := _beyond_caption(chunk.get("content"), caption):
-                    text_at.add(len(parts))
                     parts.append(rest)
                 continue
             title = chunk.get("title")
@@ -745,17 +740,13 @@ def synthesize_markdown(doc: dict) -> str:
                 parts.append(f"## {title}")
             content = chunk.get("content") or ""
             if content:
-                text_at.add(len(parts))
                 parts.append(content)
-        shown = f" {' '.join(coverage.words(' '.join(parts)))} "
+        shown = f" {' '.join(words(' '.join(parts)))} "
         # The text of a text file has its tables already.
-        tables = []
         for t in [] if p in doc.get("exact_pages", ()) else tables_by_page.get(p, []):
             caption = (t.get("caption") or "").strip()
-            has_caption = not caption or f" {' '.join(coverage.words(caption))} " in shown
-            tables.append((t["html"] if has_caption else f"{caption}\n\n{t['html']}",
-                           t.get("between") if len(t.get("pages") or [p]) == 1 else None))
-        parts = table_place.put([(part, i in text_at) for i, part in enumerate(parts)], tables)
+            has_caption = not caption or f" {' '.join(words(caption))} " in shown
+            parts.append(t["html"] if has_caption else f"{caption}\n\n{t['html']}")
         for f in figures_by_page.get(p, []):
             parts += _picture_lines(f, fig_index[f["figure_id"]], placed)
         parts += [page_pictures.line_of_not_made(f) for f in doc.get("not_made", ()) if f["page"] == p]
@@ -917,7 +908,7 @@ def attempt_counts(page_results: list[dict]) -> dict:
 _PAGE_FIELDS = ("page", "ok", "status", "bucket", "rescued_by", "model_calls",
                 "repetition_abort", "degenerate", "json_close", "schema_coerced",
                 "seconds", "error", "trail", "near_blank", "orientation",
-                "source", "model_status", "asked_again", "incomplete")
+                "source", "model_status")
 
 
 def page_telemetry(page_results: list[dict]) -> list[dict]:
@@ -935,7 +926,7 @@ def page_telemetry(page_results: list[dict]) -> list[dict]:
 
 def fallback_page_numbers(page_results: list[dict]) -> list[int]:
     return [pr["page"] for pr in page_results
-            if pr.get("status") in ("fallback_ok", "file_text") or pr.get("incomplete")]
+            if pr.get("status") in ("fallback_ok", "file_text")]
 
 
 def gate_metrics(page_results: list[dict]) -> dict:
@@ -1405,36 +1396,19 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         trace.phase("transcribe_done")
 
         # Collect in ascending page order regardless of completion order.
-        # A page without a picture goes nowhere near the model; it can still get the file's own text.
+        # A page without a picture goes nowhere near the model.
         page_results_map.update({note["page"]: _page_result(note["page"], {
             "ok": False, "data": None, "status": "failed", "error": note["note"], "attempts": 0, "not_drawn": True})
             for note in page_notes if note["dpi"] is None})
         page_results = [page_results_map[pno] for pno in sorted(page_results_map)]
         hires_images = {n: str(hires) for n, (disp, hires) in page_images.items()}
 
-    # Before pages are joined: is all text of the file in the page that has it?
-    trace.phase("missing_text")
-    _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hires_images)
-    other_seed = replace(decode, try1_temp=decode.try1_temp or 0.4,
-                         seed_policy=decode.seed_policy + 1 if isinstance(decode.seed_policy, int)
-                         else "random" if decode.seed_policy == "random" else _SECOND_ASK_SEED)
-    blocks = {pr["page"]: pr["block"] for pr in page_results if pr.get("block")}
-    ask_again = None
-    if blocks:
-        def ask_again(page_no):
-            return _process_one_text_page(page_no, blocks[page_no], client, other_seed, doc_id, kept)
-    elif hires_images:
-        def ask_again(page_no):
-            return _process_one_page(page_no, hires_images[page_no], config, output_dir, client,
-                                     input_class, fallback_client, other_seed, doc_id, kept)
-    missing_text_report, added_chunks = _check_missing_text(
-        page_results, file_path, output_dir, input_class, ask_again, config.vlm_concurrency)
-    if not added_chunks:
-        _stop_without_content(page_results, hires_images)
+    _stop_on_empty_answers(page_results, hires_images)
+    _stop_without_content(page_results, hires_images)
     if page_notes and not any(pr["ok"] for pr in page_results) and all(pr.get("not_drawn") for pr in page_results):
         raise Refusal(" ".join(["The document was not converted.", *(note["note"] for note in page_notes[:3])]), "not_readable")
     without_text = _not_readable(page_results)
-    added_chunks += [{"chunk_id": f"p{note['page']}_not_drawn", "pages": [note["page"]], "page": note["page"], "title": None,
+    added_chunks = [{"chunk_id": f"p{note['page']}_not_drawn", "pages": [note["page"]], "page": note["page"], "title": None,
                       "content": f"[{note['note']}]", "keywords": [], "section_type": "other"}
                      for note in page_notes if note["page"] in without_text]
     exact = input_class in TEXT_CLASSES and input_class not in CELL_CLASSES
@@ -1491,8 +1465,6 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     if is_v05(decode.contract) and decode.heading_fix and model_text:
         trace.phase("heading_fix")
         heading_fix_report = v05_tools.heading_fix(doc, client, decode=decode)
-    lost_in_document, last_chunks = _last_look(page_results, doc, figure_check_report)
-    added_chunks = [*added_chunks, *last_chunks]
 
     if spreadsheet_media:
         # Embedded workbook pictures ride the figures list so the response
@@ -1511,12 +1483,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
             "crop_path": m["path"],
         } for i, m in enumerate(spreadsheet_media, start=1))
 
-    # Fidelity cross-check BEFORE rendering: evidence-backed identifier
-    # corrections must land in the doc record so markdown/structured.json
-    # ship the corrected spellings.
-    trace.phase("fidelity")
     for chunk in added_chunks:
-        chunk["title_source"] = titles.ADDED
         _insert_chunk(doc["chunks"], chunk)
     for cut in cuts:
         if cut["what"] == "pages" and page_results:
@@ -1524,22 +1491,19 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
             _insert_chunk(doc["chunks"], {
                 "chunk_id": f"p{first}_pages", "pages": [first], "page": first, "title": None,
                 "content": f"Only the first {cut['kept']} of {cut['total']} pages of this file are in this answer.",
-                "keywords": [], "section_type": "other", "title_source": None})
+                "keywords": [], "section_type": "other"})
         if cut["what"] == "images" and page_results:
             first = min(pr["page"] for pr in page_results)
             _insert_chunk(doc["chunks"], {
                 "chunk_id": f"p{first}_pictures", "pages": [first], "page": first, "title": None,
                 "content": f"Only {cut['kept']} of {cut['total']} pictures of this workbook are in this answer.",
                 "keywords": [], "section_type": "other"})
-    fidelity_report = _fidelity_check(
-        doc, file_path, output_dir, input_class, sorted({pr["page"] for pr in page_results} - {*_not_readable(page_results)}))
     hidden_slides: list[int] = []
     if input_class == "office":
         notes, notes_cut, hidden_slides = _speaker_notes(file_path, output_dir, page_results)
         remarks, remarks_cut = _changes_and_comments(file_path, output_dir, page_results)
         notes, cuts = [*notes, *remarks], [*cuts, *notes_cut, *remarks_cut]
         for chunk in notes:
-            chunk["title_source"] = titles.ADDED
             _insert_chunk(doc["chunks"], chunk)
 
     # Fail fast on an assembly defect (e.g. a figure with no figure_id) with a
@@ -1606,10 +1570,6 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         },
     }
 
-    if missing_text_report is not None:
-        processing_log.update(missing_text_report)
-    if lost_in_document:
-        processing_log["lost_in_document"] = lost_in_document[:_MISSING_TEXT_MAX]
     if not_made:
         processing_log["pictures_not_made"] = not_made
     if hidden_slides:
@@ -1629,16 +1589,6 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     if latex_wrap_report is not None:
         processing_log["latex_wrap"] = latex_wrap_report
     processing_log["doc_summary"] = doc_summary_report
-    restored = [change for pr in page_results for change in pr.get("restored") or []]
-    processing_log["titles"] = titles.report(doc["chunks"])
-    joined = [change for pr in page_results for change in pr.get("joined") or []]
-    if fidelity_report is not None or restored or joined:
-        processing_log["fidelity"] = {**(fidelity_report or {}), "restored": restored, "joined": joined}
-    if joined:
-        logger.info("fidelity: %d broken word(s) are whole again", len(joined))
-    if restored:
-        logger.warning("fidelity: %d number(s) with a look-alike character have the spelling of the file", len(restored))
-
     earlier = sum(was_there for _, was_there in kept)
     if earlier:
         logger.info("%d of %d pages came from an earlier try", earlier, len(page_results))
@@ -1647,51 +1597,11 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     return PipelineResult(clean_markdown, structured_json, processing_log, kept_pages=[] if lost else [name for name, _ in kept])
 
 
-def _text_layer_pdf(file_path, output_dir, input_class) -> str | None:
-    """The PDF whose text layer belongs to the document, if there is one."""
-    if input_class == "pdf":
-        path = file_path
-    elif input_class == "office":
-        stem = os.path.splitext(os.path.basename(file_path))[0]
-        path = os.path.join(output_dir, f"{stem}.pdf")
-    else:
-        return None
-    return path if os.path.exists(path) else None
-
-
-# Lines in the report; a document with more has a larger problem than lost lines.
-_MISSING_TEXT_MAX = 500
 _MOST_HIDDEN_SLIDES = 500
-# Labels inside figures are no fault: one large drawing has some hundred tags, and a
-# search finds the drawing by them. The answer grows by about the size of the PDF's text.
-_PICTURE_TEXT_MAX, _PICTURE_TEXT_MAX_CHARS = 20_000, 2_000_000
-# With the fixed seed policy a second call would give the same answer again.
-_SECOND_ASK_SEED = 622
-
-
-def _source_lines(page_results, file_path, output_dir, input_class) -> dict[int, dict] | None:
-    """{page: {"scan", "lines"}} from the file itself; None for a picture."""
-    if input_class in TEXT_CLASSES:
-        return {pr["page"]: {"scan": False, "lines": coverage.text_lines(pr["block"])}
-                for pr in page_results if pr.get("block")}
-    pdf = _text_layer_pdf(file_path, output_dir, input_class)
-    if pdf is None:
-        return None
-    pages = rasterizer.extract_pdf_lines(pdf, [pr["page"] for pr in page_results if not pr.get("not_drawn")])
-    for page in (pr["page"] for pr in page_results if pr.get("not_drawn")):
-        try:
-            pages.update(rasterizer.extract_pdf_lines(pdf, [page]))
-        except RuntimeError as e:       # its content alone can need all the memory
-            logger.warning("page %d: its own text cannot be read: %s", page, str(e).splitlines()[0])
-    pages = dict(sorted(pages.items()))
-    coverage.single_margin_lines({n: p["lines"] for n, p in pages.items()})
-    return pages
-
-
-def _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hires_images) -> None:
+def _stop_on_empty_answers(page_results, hires_images) -> None:
     """Raise ModelEmptyAnswersError when the model gave an empty answer for every
     page with text or ink, and there are two or more of them. One page is not
-    enough to say so; it keeps its own text and is named in the answer."""
+    enough to say so; it is named in the answer."""
     def is_empty(pr):
         return (pr.get("model_status") or pr["status"]) == "empty_completion"
 
@@ -1699,14 +1609,9 @@ def _stop_on_empty_answers(page_results, file_path, output_dir, input_class, hir
     empty = [pr for pr in asked if is_empty(pr)]
     if len(empty) < 2:
         return
-    try:
-        source = _source_lines(page_results, file_path, output_dir, input_class) or {}
-    except Exception as e:  # noqa: BLE001 - then the ink of the page decides
-        logger.warning("empty answers: the file's own text cannot be read: %s", type(e).__name__)
-        source = {}
 
     def has_content(pr):
-        if any(line["kind"] in ("body", "once") for line in (source.get(pr["page"]) or {}).get("lines", [])):
+        if (pr.get("block") or "").strip():
             return True
         ink = _blank_page_ink((hires_images or {}).get(pr["page"]))
         return ink is not None and ink >= BLANK_INK_MAX
@@ -1731,7 +1636,8 @@ def _stop_without_content(page_results, hires_images) -> None:
         raise ModelBackendDownError(f"There is no answer from the model server for any page. {TRY_AGAIN}")
     if not hires_images or not page_results:
         return
-    if any(pr["ok"] and (coverage.page_text(pr["data"]).strip() or pr["data"].get("figures")) for pr in page_results):
+    if any(pr["ok"] and (pr["data"].get("tables") or pr["data"].get("figures") or any(
+            (c.get("title") or c.get("content") or "").strip() for c in pr["data"].get("semantic_chunks") or [])) for pr in page_results):
         return
     inks = [_blank_page_ink(hires_images.get(pr["page"])) for pr in page_results]
     with_ink = sum(ink is not None and ink >= BLANK_INK_MAX for ink in inks)
@@ -1751,290 +1657,9 @@ def _stop_without_content(page_results, hires_images) -> None:
                       f"(page status: {', '.join(kinds)}). Convert the document again.")
 
 
-def _compare(page: dict, data: dict) -> coverage.PageCheck:
-    try:
-        return coverage.check_page(page["lines"], data, picture=page.get("picture", False))
-    except Exception as e:  # noqa: BLE001 - a check must never cost the document
-        logger.warning("missing text check: a page cannot be compared: %s", type(e).__name__)
-        return coverage.PageCheck()
-
-
-def _restore_numbers(pr: dict, data: dict, source: dict[int, dict], file_tokens: set[str]) -> None:
-    """Office files: numbers with a look-alike character get the spelling of the file (see lookalike)."""
-    try:
-        pr["restored"] = [{"page": pr["page"], **change}
-                          for change in lookalike.restore(source[pr["page"]]["lines"], data, file_tokens)]
-    except Exception as e:  # noqa: BLE001 - a correction must never cost the document
-        logger.warning("numbers are not compared with the file: %s", type(e).__name__)
-
-
-def _correct_page(pr: dict, data: dict, source: dict[int, dict], file_tokens: set[str], input_class: str) -> None:
-    if input_class == "office":
-        _restore_numbers(pr, data, source, file_tokens)
-    try:                                    # "Odaly s" is "Odalys" in the text of the page
-        pr["joined"] = [{"page": pr["page"], **change}
-                        for change in lookalike.join_broken_words(source[pr["page"]]["lines"], data, file_tokens)]
-    except Exception as e:  # noqa: BLE001 - a correction must never cost the document
-        logger.warning("broken words are not looked for: %s", type(e).__name__)
-
-
-def _use_own_text(pr: dict, text: str) -> None:
-    """A page that the model failed on gets the text of the file."""
-    pr.update(ok=True, status="file_text", source="file_text", model_status=pr["status"],
-              data=cell_pages.text_page(text), page_image=True)
-
-
-def _boxes_without_mark(page_results, source: dict[int, dict], add: bool = False) -> list[dict]:
-    """The set check boxes and radio buttons of a form whose state is not in the answer. With ``add``, the mark goes
-    into the text when the page shows it and its place is without doubt. The others are named."""
-    out = []
-    for pr in page_results:
-        boxes = (source.get(pr["page"]) or {}).get("boxes")
-        if not pr["ok"] or not boxes:
-            continue
-        try:
-            found = set_boxes.lost(boxes, coverage.page_text(pr["data"]))
-        except Exception as e:  # noqa: BLE001 - a check must never cost the document
-            logger.warning("check boxes: a page cannot be compared: %s", type(e).__name__)
-            continue
-        lines = [line["text"] for line in source[pr["page"]].get("lines") or [] if line["kind"] != "hidden"]
-        for box in found:
-            added = add and "write" in box and set_boxes.write(pr["data"], lines, *box["write"])
-            out.append({"page": pr["page"], "text": box["text"], "added": added,
-                        **({"numbers": box["numbers"]} if "numbers" in box and not added else {})})
-    return out
-
-
-def _still_short(page: dict, data: dict, added: list[dict]) -> bool:
-    """With the added lines too, the page has less than half of the file's text. A check that fails proves nothing: True."""
-    check = _compare(page, {**data, "semantic_chunks": [*(data.get("semantic_chunks") or []), *added]})
-    return check.incomplete or not check.usable
-
-
-def _joined_tags(pr: dict, source: dict[int, dict], labels: list[str]) -> list[str]:
-    """Tags from the circles of a drawing that are not in the answer in one piece."""
-    page = source.get(pr["page"]) or {}
-    if page.get("scan") or not page.get("tags"):
-        return []
-    text = "\n".join([coverage.page_text(pr.get("data") or {}), *labels])
-    return [tag for tag in page["tags"] if not re.search(rf"(?<!\w){tag.replace('-', '[- ]?')}(?!\w)", text)]
-
-
-def _first_labels(labels: list[dict]) -> list[dict]:
-    room, kept = _PICTURE_TEXT_MAX_CHARS, []
-    for label in labels[:_PICTURE_TEXT_MAX]:
-        room -= len(label["text"])
-        if room < 0:
-            break
-        kept.append(label)
-    return kept
-
-
-def _outside_page_text(source: dict[int, dict]) -> dict:
-    """The status fields for text that the file holds outside of the visible page. It never goes into the answer's text."""
-    found = {n: page["outside"] for n, page in sorted(source.items()) if page.get("outside")}
-    return {
-        "outside_page_text": [{"page": n, **entry} for n, outside in found.items() for entry in outside["texts"]][:rasterizer.OUTSIDE_LINES],
-        "outside_page_text_lines": sum(outside["count"] for outside in found.values()),
-    } if found else {}
-
-
-def _check_missing_text(page_results, file_path, output_dir, input_class,
-                        ask_again=None, concurrency=1) -> tuple[dict | None, list[dict]]:
-    """Compare each page with the file's own text, before pages are joined.
-
-    - A page that has less than half of the text is asked for once more
-      (``ask_again``), and the better answer is used. When it is still incomplete,
-      it is named with the fallback pages. ``incomplete_pages`` names it only when
-      it has less than half of the text after the lines are added, too.
-    - A failed page of a PDF with good text gets that text, but not when a picture
-      covers the page: a stamp on a scan must not stand for the page.
-    - A block of a text file that stays incomplete gets the text of the file.
-    - The other blocks of a text file need no line: their text is cut from the file
-      afterwards (exact_text).
-    - A line that is surely missing goes on the returned list of chunks, for the
-      end of its page. Other lines are only reported.
-
-    Page results are changed in place. Returns (report, chunks); the report is
-    None when the file has no text of its own to compare. Never fails a
-    conversion. SHREW_MISSING_TEXT=0 turns the check off, "report" adds nothing.
-    """
-    mode = os.environ.get("SHREW_MISSING_TEXT", "add").strip().lower()
-    if mode in ("0", "off", "false"):
-        return None, []
-    add = mode != "report"
-    is_text = input_class in TEXT_CLASSES
-    try:
-        source = _source_lines(page_results, file_path, output_dir, input_class)
-    except Exception as e:  # noqa: BLE001 - a check must never cost the document
-        logger.warning("missing text check: the file's own text cannot be read: %s", type(e).__name__)
-        source = {}
-    if source is None:
-        return None, []
-
-    may_correct = os.environ.get("SHREW_FIDELITY", "1") != "0" and os.environ.get("SHREW_FIDELITY_CORRECT", "1") != "0"
-    file_tokens = {t for page in source.values() for line in page["lines"] for t, _, _ in lookalike.tokens(line["text"])
-                   } if may_correct else set()
-
-    checks: dict[int, coverage.PageCheck] = {}
-    asked = [pr for pr in page_results if not pr.get("not_drawn")]
-    outage = bool(asked) and all(pr["status"] == "transport_error" for pr in asked)
-    for pr in page_results:
-        page = source.get(pr["page"]) or {"scan": True, "lines": []}
-        if pr["ok"] and pr["source"] == "model":
-            if may_correct and not page["scan"]:
-                _correct_page(pr, pr["data"], source, file_tokens, input_class)
-            checks[pr["page"]] = coverage.PageCheck() if page["scan"] else _compare(page, pr["data"])
-        elif not pr["ok"] and add and not is_text and not outage and not (page["scan"] or page["picture"]):
-            text = coverage.own_text(page["lines"])
-            if coverage.is_sound(text):
-                _use_own_text(pr, text)
-
-    again = [pr for pr in page_results if pr["page"] in checks and checks[pr["page"]].incomplete]
-    if again and ask_again is not None:
-        def ask(pr):
-            try:
-                return ask_again(pr["page"])
-            except Exception as e:  # noqa: BLE001 - the first answer stays
-                logger.warning("missing text check: page %d, second call: %s", pr["page"], type(e).__name__)
-                return {"ok": False}
-
-        with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
-            for pr, new in zip(again, pool.map(ask, again)):
-                calls = (pr.get("model_calls") or 0) + (new.get("model_calls") or 0)
-                if new["ok"]:
-                    if may_correct:
-                        new["page"] = pr["page"]
-                        _correct_page(new, new["data"], source, file_tokens, input_class)
-                    check = _compare(source[pr["page"]], new["data"])
-                    if check.usable and check.lost < checks[pr["page"]].lost:
-                        pr.update(new)
-                        checks[pr["page"]] = check
-                pr.update(asked_again=True, model_calls=calls)
-
-    for pr in page_results:
-        if pr["page"] in checks:
-            page = source.get(pr["page"]) or {"scan": True, "lines": []}
-            try:
-                titles.mark(pr["data"], page["lines"], not (page["scan"] or page.get("picture")))
-            except Exception as e:  # noqa: BLE001 - then the titles count as not checked
-                logger.warning("the titles of page %d are not checked: %s", pr["page"], type(e).__name__)
-            try:
-                table_place.mark(pr["data"], page["lines"])
-            except Exception as e:  # noqa: BLE001 - then the tables stand at the end of the page
-                logger.warning("the place of the tables of page %d is not known: %s", pr["page"], type(e).__name__)
-
-    missing: list[dict] = []
-    labels: list[dict] = []
-    for pr in page_results:
-        n = pr["page"]
-        found = checks[n].labels if n in checks else []
-        labels += [{"page": n, "text": text} for text in [*found, *_joined_tags(pr, source, found)]]
-    chunks: list[dict] = []
-    short: list[int] = []
-    for pr in page_results:
-        n, check = pr["page"], checks.get(pr["page"])
-        if check is None:
-            continue
-        pr["incomplete"] = check.incomplete
-        if check.incomplete and is_text and add:
-            # The block is exact and in order: better than a short answer with lines after it.
-            pr.update(status="file_text", source="file_text", model_status="incomplete",
-                      data=cell_pages.text_page(pr["block"]))
-            if _still_short(source[n], pr["data"], []):
-                short.append(n)
-            continue
-        if is_text:
-            if check.incomplete:
-                short.append(n)
-            continue                        # its text comes from the file (exact_text): nothing is missing
-        sure = [line["text"] for line in check.lines if line["sure"]] if add else []
-        if sure:
-            chunks.append({"chunk_id": f"p{n}_added", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
-                           "content": "\n\n".join(sure), "keywords": [], "section_type": "other"})
-        if check.incomplete and _still_short(source[n], pr["data"], chunks[-1:] if sure else []):
-            short.append(n)
-        missing += [{"page": n, "text": line["text"], "added": add and line["sure"],
-                     **({"numbers": line["numbers"]} if line.get("numbers") else {})} for line in check.lines]
-    missing = sorted([*missing, *_boxes_without_mark(page_results, source, add)], key=lambda line: line["page"])
-    letters_report = {}
-    lost = _undrawn_letters(page_results, file_path, output_dir) if input_class == "office" else []
-    if lost:
-        by_page: dict[int, list[str]] = {}
-        for paragraph in lost:
-            by_page.setdefault(paragraph["page"], []).append(paragraph["text"])
-        if add:
-            chunks += [{"chunk_id": f"p{n}_letters", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
-                        "content": "\n\n".join(texts), "keywords": [], "section_type": "other"} for n, texts in by_page.items()]
-        scripts = sorted({undrawn.script(c) for paragraph in lost for c in paragraph["letters"]})
-        letters_report = {"letters_without_font": {"paragraphs": len(lost), "pages": sorted(by_page), "scripts": scripts}}
-        logger.warning("no font for some letters (%s) in %d paragraph(s) of the file", ", ".join(scripts), len(lost))
-    if missing:
-        logger.warning("missing text: the model left out %d line(s) on %d page(s); %d added",
-                       len(missing), len({m["page"] for m in missing}), sum(m["added"] for m in missing))
-    # A slide has its own page. In a text document, the page is that of the text before the paragraph.
-    on_slide = os.path.splitext(file_path)[1].lower() in rasterizer.SLIDE_EXTENSIONS
-    missing += [{"page": p["page"], "text": p["text"], "added": add, **({} if on_slide else {"page_estimated": True})}
-                for p in lost]
-    no_points = [n for n, c in checks.items() if not c.numbers_compared]
-    return {
-        **letters_report,
-        **(_outside_page_text(source) if input_class == "pdf" else {}),
-        **({"numbers_not_compared_pages": no_points} if no_points else {}),
-        "missing_text": missing[:_MISSING_TEXT_MAX],
-        "missing_text_lines": len(missing),
-        "picture_text": _first_labels(labels),
-        "picture_text_lines": len(labels),
-        "incomplete_pages": short,
-        "not_compared_pages": [n for n, c in checks.items() if not c.usable or (source.get(n) or {}).get("covered")],
-    }, chunks
-
-
-def _last_look(page_results, doc, figure_check_report) -> tuple[list[dict], list[dict]]:
-    """(text of the pages that the finished document does not have, chunks with it)."""
-    mode = os.environ.get("SHREW_MISSING_TEXT", "add").strip().lower()
-    if mode in ("0", "off", "false"):
-        return [], []
-    try:
-        dropped = [f.get("caption") for f in (figure_check_report or {}).get("dropped") or []]
-        lost = last_look.lost(page_results, doc, dropped)
-    except Exception as e:  # noqa: BLE001 - a check must never cost the document
-        logger.warning("last look: the document cannot be compared with its pages: %s", type(e).__name__)
-        return [], []
-    if not lost:
-        return [], []
-    by_page: dict[int, list[str]] = {}
-    for piece in lost:
-        if piece.get("sure", True):
-            by_page.setdefault(piece["page"], []).append(piece["text"])
-    logger.warning("last look: %d piece(s) of text on %d page(s) were not in the finished document", len(lost), len({p["page"] for p in lost}))
-    add = mode != "report"
-    chunks = [{"chunk_id": f"p{n}_last", "pages": [n], "page": n, "title": coverage.ADDED_TITLE,
-               "content": "\n\n".join(texts), "keywords": [], "section_type": "other"} for n, texts in by_page.items()] if add else []
-    return [{"page": p["page"], "text": p["text"], "added": add and p.get("sure", True)} for p in lost], chunks
-
-
 def _not_readable(page_results) -> list[int]:
     """Pages that were not drawn and whose text was not read. No other step opens them."""
     return [pr["page"] for pr in page_results if pr.get("not_drawn") and not pr["ok"]]
-
-
-def _undrawn_letters(page_results, file_path, output_dir) -> list[dict]:
-    """The paragraphs of an Office file with letters that no font of the image has (see undrawn)."""
-    pdf = _text_layer_pdf(file_path, output_dir, "office")
-    if pdf is None:
-        return []
-    try:
-        source = rasterizer.printed_file(file_path, output_dir)
-        check_workbook_zip_size(source)
-        pages = dict(enumerate(rasterizer.extract_pdf_pages(pdf, _not_readable(page_results)), start=1))
-        # A letter that the model read is on the picture, also when the text of the PDF lacks it.
-        read = "\n".join(coverage.page_text(pr["data"]) for pr in page_results if pr["ok"])
-        asked = {pr["page"] for pr in page_results}
-        return [p for p in undrawn.find(source, "\n".join([*pages.values(), read]), pages) if p["page"] in asked]
-    except Exception as e:  # noqa: BLE001 - a check must never cost the document
-        logger.warning("letters without a font: the file cannot be compared: %s", type(e).__name__)
-        return []
 
 
 def _speaker_notes(file_path, output_dir, page_results) -> tuple[list[dict], list[dict], list[int]]:
@@ -2100,31 +1725,3 @@ def _insert_chunk(chunks: list[dict], chunk: dict) -> None:
     chunks.insert(at, chunk)
 
 
-def _fidelity_check(doc, file_path, output_dir, input_class, only=None) -> dict | None:
-    """Cross-check model output against the source's deterministic text layer,
-    and apply evidence-backed identifier corrections to the doc in place.
-
-    Available for born-digital PDFs and office docs (the LibreOffice PDF that
-    prepare_pages produced carries a text layer; it sits in output_dir).
-    Scanned PDFs and image uploads have no deterministic source → None, and
-    the response carries no fidelity key: "unavailable", never "all clear".
-    Best-effort — a failure here must never fail a conversion. Corrections
-    (unique-match identifiers only — see fidelity.apply_corrections) are
-    recorded per flag; SHREW_FIDELITY_CORRECT=0 keeps flags but rewrites
-    nothing; SHREW_FIDELITY=0 disables the whole layer.
-    """
-    if os.environ.get("SHREW_FIDELITY", "1") == "0":
-        return None
-    src_pdf = _text_layer_pdf(file_path, output_dir, input_class)
-    if src_pdf is None:
-        return None
-    try:
-        from .fidelity import apply_corrections, check_document
-        source_text = rasterizer.extract_pdf_text(src_pdf, only)
-        report = check_document(doc, source_text)
-        if report is not None:
-            report["corrected"] = apply_corrections(doc, report)
-        return report
-    except Exception as e:  # noqa: BLE001 — advisory layer, never fatal
-        logger.warning(f"fidelity check skipped: {e}")
-        return {"not_compared": "The text of this document was not compared with the text of its file: the comparison failed."}

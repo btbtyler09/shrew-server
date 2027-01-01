@@ -23,7 +23,7 @@ from tests.test_lost_pages import (  # noqa: F401
     _result,
     _use_model,
 )
-from tests.test_missing_text import _pdf, production_contract  # noqa: F401
+from tests.test_empty_answers import _pdf, production_contract  # noqa: F401
 from tests.test_page_store import server, store  # noqa: F401
 
 

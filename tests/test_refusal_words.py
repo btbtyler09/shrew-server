@@ -231,7 +231,6 @@ def test_pages_beyond_the_end_still_return_the_real_pages(api_client, monkeypatc
         }, "B1")
 
     monkeypatch.setattr(structured, "_process_one_page", page)
-    monkeypatch.setenv("SHREW_MISSING_TEXT", "off")
     monkeypatch.setenv("SHREW_DOC_SUMMARY_MODE", "off")
     code, answer = _send(api_client, route, "doc.pdf",
                          _pdf(list(labels.values())), {"pages": "1-31", "high_dpi": "50"})

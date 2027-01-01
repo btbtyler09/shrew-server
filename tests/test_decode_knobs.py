@@ -449,15 +449,13 @@ def test_convert_response_carries_the_decode_block():
     log = {"total_pages": 1, "total_figures": 0, "total_time_seconds": 1.0, "modality": "image",
            "gates": {"pages": 1}, "failed_pages": 0, "decode": decode,
            "table_stitch": {"attempted": 0, "model_refined": 0},
-           "doc_summary": {"status": "ok", "chars": 10},
-           "fidelity": {"flagged": [{"token": "x"}] * 3}}
+           "doc_summary": {"status": "ok", "chars": 10}}
     r = PipelineResult(clean_markdown="m", structured_json={}, processing_log=log)
     out = _build_response(r, False)["processing_log"]
     assert set(out["decode"]) == {"try1_temperature", "try2_temperature", "seed_policy", "try1_pp",
                                   "retry_pp", "try2_enforce", "rescued_by", "attempts", "model_calls"}
     assert out["decode"] == decode
     assert out["table_stitch"] == log["table_stitch"] and out["doc_summary"] == log["doc_summary"]
-    assert out["fidelity"] == log["fidelity"]                    # at most 100 entries, see fidelity.MAX_FLAGS
     json.dumps(out)
 
 

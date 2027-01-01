@@ -5,6 +5,7 @@ import shutil
 import zipfile
 
 import openpyxl
+import pypdfium2
 import pytest
 
 from app import rasterizer, sent_name, spreadsheet_extract, text_extract
@@ -138,8 +139,8 @@ def test_the_names_in_an_old_workbook(tmp_path, upload, monkeypatch):
 @pytest.mark.skipif(not (shutil.which("libreoffice") or shutil.which("soffice")), reason="needs LibreOffice")
 def test_with_libreoffice(tmp_path, upload):
     pdf = rasterizer.convert_office_to_pdf(_docx(upload(".docx", "other.docx"), "<w:r><w:t>Name:</w:t></w:r>" + _field("FILENAME \\p")), str(tmp_path))
-    page, = rasterizer.extract_pdf_lines(pdf, [1]).values()
-    assert STORED in json.dumps(page) and "shrew_up" not in json.dumps(page)
+    text = pypdfium2.PdfDocument(pdf)[0].get_textpage().get_text_bounded()
+    assert STORED in text and "shrew_up" not in text
 
 
 @pytest.mark.parametrize("data", [b"<w:instrText " * 80000, b"<w:instrText>" + b"a " * 500000, b'<w:fldSimple w:instr="' * 50000,

@@ -13,8 +13,8 @@ from app.assembly import assemble_document
 from app.page_pictures import same_picture_once
 from app.structured_pipeline import _validate_document, build_structured_json, synthesize_markdown
 from tests.form_files import form
-from tests.test_missing_text import Client, _convert, _reply
-from tests.test_set_boxes import words
+from tests.test_empty_answers import Client, _convert, _reply
+from tests.test_empty_answers import words
 
 SHEET = [[100.0, 100.0], [900.0, 100.0], [900.0, 800.0], [100.0, 800.0]]
 DETAIL = [[100.0, 820.0], [500.0, 820.0], [500.0, 990.0], [100.0, 990.0]]

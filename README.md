@@ -441,7 +441,6 @@ Configure in `docker/.env` or pass with `-e`:
 | `SHREW_CONTRACT` | Model contract: `v0.6`, `v0.5` or `v0.4` (the model's release line; `r09` = `v0.6`). Also a per-request form field `contract` — see "Model contracts" | `v0.6` |
 | `SHREW_CONTRACT_ALIASES` | Extra names accepted for a contract, for example `old=v0.4,new=v0.5` (for older tooling) | — |
 | `SHREW_FIGURE_CHECK` | v0.5: ask the model whether each figure crop is a real figure or a page artifact, and drop artifacts | `1` |
-| `SHREW_MISSING_TEXT` | Compare each page with the file's own text: `add` puts a missing line at the end of its page, `report` only names it, `0` = no check | `add` |
 | `SHREW_HEADING_FIX` | v0.5: let the model repair heading levels over the document outline | `1` |
 | `SHREW_AUTO_ROTATE` | turn sideways or upside-down pages upright before the VLM call (orientation detector CNN v4, confidence threshold 6.366, fixed; the detected turn is written to `processing_log.pages[].orientation`); `0` = off | `1` |
 | `SHREW_FILLER_MAX_RUN` | Sent as `vllm_xargs {"filler_max_run": N}` on every structured page. A vLLM server with the `shrew-vllm-filler-ban` plugin blocks the (N+1)-th dot in a dot-leader run; a server without the plugin ignores the field. `0` = not sent. **Plugin pin: `shrew-vllm-filler-ban` v0.1.1 (commit 629889b0, home GitLab `btbtyler09/shrew-vllm-filler-ban`).** | `3` |
@@ -755,7 +754,6 @@ Convert a document to markdown + structured JSON.
     {
       "chunk_id": "p1_c1",
       "title": "Abstract and Introduction Overview",
-      "title_source": "model",
       "content": "...",
       "section_type": "abstract",
       "keywords": ["..."],
@@ -784,24 +782,11 @@ Convert a document to markdown + structured JSON.
     "modality": "image",
     "failed_pages": 0, "failed_page_numbers": [], "fallback_page_numbers": [],
     "content_cut": [], "page_notes": [],
-    "missing_text": [{"page": 3, "text": "9.3 Inputs", "added": true}],
-    "missing_text_lines": 1, "picture_text": [], "picture_text_lines": 0,
-    "incomplete_pages": [], "not_compared_pages": [],
     "gates": {
       "pages": 12, "first_pass_ok": 11, "schema_coerced": 1,
       "degenerate": 0, "repetition_aborted": 0, "wall_clock_aborts": 0,
       "coerced_empty": 0, "fallback_pages": 0,
       "buckets": {"B1": 8, "B2": 4}
-    },
-    "fidelity": {
-      "flagged": [
-        {"token": "DCRrectifierControl_PH", "closest": "DCRectifierControl_PH",
-         "distance": 1, "where": "doc_summary", "count": 1,
-         "class": "ident", "ambiguous": false, "corrected": true}
-      ],
-      "vocab_size": 412, "checked": 38, "corrected": 1,
-      "restored": [{"page": 4, "old": "CBQI-5088", "new": "OBQl-5088"}],
-      "joined": [{"page": 2, "old": "Odaly s", "new": "Odalys"}]
     }
   }
 }
@@ -847,9 +832,7 @@ Notes on the shape:
   Under three or more headings, a line of one cell, such as "Part A", does not count as a row.
   `false` does not prove that a table is right. `null`: the table has no head or no values, or it comes from the
   cells of a workbook. The field is in the answers of the contracts v0.5 and v0.6. The server does not change the table.
-- In `markdown`, a table stands between the lines that are above and below it on the page, when the
-  file has text and these two lines follow one another in the answer. In all other cases (a scan, a table that goes
-  over a page break, a line that the model wrote in another way), it stands at the end of its page.
+- In `markdown`, the tables of a page stand at the end of the page.
 - Chunks carry page provenance (`page`/`pages`) so every chunk traces back to
   its source page(s).
 - `processing_log.gates` reports the serving-gate outcomes per document
@@ -857,138 +840,25 @@ Notes on the shape:
   bucket routing counts). A page that fails every tier is counted in
   `failed_pages`, named in `failed_page_numbers` and omitted from content —
   never silently filled.
+- **Only what is on the page is in the answer.** PDFs, pictures, Word files and presentations are read as pictures of
+  their pages. The text that the file itself holds is not used: it can have lines that nobody sees on the page. The server
+  therefore does not find a line that the model leaves out. A page that fails is named, and has no text.
+  Only comments, speaker notes and the mark of a hidden slide are read from the Office file, each in a chunk of its own.
 - **Titles that the document does not have.** The model gives each chunk a title, and the
   title is a heading in the markdown, also when the page has no such line. Do not quote
-  such a heading as text of the document. `title_source` of each chunk says where the
-  title is from: `document` (the page has these words), `model` (the page does not have
-  them), `not_checked` (the page has no text to compare with, such as a scan), or `added`
-  (for example "Comments"). For readers of the markdown, `processing_log.titles` has the
-  list `not_in_document` (`page`, `title`) and the list `not_checked_pages`.
+  such a heading as text of the document.
 - **Text files** (txt, md, html, rtf, eml, msg): the text of the answer is cut from the
   file, line by line, in its order: program code, one-line JSON and a tag such as
   `<tool_call>` stay as they are. Only HTML files and HTML mails are changed to Markdown first. The model
   gives the titles, keywords, `section_type`, metadata and summary. A table stays in the text
-  as it stands in the file, and is in `tables[]` too. **For programs that read the answer:** `figures` and
-  `processing_log.missing_text` are always empty for these files. When the model fails on a block, the block's
+  as it stands in the file, and is in `tables[]` too. **For programs that read the answer:** `figures` is
+  always empty for these files. When the model fails on a block, the block's
   own text is the page. The page is in `fallback_page_numbers` and in
   `gates.fallback_pages`, and `processing_log.pages[]` has
   `"source": "file_text"` with the failure in `model_status`.
-- **Missing text** (PDFs with text of their own, office files):
-  each page is compared with the file's own text before pages are joined.
-  - The values of PDF form fields (text, lists) are compared too, each in its line
-    ("Shaft length 32.5 mm") or with the label at its left ("Rated flow: 73.25").
-    Check boxes and radio buttons: the model writes the marks of some forms and leaves
-    out those of others. A box that is set, and has no mark beside its label in the
-    answer, is in `missing_text` with `"added": false`: `{"page": 1, "text": "☒ Seal is dry",
-    "added": false, "numbers": [{"file": "☒ Seal is dry", "answer": "Seal is dry"}]}`.
-    A radio button has the sign `◉`. When boxes stand in columns far from the text, the
-    entry shows them in their order: `Is the pit dry? ☐ ☒`. An empty mark at a set box,
-    or a mark at another box, is named too. A box without text beside it is only `☒`: text
-    above or below a box is not taken as its label, and of a label over two lines only the
-    first line is named. This holds for the form fields of a PDF:
-    boxes in a scan, or drawn as lines, are not found. A box that is set in the file but
-    looks empty on the picture is named too.
-    **The mark goes into the text only without doubt:** the picture shows the box as set, the
-    label stands once on the page and once in the answer, and no mark or empty box stands beside
-    it. Then `☒ ` (or `◉ `) stands in front of the label, and the entry has `"added": true` and no
-    `numbers`. A mark that the model wrote is never changed. For a box that is not set, nothing is written.
-    A field with no drawing of its own, on a page that a program cut out of its form, is
-    not on the picture. The value of a text field there is still compared.
-    Hidden fields and password fields are left out, also of the picture.
-    When the drawing of a field shows another text than its value, only the drawing
-    counts. Some drawings cannot be compared (text in hex, or a font with its own
-    numbers for the letters). There the value counts, also when the drawing is older.
-  - `missing_text` names each line that the model left out (at most 500;
-    `missing_text_lines` is the full count). `"added": true`: the line is in
-    the answer. **Added lines stand at the end of their page, not in their
-    place**, in a chunk with the title "From the file's own text: left out by
-    the conversion" (the mark of a check box stands at its label). `"added": false`: the line is only named, because its
-    words are on the page in another order (a sentence whose words stand far
-    apart is added), or because it is white text or
-    stands once in the header or footer place, or because only a few letters are
-    missing ("dk" can be `$d_k$` in the answer), or because the line has a
-    formula (a result such as `Q = 0.16617` is added when its number is not on the page, with a lost formula directly
-    beside it), or because one of its numbers has another unit in the answer
-    ("0.1405 mm" in the file, "0.1405 in" in the answer: compare it with the file), or another decimal point,
-    comma or minus sign. **Such an entry is no lost line, but a changed number.** It has one more field, `numbers`:
-    `[{"file": "1.5", "answer": "15"}]` (`answer` is `null` when the number is not found). Show both to the reader: the
-    answer still has the model's number. "1,250" and "1250" are the same number.
-    **A lost sign** is named in the same way: `[{"file": "≤ 36", "answer": "36"}]`. This holds for ≤ ≥ < > ± ≈ in front of
-    a number, Δ in front of a letter and Ω behind a number, when the same word or number stands beside it in the
-    answer. A sign that stands alone, or in front of a letter ("σ ≤ x"), is not compared.
-    **A word that a row or a head has more often than the answer** is named in the same way (not in a sentence):
-    `[{"file": "Jan Feb Mar (2 times)", "answer": "Jan Feb Mar (1 time)"}]`. So a lost column of a table with two
-    years is seen. When the same line stands several times on the page and the answer has it fewer times, that is not named.
-    **Not each change is found.** For the numbers, we
-    took one decimal point out of good answers, 1,154 times: 957 were named. The number stood once on the page:
-    567 of 567. The same number stood on the page again: 390 of 587, because the line is not always found as a
-    whole (a formula in it is written in another way) or stands there twice. A scan has no text to compare
-    with: a line that the model leaves out there is not named. Seen on 1 of 8 made-up scanned pages: the end of
-    a sentence from the page before, at the top of the page above the first heading, was not in the answer.
-    Addresses of links do not count as text.
-  - `picture_text` names the labels inside a figure that the answer does not
-    have, for example the tags on a drawing or the numbers on the axis of a plot
-    (at most 20,000 labels and 2 million characters; `picture_text_lines` is the full count). 20,000 labels make
-    the answer about 0.6 MB larger, and at most about 6.5 MB: a program with a limit on the size of an answer must
-    know this. The labels are not lost text and are not added. A whole sentence inside a figure counts as text.
-    **Tags in circles:** in a piping drawing the letters often stand above the number in one circle, "XV" above
-    "2207". Such a tag has one more entry, `XV-2207`, after the labels of its page. The two pieces stay as they are.
-    Only 2 to 5 capital letters above 2 to 5 digits (one letter can follow: `306A`) in a closed circle without
-    other text are joined. In a diamond, a square, or with a third line, the pieces are not joined. The same two
-    words in three or more circles of a page are not joined: they name a kind and a size, not one instrument.
-    On a page with more than 300,000 objects (a large map), the search for tags ends early, without an error.
-    **A table that the model gives as a picture** keeps its rows: when the text in the box of a figure stands like a
-    table (three rows or more with the same left edge, each with two words or numbers), its rows are added to the
-    end of the page.
-    **A page that is only a picture**, for example a drawing, is different: all
-    its visible text in the file is added, so that a search finds the drawing by
-    its number.
-    **Large sheets with very small text are read in part only.** On five sheets of 36 x 24 inches, the model read 38 % to 54 % of
-    the words on four of them and 75 % to 86 % on the fifth. Of the lost words, 91 % stood in lines that `missing_text` or
-    `picture_text` names. A scan has no text to compare with, so nothing is named there: check such a sheet against the original.
-    **Limit:** in a scanned drawing, or in a drawing whose letters are lines, the tags in the drawing are not in
-    the text, and no message says so.
-  - `lost_in_document` (all files, also scans; only when it happens): text of a page that a later step lost,
-    for example when a table over a page break is joined. All words of the pages are counted once more in the
-    finished document. `"added": true`: the text is at the end of its page, in the chunk for added lines.
-    A title of a scan is only named (`"added": false`). The model can also have made up such a title: look at the
-    page, and do not take the entry as a proven loss.
-  - `letters_without_font` (office files, only when it happens): the image has no
-    font for some letters of the file, so they are not on the page, and the model
-    cannot read them. It has the number of `paragraphs`, their `pages` and the
-    `scripts` (`"HANGUL"`). These paragraphs are added from the file (also in
-    `missing_text`): on their slide, or in a text document on the page of the text
-    before them, in the chunk for added lines. That page is an estimate: the entry in
-    `missing_text` then has `"page_estimated": true`. Install the font, and the text
-    stands in its place. Signs (✓, 😀) are not checked.
-  - `outside_page_text` (PDF only; only when there is some): text that the file holds outside of the visible
-    page, for example beside a cropped page. Nobody sees it on the page, so it is **not** in the answer's text.
-    Each entry has `page` and `text`: `{"page": 1, "text": "Old remark"}`. At most 500 entries, each with at most
-    1,000 characters; a text that was cut has its full length in `characters`. `outside_page_text_lines` is the
-    number of all. Values of text fields and lists outside of the page are named too; hidden fields, password
-    fields and check boxes are not. With `SHREW_MISSING_TEXT=0`, this field is not made.
-    In a scanned file it holds mostly scraps of the text recognition of the scanner: do not show it to users there.
-    Text that is hidden inside of the page, for example the cut-off part of a pasted form, is not named here. It
-    can still come into the answer's text.
-  - `incomplete_pages`: the file's text is good, and the finished page has less than
-    half of it. The model was asked a second time, the better answer is used, and the
-    lines that are surely missing are added. A page that has its text after that is not
-    in this list, but it is in `fallback_page_numbers`, and `pages[].incomplete` is true:
-    the added lines stand at its end, not in their place or table. A block of a text
-    file that stays incomplete gets the file's own text (`model_status`
-    `incomplete`).
-  - `not_compared_pages`: there is nothing to compare with, or not for all of the
-    page. The page is a scan, a large picture lies over a part of its text (then only
-    the text beside the picture is compared), it
-    has no text, or its text is broken (no letters, no spaces, a wrong
-    character table).
-  - `numbers_not_compared_pages` (only when it happens): the text of the file has no decimal point on these pages,
-    but the answer has points in three lines or more ("15" in the file, "1.5" in the answer). Most likely the font of
-    the file has no character for the point. So a number with only one point more is not named there: compare the
-    numbers of such a page with the file. All other changes are named.
-  - A page that the model fails on gets the PDF's own text when that text is
-    good (`"source": "file_text"`), and its picture stays in `images`.
-  - Running headers and footers, and hidden text, are not reported.
+- **Form fields of a PDF** are on the page picture with their values. Hidden fields and password fields are not.
+- **Large sheets with very small text are read in part only.** On five sheets of 36 x 24 inches, the model read 38 % to 54 % of
+  the words on four of them and 75 % to 86 % on the fifth. No message says so: check such a sheet against the original.
 - **Word files** (docx, doc, odt): the text is as it is after the tracked
   changes, and a line on the first page says that the file has them. Comments
   stand after the last page, in a chunk with the title "Comments".
@@ -1017,8 +887,8 @@ Notes on the shape:
   columns are included and named (`processing_log.workbook.sheets[]`).
 - `processing_log.page_notes` names each page that was drawn with less than the usual
   resolution, because it needs too much memory or time: `page`, `dpi`, and `note`, a sentence
-  for the reader. `dpi` is `null` when the page could not be drawn, also because it is damaged in the file; then it has the text of the
-  file, or it is in `failed_page_numbers`.
+  for the reader. `dpi` is `null` when the page could not be drawn, also because it is damaged in the file; then it is
+  in `failed_page_numbers`.
 - `processing_log.content_cut` lists what is not in the answer, and is empty
   when nothing is cut: `{"sheet", "what", "kept", "total"}`, where `what` is
   `rows` (limit `SPREADSHEET_MAX_ROWS`, 10000; with 12 columns, 10,000 rows give
@@ -1041,44 +911,8 @@ Notes on the shape:
   of a presentation, at most 500. `hidden_slides_count` is the number of all. Their text is in the answer.
 - `server_version`, `model` and `contract` at the top level name what made the
   answer.
-- `processing_log.fidelity` (born-digital PDFs and office docs only) is a
-  cross-check of the model output against the source's deterministic text
-  layer. `flagged` lists precision tokens — identifiers, acronyms, standard
-  references, part codes, section/version numbers — that appear in the output
-  but are not backed by the source, each with the closest source spelling when
-  one is near (`closest`/`distance`) and the output field it appeared in
-  (`where`). VLMs can corrupt such strings when *composing* summaries or
-  paraphrases (transcription is far more reliable), so do not quote a flagged token as a
-  fact of the document. Flagged tokens are not verified. At most 100 are listed. Only long **identifiers** with a
-  unique source match are corrected in the output (markdown, chunks, tables,
-  captions) and marked `"corrected": true`
-  (`DCRrectifierControl_PH`→`DCRectifierControl_PH`, truncations, case-only
-  mangling like `DCRECTIFIERCONTROL_PH`). Everything else is only named, never
-  rewritten: **numbers** (`22.4` near `22.5`), **codes and tags** (pump `P-101A`
-  is not a wrong `P-101B`; text inside a picture is not in the source, so a
-  right tag can be in this list), names with another digit or another single
-  letter, tokens under 6 characters, **acronyms** (`HTTP`, `HTTPS`), and any
-  token with more than one equally near match. Absent for scanned PDFs and image uploads (no
-  deterministic source — unavailable, not "all clear").
-  **Word and PowerPoint files:** the exact text is in the file, and the model reads a
-  picture of the text. A number that differs from the file only in
-  look-alike characters (`0 O Q C o`, `1 l I i`, `5 S s`, `8 B`, `2 Z z`, `6 G`)
-  gets the spelling of the file, when the whole line stands at this place and
-  only one spelling is possible. In a table row a number of 8 characters or
-  more can also differ in up to two other characters, when the row fits this
-  line of the file and no other, two other entries are exactly the same, and no
-  similar number stands in the file; never an amount, a date or a value with a
-  unit. `restored` lists each change. The text of
-  pictures is never changed, and PDFs have no such correction.
-  **Broken words:** a rare name can come back in two pieces ("Odaly s"). When the text
-  of the page has the pieces only as one word, and one piece is no word of its own, they
-  are joined, also for PDFs with a text layer. `joined` lists each one. Numbers are
-  never joined, and a scan has no text to compare with.
-  `not_compared`: the comparison failed, for example because a page needs too much
-  memory. It is a sentence, and `flagged` is absent. For a scan or a picture there is
-  nothing to compare with, and `not_compared` is absent too.
-  `SHREW_FIDELITY_CORRECT=0` keeps flags but disables correction;
-  `SHREW_FIDELITY=0` disables the whole layer.
+- The model can write a name or a number in another way than the page, most of all in a summary. The server does not
+  correct it.
 
 The **legacy multi-stage pipeline** (`pipeline_mode=vlm` or `conventional`)
 returns the pre-v2 shape without `tables`, bboxes, or `gates`.
@@ -1099,8 +933,8 @@ data: {"percent": 100, "result": { ... full response ... }}
 ```
 
 While the pages are read, `pages_done` counts all pages that are finished, also the failed ones, and `pages_failed` counts the failed
-ones. The final answer has its own number, `processing_log.failed_pages`. It can be lower, because a failed page can get the text of
-the PDF, or higher, because a page that could not be drawn is counted only there. A block of a text file does not fail: without an
+ones. The final answer has its own number, `processing_log.failed_pages`. It can be
+higher, because a page that could not be drawn is counted only there. A block of a text file does not fail: without an
 answer from the model it has the text of the file.
 
 When the connection to the model server broke at some pages, or a gateway in front of it answered 502, 503 or 504,
@@ -1210,7 +1044,7 @@ loses only the last line) under `SHREW_TELEMETRY_DIR`
 id — never the filename. Events:
 
 - `phase` — `rasterize_done`, `transcribe_start/done`, `assemble_start`,
-  `missing_text`, `fidelity`, `json_build`, `serialize_start/done`.
+  `json_build`, `serialize_start/done`.
 - `page` — page **number**, status enum, latency ms, glyph bucket. No text.
 - `sample` — a resource heartbeat (`rss_mb`, `open_fds`, `threads`,
   `disk_free_mb`, `pages_done`) every `SHREW_TELEMETRY_SAMPLE_S` seconds
@@ -1239,9 +1073,7 @@ When a problem occurs during a long conversion, these rules apply:
   empty answer for every page, the request ends with **HTTP 422**
   `{"reason": "model_empty_answers"}` (on `/v1/convert/stream`: an `error`
   event that starts with `model_empty_answers:`). Only pages with text or ink
-  count. A document with one such page keeps the file's own text, and the page is
-  in `fallback_page_numbers`; without a text of its own (a scan) it is this error
-  too. This is
+  count. A document of one such page has this error too. This is
   not a 5xx: one document can cause it, so mark that document as failed and continue with
   the next one. Some gateways give every 5xx the meaning "cannot be reached".
 - **A file with content never gives an empty answer.** When the answer would have

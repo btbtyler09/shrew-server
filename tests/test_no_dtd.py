@@ -4,7 +4,7 @@ import zipfile
 import pytest
 
 from app import ooxml, word_text
-from tests.test_missing_text import BODY, Client, _convert, _reply
+from tests.test_empty_answers import BODY, Client, _convert, _reply
 from tests.test_word_changes import CHANGED, COMMENTED, COMMENTS, W, docx, office  # noqa: F401
 
 DTD = "<!DOCTYPE document []>"

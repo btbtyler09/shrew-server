@@ -2,7 +2,6 @@
 import pytest
 
 from app import assembly as asm
-from app import last_look
 
 
 def _table(page, y0, y1, first, caption=None, n=1):
@@ -39,7 +38,7 @@ def test_a_caption_with_another_number_starts_a_new_table(before, caption, table
 
 
 def _chunk(page, content, title="T"):
-    return {"chunk_id": f"p{page}_c1", "title": title, "title_source": "document", "content": content,
+    return {"chunk_id": f"p{page}_c1", "title": title, "content": content,
             "keywords": [], "section_type": "other", "page": page}
 
 
@@ -101,15 +100,3 @@ def test_a_heading_that_begins_with_the_name_of_one_unit(heading):
 def test_a_word_that_is_cut_by_the_page_break_is_whole(before, after, other, text):
     out = asm.stitch_pages([(1, [_chunk(1, other), _chunk(1, before)]), (2, [_chunk(2, after)])])
     assert out[1]["content"] == text
-
-
-def test_the_last_look_knows_the_word_that_was_cut():
-    def page(n, *texts):
-        chunks = [{"title": None, "content": t, "keywords": [], "section_type": "other"} for t in texts]
-        return {"page": n, "ok": True, "data": {"metadata": {}, "summary": None, "semantic_chunks": chunks, "figures": [], "tables": []}}
-    pages = [page(1, "Each component has a tag.", "Now replace the compo-"), page(2, "nent before use.", "A second text here.")]
-    doc = asm.assemble_document("d", "/x.pdf", "pdf", pages)
-    assert "the component before" in doc["chunks"][1]["content"]
-    assert last_look.lost(pages, doc) == []
-    doc["chunks"][1]["content"] = "Now replace the component"          # really lost: "before use"
-    assert last_look.lost(pages, doc)
