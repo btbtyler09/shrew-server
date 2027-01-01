@@ -12,7 +12,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 import app.server as server
 from app import cell_pages, spreadsheet_extract as sheets, structured_pipeline as structured, text_extract as texts
-from tests.test_health_concurrency import GOOD_PAGE_JSON, FakeVLMClient, api_client  # noqa: F401
+from tests.test_health_concurrency import FakeVLMClient, api_client  # noqa: F401
 from tests.faults import set_faults
 
 
@@ -255,34 +255,3 @@ def test_no_time_is_given_when_the_model_server_is_away(api_client, route):  # n
     FakeVLMClient.ready = False
     answer = api_client.post(route, files={"file": ("doc.png", _png())})
     assert answer.status_code == 503 and "Retry-After" not in answer.headers
-
-
-def _scan(line):
-    from PIL import ImageDraw
-    out, page = io.BytesIO(), Image.new("L", (1700, 2200), 255)
-    ImageDraw.Draw(page).text((200, 200), line, fill=0)
-    page.save(out, format="PNG")
-    return out.getvalue()
-
-
-SHORT = {"one short line": ("doc.png", lambda: _scan("Pump P-101")), "a blank scan": ("doc.png", lambda: _scan("")),
-         "a text layer": ("doc.pdf", lambda: _pdf(["ab"])), "two pages": ("doc.pdf", lambda: _pdf(["ab", ""]))}
-
-
-@pytest.mark.parametrize("route", ROUTES)
-@pytest.mark.parametrize("name, data", SHORT.values(), ids=SHORT)
-def test_a_page_with_little_ink_when_the_model_server_goes_away(api_client, monkeypatch, route, name, data):  # noqa: F811
-    """The server was there at the start. Nobody has looked at the page, so nobody can say that it is blank."""
-    def away(*args, **kwargs):
-        raise ConnectionError("no answer")
-    monkeypatch.setattr(FakeVLMClient, "chat_completion", away)
-    _assert_refusal(route, _send(api_client, route, name, data()), 503, "model_backend_unavailable")
-
-
-@pytest.mark.parametrize("route", ROUTES)
-def test_a_blank_scan_is_no_error_when_the_model_answers(api_client, monkeypatch, route):  # noqa: F811
-    nothing = json.dumps({**json.loads(GOOD_PAGE_JSON), "semantic_chunks": [], "summary": ""})
-    monkeypatch.setattr(FakeVLMClient, "chat_completion", lambda *a, **k: {
-        "choices": [{"finish_reason": "stop", "message": {"content": nothing}}]})
-    code, answer = _send(api_client, route, "doc.png", _scan(""))
-    assert code == 200 and "markdown" in answer

@@ -11,6 +11,10 @@
   - The settings `SHREW_MISSING_TEXT`, `SHREW_FIDELITY` and `SHREW_FIDELITY_CORRECT` have no effect.
   - Workbooks, CSV files, text files and mails are as before: their text comes from the file.
 - **The linked pictures of a document are not loaded.**
+- **Less code for the same answers.** These parts are taken out:
+  - The estimate of the largest dpi for a heavy page. A page that reaches a limit is drawn at 72 dpi. The limits stay.
+  - The store for the pages of a broken conversion. A document that is sent again is read again from its first page. `SHREW_KEEP_PAGES_HOURS` and `SHREW_KEEP_PAGES_MB` have no effect.
+  - The extra place for small files. All documents wait in one line, in the order of arrival. `SHREW_SMALL_FILE_MB` has no effect, and `/health` has no `small_file_places`.
 - **The status fields say more.** `content_cut` has the `names` of the attached mails that were not converted, and `hidden_slides` the numbers of the hidden slides. The sentences in the text stay.
 - **A picture that the model names more than once is in `images` one time.** The model can give several captions to one part of a page. Before, the answer had this picture two to five times. Now the one entry has all different captions and descriptions. Each caption keeps its place in the markdown, and all of them point to this entry.
 - **A drawing always has a picture of the whole page.** Before, this was so only when the model marked the whole sheet as one picture. Now such a page gets one more entry in `images`, after all others. Its caption is the sheet number, and its description has the data of the title block and the captions of the views, all from the text of the page. A picture of the whole sheet that the model marked gets the number before its caption. The README says which page counts as a drawing.
