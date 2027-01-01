@@ -4,6 +4,7 @@ import json
 import threading
 
 import pytest
+from PIL import Image
 
 from app.models import PipelineConfig
 from app.server import _build_response
@@ -250,6 +251,15 @@ def test_a_page_where_the_model_finds_nothing_to_read_is_no_error(tmp_path):
     assert len(answer["images"]) == 1 and answer["images"][0]["page"] == 1
     assert answer["processing_log"]["failed_page_numbers"] == []
     assert answer["processing_log"]["pages"][0]["model_status"] == "no_text"
+
+
+def test_a_title_of_spaces_does_not_hide_the_text(tmp_path):
+    from app.structured_pipeline import _stop_without_content
+    page = Image.new("L", (1700, 2200), 255)
+    page.paste(0, (300, 300, 1400, 1100))
+    page.save(tmp_path / "ink.png")
+    good = {"page": 1, "ok": True, "status": "ok", "data": {"semantic_chunks": [{"title": " ", "content": "Pump P-101"}]}}
+    _stop_without_content([good, {"page": 2, "ok": False, "status": "degenerate"}], {1: str(tmp_path / "ink.png")})
 
 
 def test_a_scan_with_text_and_empty_answers_for_every_page_is_an_error(tmp_path):

@@ -1617,7 +1617,7 @@ def _stop_without_content(page_results, hires_images) -> None:
     if not hires_images or not page_results:
         return
     if any(pr["ok"] and (pr["data"].get("tables") or pr["data"].get("figures") or any(
-            (c.get("title") or c.get("content") or "").strip() for c in pr["data"].get("semantic_chunks") or [])) for pr in page_results):
+            f"{c.get('title') or ''}{c.get('content') or ''}".strip() for c in pr["data"].get("semantic_chunks") or [])) for pr in page_results):
         return
     inks = [_blank_page_ink(hires_images.get(pr["page"])) for pr in page_results]
     with_ink = sum(ink is not None and ink >= BLANK_INK_MAX for ink in inks)
