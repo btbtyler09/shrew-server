@@ -148,7 +148,7 @@ def test_a_refusal_comes_whole_out_of_its_process():
 def test_the_list_of_words_is_closed():
     """The clients know these words."""
     assert CODES == {"file_too_large": 422, "memory_limit": 422, "time_limit": 422, "not_readable": 422, "password": 422,
-                     "rights_protected": 422, "certificate": 422, "wrong_pages": 422, "no_text": 422,
+                     "wrong_pages": 422, "no_text": 422,
                      "model_empty_answers": 422, "timed_out": 500, "crashed": 500, "model_backend_unavailable": 503,
                      "scratch_full": 507, "not_ready": 503}
     assert body("A sentence.", "password") == {"error": "A sentence.", "detail": "A sentence.", "reason": "password"}

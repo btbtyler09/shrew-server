@@ -29,7 +29,6 @@ from PIL import Image, ImageStat
 
 from . import scratch as _scratch
 from .password import has_password
-from .protected_files import check_file
 from .refusal import PASSWORD, Refusal, the_file_is_the_cause
 
 logger = logging.getLogger("shrew.rasterizer")
@@ -932,7 +931,6 @@ def prepare_pages(
         return prepare_image_pages(file_path, output_dir, low_dpi, high_dpi)
 
     if file_type == "office":
-        check_file(file_path)
         file_path = convert_office_to_pdf(file_path, output_dir)
     elif file_type in {"text", "csv", "spreadsheet"}:
         raise ValueError(
@@ -1109,8 +1107,6 @@ def _raster_worker(
 
     Returns str paths (picklable across the process boundary).
     """
-    if pages[0] == 1:
-        check_file(pdf_path)
     doc = _open_pdf(pdf_path)
     kept = []
     try:
