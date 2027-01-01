@@ -503,6 +503,17 @@ def _run_libreoffice(convert_to: str, src_path: str, outdir: str, timeout: float
     raise _LibreOfficeCrash(str(first), "crashed") from first
 
 
+# LibreOffice does not load the linked pictures of a document. One setting alone is not enough for all formats, so its
+# requests also go to a proxy that is not there. Only the profile of this one conversion has these settings.
+_NO_LINKS = ('<?xml version="1.0"?><oor:items xmlns:oor="http://openoffice.org/2001/registry">' + "".join(
+    f'<item oor:path="/org.openoffice.{path}"><prop oor:name="{name}" oor:op="fuse"><value>{value}</value></prop></item>'
+    for path, name, value in (
+        ("Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
+        ("Inet/Settings", "ooInetProxyType", 2), ("Inet/Settings", "ooInetNoProxy", ""),
+        ("Inet/Settings", "ooInetHTTPProxyName", "127.0.0.1"), ("Inet/Settings", "ooInetHTTPProxyPort", 9),
+        ("Inet/Settings", "ooInetHTTPSProxyName", "127.0.0.1"), ("Inet/Settings", "ooInetHTTPSProxyPort", 9))) + "</oor:items>")
+
+
 def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: float, binary: str,
                           sizes: set[int]) -> None:
     """Run ONE isolated LibreOffice headless conversion. Shared by the
@@ -519,6 +530,8 @@ def _run_libreoffice_once(convert_to: str, src_path: str, outdir: str, timeout: 
     """
     basename = os.path.basename(src_path)
     profile = tempfile.mkdtemp(prefix="shrew_lo_")
+    os.mkdir(os.path.join(profile, "user"))
+    Path(profile, "user", "registrymodifications.xcu").write_text(_NO_LINKS, encoding="utf-8")
     # A folder of its own: half a file of a try that crashed must not look like the result.
     done = tempfile.mkdtemp(prefix="lo_", dir=outdir)
     cmd = [binary, "--headless",
