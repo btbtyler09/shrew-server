@@ -26,7 +26,6 @@ from PIL import Image
 from app import rasterizer
 from app.rasterizer import (
     RASTERIZE_LOCK,
-    get_page_count_and_dims,
     prepare_pages,
 )
 
@@ -90,12 +89,6 @@ def test_inproc_escape_hatch(two_page_pdf, tmp_path, monkeypatch):
     page_images, total, dims = prepare_pages(two_page_pdf, str(tmp_path / "out"))
     assert total == 2 and set(page_images) == {1, 2}
     assert dims[2] == (612, 1008)
-
-
-def test_count_and_dims_without_rendering(two_page_pdf):
-    total, dims = get_page_count_and_dims(two_page_pdf)
-    assert total == 2
-    assert dims == {1: (612, 792), 2: (612, 1008)}
 
 
 def test_high_page_count_repeated_rasterization(tmp_path):

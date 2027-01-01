@@ -171,7 +171,6 @@ def text_of(result):
     return "\n".join(f"{c['title']}\n{c['content']}" for c in result.structured_json["semantic_chunks"])
 
 
-GAP = " " * 60           # some 200 points in Helvetica 12
 
 
 def test_hidden_fields_of_a_cut_out_page_stay_out(tmp_path):

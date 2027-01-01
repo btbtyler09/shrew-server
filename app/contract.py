@@ -66,7 +66,6 @@ CMD_FIX_HEADINGS = "fix_headings"
 V05_PINPOINTS = [[1536, 1152], [2304, 1536], [3072, 2304], [1152, 1152]]   # [h, w]
 V05_TILE = 384
 V05_GRID = 12                       # (384 // 16) * 4/8
-V05_TEXT_OVERHEAD = 18              # system + user + generation-prompt tokens (training)
 
 
 def _select_best_resolution(h: int, w: int, pins) -> tuple[int, int]:

@@ -35,7 +35,7 @@ from pathlib import Path
 
 from . import contract as _ct
 from . import loop_content
-from .contract import V05, V04, is_v05
+from .contract import V04, is_v05
 from .generation import get_generation_params
 from .section_types import SECTION_SET, canonical
 from .vlm_client import make_image_content

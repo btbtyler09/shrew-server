@@ -17,8 +17,9 @@ IMG=${1:?usage: vuln_gate.sh IMAGE [OUTDIR]}
 OUT=${2:-vuln-gate-out/$(printf %s "$IMG" | tr '/:' '__')}
 TRIVY=${TRIVY:-aquasec/trivy:0.69.1}
 mkdir -p "$OUT"
-TV=(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy "$TRIVY")
-if ! "${TV[@]}" image -q --skip-version-check --scanners vuln --pkg-types os,library --format json "$IMG" > "$OUT/trivy.json" 2> "$OUT/trivy.err"; then
+# Without the two settings Trivy connects to check.trivy.dev: a version check, and data about its use.
+TV=(docker run --rm -e TRIVY_DISABLE_TELEMETRY=true -e TRIVY_SKIP_VERSION_CHECK=true -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy "$TRIVY")
+if ! "${TV[@]}" image -q --scanners vuln --pkg-types os,library --format json "$IMG" > "$OUT/trivy.json" 2> "$OUT/trivy.err"; then
   echo "ERROR: trivy scan failed (see $OUT/trivy.err)"; exit 2
 fi
 "${TV[@]}" version --format json > "$OUT/trivy-version.json" 2> /dev/null || true

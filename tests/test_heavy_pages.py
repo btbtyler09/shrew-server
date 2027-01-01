@@ -62,7 +62,6 @@ LARGE = (2592, 2592, b"/G gs 0 0 2592 2592 re f " * 3 + words(b"Large sheet."), 
 SLOW = (612, 792, b"/G gs 1 0 0 rg " + b"0 0 612 792 re f " * 400, 0)
 
 
-DOUBLED = (612, 792, b"/D Do", 0)
 
 
 def prints(images):

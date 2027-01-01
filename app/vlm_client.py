@@ -630,9 +630,6 @@ class VLMClient:
                 "before — admitting (fail-open); pipeline handles per-page errors")
         return ever_ok
 
-    # Back-compat: monitoring callers that want a boolean deep check.
-    def health_check(self, timeout: int = 10) -> bool:
-        return self.probe(timeout=timeout)[0] == "ok"
 
     def readiness_snapshot(self) -> dict:
         """Cached readiness for the /health endpoint (no live inference)."""

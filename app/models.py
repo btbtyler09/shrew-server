@@ -1,43 +1,7 @@
 """Data types for the Shrew pipeline."""
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Optional
-
-
-@dataclass
-class BBox:
-    """Bounding box coordinates."""
-    l: float
-    t: float
-    r: float
-    b: float
-    coord_origin: str = "BOTTOMLEFT"
-
-    def to_top_left(self, page_height: float) -> "BBox":
-        """Convert BOTTOMLEFT origin to TOPLEFT origin."""
-        if self.coord_origin == "TOPLEFT":
-            return BBox(self.l, self.t, self.r, self.b, "TOPLEFT")
-        return BBox(
-            l=self.l,
-            t=page_height - self.t,
-            r=self.r,
-            b=page_height - self.b,
-            coord_origin="TOPLEFT",
-        )
-
-    def to_pixels(self, dpi: int) -> tuple[int, int, int, int]:
-        """Convert from PDF points (72 DPI) to pixel coordinates.
-        Returns (left, top, right, bottom) in pixels.
-        Must be in TOPLEFT origin first.
-        """
-        scale = dpi / 72.0
-        return (
-            int(self.l * scale),
-            int(self.t * scale),
-            int(self.r * scale),
-            int(self.b * scale),
-        )
 
 
 @dataclass

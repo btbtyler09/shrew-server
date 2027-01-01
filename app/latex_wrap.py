@@ -217,38 +217,6 @@ def wrap_bare_latex(text, *, mixed: str = "inline"):
     return _wrap_pure_lines(_wrap_envs(text, mixed))
 
 
-def wrap_record(rec: dict, *, mixed: str = "inline") -> tuple[dict, dict]:
-    """Apply ``wrap_bare_latex`` to a saved /v1/convert-style record, offline.
-
-    Returns ``(new_record, stats)``.  Wraps ``semantic_chunks[].content`` and
-    ``markdown`` (assembled from the chunks); every other key is shared with the
-    input.  ``stats`` = {"chunks_changed", "markdown_changed", "wraps"}.
-    """
-    new = dict(rec)
-    changed = 0
-    chunks = rec.get("semantic_chunks")
-    if isinstance(chunks, list):
-        new_chunks = []
-        for c in chunks:
-            nc = dict(c) if isinstance(c, dict) else c
-            if isinstance(c, dict) and isinstance(c.get("content"), str):
-                w = wrap_bare_latex(c["content"], mixed=mixed)
-                if w != c["content"]:
-                    nc["content"] = w
-                    changed += 1
-            new_chunks.append(nc)
-        new["semantic_chunks"] = new_chunks
-    md = rec.get("markdown")
-    md_changed = 0
-    if isinstance(md, str):
-        w = wrap_bare_latex(md, mixed=mixed)
-        if w != md:
-            new["markdown"] = w
-            md_changed = 1
-    stats = {"chunks_changed": changed, "markdown_changed": md_changed}
-    return new, stats
-
-
 def env_settings() -> tuple[bool, str]:
     """(enabled, mixed) from SHREW_LATEX_WRAP / SHREW_LATEX_WRAP_MIXED. Raises
     ValueError on a malformed value: the server calls this at startup so a typo

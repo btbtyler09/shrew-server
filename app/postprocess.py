@@ -337,9 +337,6 @@ def _dedup_figure_captions(text: str) -> str:
 _FIGURE_LABEL_RE = re.compile(
     r"(\*\*Figure\s+)(\d+)([.:]\*\*)", re.IGNORECASE
 )
-_FIGURE_IMG_REF_RE = re.compile(
-    r"(!\[[^\]]*\]\(figures/figure_E)\d+(\.png\))"
-)
 
 
 def _renumber_figures(text: str) -> str:
@@ -451,7 +448,6 @@ def _cleanup_references(text: str) -> str:
 _CITE_FOOTNOTE = re.compile(r"\[\^(\d+)\](?!:)")  # [^1] not followed by : (not definition)
 _CITE_SUP_HTML = re.compile(r"<sup>(\d[\d,\s]*)</sup>")  # <sup>1,2,3</sup>
 _CITE_CARET = re.compile(r"\^(\d+)\^")  # ^1^
-_CITE_BARE_SUP = re.compile(r"(?<=[a-z.)\]])(\d{1,3})(?=[.\s,])")  # bare trailing number (risky, skip)
 
 
 def _normalize_citations(text: str) -> str:
@@ -669,35 +665,6 @@ def _fix_math_headings(text: str) -> str:
 
     if count:
         logger.info(f"Math heading fix: converted {count} display math blocks to headings")
-
-    return "\n".join(lines)
-
-
-# ── Pass 6: Heading Hierarchy Normalization ───────────────────────────────────
-
-def _normalize_heading_hierarchy(text: str) -> str:
-    """Ensure only the document title uses H1 (#). Demote other H1s to H2.
-
-    The first H1 in the document is the title. Any subsequent H1 that isn't
-    the title should be H2 (a section heading).
-    """
-    lines = text.split("\n")
-    found_title = False
-    changes = 0
-
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        # Match H1 (# ...) but not H2+ (## ...)
-        if stripped.startswith("# ") and not stripped.startswith("## "):
-            if not found_title:
-                found_title = True  # First H1 = title, keep it
-            else:
-                lines[i] = line.replace("# ", "## ", 1)
-                changes += 1
-                logger.debug(f"Heading fix: demoted H1 to H2 at line {i+1}: {stripped[:50]}")
-
-    if changes:
-        logger.info(f"Heading hierarchy: demoted {changes} H1 headings to H2")
 
     return "\n".join(lines)
 

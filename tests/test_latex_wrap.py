@@ -1,6 +1,6 @@
 """latex_wrap.wrap_bare_latex — pure, idempotent, delimiter-only edits."""
 import pytest
-from app.latex_wrap import wrap_bare_latex as w, wrap_record
+from app.latex_wrap import wrap_bare_latex as w
 
 
 def test_bare_aligned_line_becomes_display():
@@ -79,18 +79,6 @@ def test_non_str_passthrough():
 def test_bad_mode():
     with pytest.raises(ValueError):
         w(r"\frac{a}{b}", mixed="nope")
-
-
-def test_wrap_record_touches_only_chunks_and_markdown():
-    rec = {"markdown": "x\n\\frac{a}{b} = c\n", "images": [], "metadata": {"k": 1},
-           "semantic_chunks": [{"chunk_id": "p1_c1", "content": "\\frac{a}{b} = c", "title": "t"},
-                               {"chunk_id": "p1_c2", "content": "plain"}]}
-    new, st = wrap_record(rec)
-    assert new["semantic_chunks"][0]["content"] == "$$\\frac{a}{b} = c$$"
-    assert new["semantic_chunks"][1] == rec["semantic_chunks"][1]
-    assert new["markdown"] == "x\n$$\\frac{a}{b} = c$$\n"
-    assert new["metadata"] is rec["metadata"] and rec["markdown"].startswith("x\n\\frac")
-    assert st == {"chunks_changed": 1, "markdown_changed": 1}
 
 
 def test_env_settings_fail_fast(monkeypatch):

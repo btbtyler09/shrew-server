@@ -897,7 +897,7 @@ def prepare_image_pages(
     total is the number in the file). Other formats use the first frame only.
 
     Returns:
-        (page_images, total_pages, page_dims) matching the rasterize_pages contract.
+        (page_images, total_pages, page_dims), as _draw_pages gives them.
     """
     pages_dir = os.path.join(output_dir, "pages")
     os.makedirs(pages_dir, exist_ok=True)
@@ -1301,57 +1301,3 @@ def _test_kill(place: str) -> None:
         open(once, "w").close()
         time.sleep(0.2)                 # what was told is read
         os.kill(os.getpid(), signal.SIGKILL)
-
-
-def _dims_worker(pdf_path: str) -> tuple[int, dict[int, tuple[float, float]]]:
-    """Count + dims only (no rendering). Same lifetime rules as _raster_worker."""
-    doc = pypdfium2.PdfDocument(pdf_path)
-    try:
-        dims = {}
-        for i in range(len(doc)):
-            page = doc[i]
-            try:
-                w, h = page.get_size()
-            finally:
-                page.close()
-            dims[i + 1] = (w, h)
-        return len(doc), dims
-    finally:
-        doc.close()
-
-
-def rasterize_pages(
-    pdf_path: str,
-    output_dir: str,
-    low_dpi: int = 100,
-    high_dpi: int = 200,
-    page_range: tuple[int, int] | None = None,
-) -> dict[int, tuple[Path, Path]]:
-    """Rasterize PDF pages at two resolutions (crash-isolated).
-
-    Args:
-        pdf_path: Path to the PDF file.
-        output_dir: Directory to save page images.
-        low_dpi: DPI for overview images.
-        high_dpi: DPI for element crop source images.
-        page_range: Optional (start, end) 1-indexed inclusive. None = all pages.
-
-    Returns:
-        Dict mapping page_no (1-indexed) to (display_image_path, hires_image_path).
-    """
-    pages_dir = os.path.join(output_dir, "pages")
-    os.makedirs(pages_dir, exist_ok=True)
-    page_images, _total, _dims = _draw_pages(pdf_path, pages_dir, low_dpi, high_dpi, page_range)
-    logger.info(f"Rasterized {len(page_images)} pages to {pages_dir}")
-    return page_images
-
-
-def get_page_count_and_dims(pdf_path: str) -> tuple[int, dict[int, tuple[float, float]]]:
-    """Get page count and dimensions from a PDF without rasterizing
-    (crash-isolated).
-
-    Returns:
-        (total_pages, {page_no: (width_pts, height_pts)}) where page_no is 1-indexed
-        and dimensions are in PDF points (1/72 inch).
-    """
-    return _run_isolated("_dims_worker", pdf_path)

@@ -9,7 +9,6 @@ import csv
 import logging
 import os
 import re
-import subprocess
 from pathlib import Path
 
 from . import sent_name

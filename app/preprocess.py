@@ -58,7 +58,6 @@ BUCKETS = [                      # (name, [w, h], tiles, approx image tokens)
 ]
 SQUARE_BUCKET = ("B0", [1152, 1152], 9, 1188)   # square-ish inputs only (table crops, where the
                                                 # image IS the table and 6px native is fine)
-BUCKET_PINPOINTS = [[h, w] for _, (w, h), _, _ in BUCKETS] + [[1152, 1152]]
 BUCKET_BY_NAME = {n: (wh, ti, tok) for n, wh, ti, tok in BUCKETS + [SQUARE_BUCKET]}
 
 

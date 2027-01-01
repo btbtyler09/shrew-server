@@ -51,9 +51,9 @@ from .rasterizer import classify_file, prepare_pages
 from .refusal import Refusal, cause, check_page_range
 from . import v05_tools
 from .latex_wrap import wrap_bare_latex
-from .contract import V05, V04, is_v05, normalize_v05
+from .contract import V04, is_v05, normalize_v05
 from .structured_page import (
-    BLANK_INK_MAX, DecodePolicy, _blank_page_ink, extract_page, extract_text_page, paginate_text, parse_bool)
+    BLANK_INK_MAX, DecodePolicy, _blank_page_ink, extract_page, extract_text_page, paginate_text)
 from .text_extract import extract_text, read_csv
 from .spreadsheet_extract import check_workbook_zip_size, read_workbook
 from .vlm_client import VLMClient
