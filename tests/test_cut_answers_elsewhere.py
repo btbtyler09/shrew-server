@@ -18,13 +18,12 @@ from tests import test_cut_answers as cut_answers
 from tests.test_cut_answers import ENDS, model_server  # noqa: F401
 from tests.test_lost_pages import (  # noqa: F401
     ROUTES,
-    _forget_is_synchronous,
     _post,
     _result,
     _use_model,
+    server,
 )
 from tests.test_empty_answers import _pdf, production_contract  # noqa: F401
-from tests.test_page_store import server, store  # noqa: F401
 
 
 ABORT_END = next(name for name, (_, whole) in ENDS.items() if whole == "abort")
@@ -211,7 +210,7 @@ def test_old_pipeline_text_step_does_not_store_an_aborted_page_text(
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("status", [502, 503, 504])
 def test_gateway_error_page_is_read_again(
-        tmp_path, store, server, monkeypatch, gateway_server, route, status):
+        tmp_path, server, monkeypatch, gateway_server, route, status):
     gateway_server.status = status
     gateway_server.fail_call = 1
     _use_model(monkeypatch, _client(gateway_server))
@@ -224,7 +223,7 @@ def test_gateway_error_page_is_read_again(
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_retry_after_one_delays_the_second_page_question(
-        tmp_path, store, server, monkeypatch, gateway_server, route):
+        tmp_path, server, monkeypatch, gateway_server, route):
     gateway_server.status = 503
     gateway_server.fail_call = 1
     gateway_server.retry_after = "1"

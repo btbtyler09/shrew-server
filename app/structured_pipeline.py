@@ -41,7 +41,7 @@ logger = logging.getLogger("shrew.structured_pipeline")
 from . import rasterizer
 from . import rotation
 from . import telemetry
-from . import cell_pages, drawing_page, exact_text, ooxml, page_pictures, page_store, second_look, sent_name, word_text
+from . import cell_pages, drawing_page, exact_text, ooxml, page_pictures, second_look, sent_name, word_text
 from .assembly import assemble_document, build_table_composite, keeps_all_words, rows_narrower_than_head, words
 from .doc_summary import DOC_SUMMARY_MAX_CHARS, DOC_SUMMARY_MODE, _cut_to_budget, apply_document_summary
 from .models import PipelineResult
@@ -229,22 +229,13 @@ def _model_input_src_dpi(size, config, input_class: str) -> int:
     return max(1, round(config.low_dpi * long_edge / TRAINED_LONG_EDGE))
 
 
-def _kept_or_asked(page_no: int, name: str | None, ask, client, bucket, kept: list | None) -> dict:
-    """The answer for one page: from an earlier try of the same document, or from the
-    model. A transport failure (timeout under queue pressure, connection reset) on
+def _asked(page_no: int, ask, client, bucket) -> dict:
+    """The answer of the model for one page. A transport failure (timeout under queue pressure, connection reset) on
     ONE page must surface as a page-level failure record, never crash the document
-    (§5.2 discipline — same as parse/schema failures).
-    ``kept`` collects the names, so that the pages go away after the delivery. Without
-    it nothing is stored: nobody could delete it."""
-    name = name if kept is not None else None
-    answer = page_store.find(name)
-    if answer is not None:
-        kept.append((name, True))
-        return _page_result(page_no, answer, bucket)
+    (§5.2 discipline — same as parse/schema failures)."""
     start = time.monotonic()
     try:
-        answer = ask()
-        result = _page_result(page_no, answer, bucket)
+        result = _page_result(page_no, ask(), bucket)
         _note_transport(client, ok=True)
     except Exception as e:
         _note_transport(client, ok=False)
@@ -255,16 +246,13 @@ def _kept_or_asked(page_no: int, name: str | None, ask, client, bucket, kept: li
             "error": cause(e), "attempts": 0, "raw_len": 0,
         }, bucket), "unreached": refused or status in (503, 504), "retry_after": second_look.retry_after(e), "lost_at": time.monotonic(),
             "too_slow": status == 504 and time.monotonic() - start >= second_look.WAIT_S}     # see second_look
-    if page_store.keep(name, answer):
-        kept.append((name, False))
     return result
 
 
 def _process_one_page(page_no: int, hires_path, config, output_dir: str, client,
                        input_class: str = "pdf", fallback_client=None, decode=None,
-                       doc_id=None, kept: list | None = None) -> dict:
-    """Prepare the model input image for one page and run extraction on it, or take
-    the answer of an earlier try (page_store; ``kept`` collects the names)."""
+                       doc_id=None) -> dict:
+    """Prepare the model input image for one page and run extraction on it."""
     _t0 = time.time()
     pages_dir = os.path.join(output_dir, "pages")
     os.makedirs(pages_dir, exist_ok=True)
@@ -288,12 +276,10 @@ def _process_one_page(page_no: int, hires_path, config, output_dir: str, client,
     model_png = os.path.join(pages_dir, f"page_{page_no:04d}_model.png")
     enh.save(model_png)
 
-    name = page_store.key(client, decode, page_no, bucket, files=(model_png, hires_path))
-
     def ask():
         return extract_page(model_png, client, page_no=page_no, decode=decode, doc_id=doc_id,
                             bucket=bucket, ink_source=hires_path)
-    result = _kept_or_asked(page_no, name, ask, client, bucket, kept)
+    result = _asked(page_no, ask, client, bucket)
 
     # Optional rescue: a failed page goes to the fallback model with the
     # teacher-lineage prompt, rendered glyph-aware from the NATIVE hires page
@@ -334,22 +320,22 @@ def _process_one_page(page_no: int, hires_path, config, output_dir: str, client,
     return result
 
 
-def _call_text_page(page_no: int, text: str, client, decode=None, doc_id=None, kept: list | None = None) -> dict:
+def _call_text_page(page_no: int, text: str, client, decode=None, doc_id=None) -> dict:
     """Run extraction on one block of extracted text. A failure is a result."""
     _t0 = time.time()
 
     def ask():
         return extract_text_page(text, client, page_no=page_no, decode=decode, doc_id=doc_id)
-    r = _kept_or_asked(page_no, page_store.key(client, decode, page_no, text=text), ask, client, None, kept)
+    r = _asked(page_no, ask, client, None)
     r["seconds"] = round(time.time() - _t0, 2)
     return r
 
 
-def _process_one_text_page(page_no: int, text: str, client, decode=None, doc_id=None, kept: list | None = None) -> dict:
+def _process_one_text_page(page_no: int, text: str, client, decode=None, doc_id=None) -> dict:
     """One block of a text file. When the model fails, the block's own text is
     the page: the server holds that text, so it is never lost. The page is marked
     (``source``, ``model_status``) and counted with the fallback pages."""
-    r = _call_text_page(page_no, text, client, decode, doc_id, kept)
+    r = _call_text_page(page_no, text, client, decode, doc_id)
     if not r["ok"]:
         r.update(ok=True, status="file_text", source="file_text", model_status=r["status"],
                  data=cell_pages.text_page(text))
@@ -1079,7 +1065,7 @@ def _select_text_blocks(blocks, page_range):
 
 
 def _extract_text_pages(file_path, output_dir, config, input_class, client, progress,
-                        decode=None, doc_id=None, pagination: dict | None = None, kept=None,
+                        decode=None, doc_id=None, pagination: dict | None = None,
                         cuts: list | None = None):
     """Text modality: deterministic extractor -> paginate -> per-page model call.
 
@@ -1119,7 +1105,7 @@ def _extract_text_pages(file_path, output_dir, config, input_class, client, prog
     results: dict[int, dict] = {}
     with ThreadPoolExecutor(max_workers=max(1, config.vlm_concurrency)) as pool:
         futures = {
-            pool.submit(_process_one_text_page, i, block, client, decode, doc_id, kept): i
+            pool.submit(_process_one_text_page, i, block, client, decode, doc_id): i
             for i, block in selected
         }
         done = 0
@@ -1267,7 +1253,6 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     hires_images: dict[int, str] | None = None
     text_pagination: dict = {}
     workbook_report = cell_summary = None
-    kept: list[tuple[str, bool]] = []       # pages in page_store: (name, was there already)
     cuts: list[dict] = []
     page_notes: list[dict] = []
     spreadsheet_media: list[dict] = []
@@ -1287,7 +1272,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
         trace.phase("transcribe_start")
         page_results, total_pages, _ = _extract_text_pages(
             file_path, output_dir, config, input_class, client, progress, decode, doc_id,
-            pagination=text_pagination, kept=kept, cuts=cuts,
+            pagination=text_pagination, cuts=cuts,
         )
         trace.mark_pages_done(len(page_results))
         trace.phase("transcribe_done")
@@ -1327,7 +1312,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
             futures = {
                 pool.submit(
                     _process_one_page, pno, page_images[pno][1], config, output_dir,
-                    client, input_class, fallback_client, decode, doc_id, kept,
+                    client, input_class, fallback_client, decode, doc_id,
                 ): pno
                 for pno in page_numbers
             }
@@ -1375,7 +1360,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
 
             def ask_lost(pno):
                 return _process_one_page(pno, page_images[pno][1], config, output_dir,
-                                         client, input_class, fallback_client, decode, doc_id, kept)
+                                         client, input_class, fallback_client, decode, doc_id)
 
             def show(left=len(lost)):
                 if progress is not None:
@@ -1589,12 +1574,7 @@ def run_structured_pipeline(file_path, output_dir, config, *, progress=None,
     if latex_wrap_report is not None:
         processing_log["latex_wrap"] = latex_wrap_report
     processing_log["doc_summary"] = doc_summary_report
-    earlier = sum(was_there for _, was_there in kept)
-    if earlier:
-        logger.info("%d of %d pages came from an earlier try", earlier, len(page_results))
-    # A page without an answer from the model server: the next try needs the others, so they stay (see page_store).
-    lost = any(pr["status"] == "transport_error" for pr in page_results)
-    return PipelineResult(clean_markdown, structured_json, processing_log, kept_pages=[] if lost else [name for name, _ in kept])
+    return PipelineResult(clean_markdown, structured_json, processing_log)
 
 
 _MOST_HIDDEN_SLIDES = 500

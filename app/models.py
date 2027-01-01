@@ -1,6 +1,6 @@
 """Data types for the Shrew pipeline."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 
@@ -30,4 +30,3 @@ class PipelineResult:
     clean_markdown: str
     structured_json: dict
     processing_log: dict
-    kept_pages: list = field(default_factory=list)     # names in page_store, to forget after the delivery

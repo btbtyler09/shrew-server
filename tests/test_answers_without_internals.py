@@ -95,7 +95,7 @@ def test_an_error_that_nobody_expected(api_client, monkeypatch, caplog, way):  #
 def test_a_page_with_an_error(monkeypatch, caplog):
     def ask():
         raise requests.ConnectionError("HTTPConnectionPool(host='secret.example.org', port=8000): /v1/chat")
-    result = sp._kept_or_asked(1, None, ask, FakeVLMClient("http://fake"), None, None)
+    result = sp._asked(1, ask, FakeVLMClient("http://fake"), None)
     assert result["status"] == "transport_error" and result["error"] == "ConnectionError"
     assert "secret.example.org" in caplog.text
 

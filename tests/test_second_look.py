@@ -11,9 +11,10 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError
 from app import second_look, structured_pipeline as sp
 from app.pipeline import CancelledException
 from app.progress import ProgressReporter
-from tests.test_lost_pages import ROUTES, _events, _post, _result, _upload, _use_model
 from tests.test_empty_answers import _pdf, _reply, production_contract  # noqa: F401
-from tests.test_page_store import Model, _wait_until_empty, answer, convert, server, store  # noqa: F401
+from tests.test_lost_pages import (  # noqa: F401
+    ROUTES, Model, _events, _post, _result, _upload, _use_model, answer, convert, server,
+)
 
 
 def refused():
@@ -54,7 +55,7 @@ def quick(monkeypatch):
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("error", [refused, broken])
-def test_the_model_comes_back(tmp_path, store, server, monkeypatch, route, error):
+def test_the_model_comes_back(tmp_path, server, monkeypatch, route, error):
     # The second probe says when the model is back, not the clock.
     monkeypatch.setattr(second_look, "WAIT_S", 60.0)
     monkeypatch.setattr(second_look, "LOOK_S", 0)
@@ -65,7 +66,7 @@ def test_the_model_comes_back(tmp_path, store, server, monkeypatch, route, error
     result = _result(reply, route)
     assert result["processing_log"]["failed_pages"] == 0 and model.calls == 6
     assert "unavailable" not in result["markdown"] and len(result["semantic_chunks"]) == 4
-    assert "unreached" not in json.dumps(result) and _wait_until_empty(store)
+    assert "unreached" not in json.dumps(result)
     if route.endswith("stream"):
         events = [e for e in _events(reply) if "pages_done" in e]
         done, failed = [e["pages_done"] for e in events], [e["pages_failed"] for e in events]
@@ -73,14 +74,14 @@ def test_the_model_comes_back(tmp_path, store, server, monkeypatch, route, error
 
 
 @pytest.mark.parametrize("route", ROUTES)
-def test_the_model_stays_away(tmp_path, store, server, monkeypatch, route):
+def test_the_model_stays_away(tmp_path, server, monkeypatch, route):
     client, _ = server
     model = Away(back=None)
     _use_model(monkeypatch, model)
     start = time.monotonic()
     result = _result(_post(client, route, _upload(tmp_path)), route)
     assert 1 <= time.monotonic() - start < 8 and model.calls == 4        # nobody asks a server that is away
-    assert result["processing_log"]["failed_page_numbers"] == [3, 4] and len(list(store.glob("*.json"))) == 2
+    assert result["processing_log"]["failed_page_numbers"] == [3, 4]
 
 
 @pytest.mark.parametrize("error, again", [
@@ -216,8 +217,8 @@ def test_a_refused_connection_is_known(monkeypatch):
 
         def ask():
             return client.chat_completion([{"role": "user", "content": "x"}], timeout=5)
-        cut = sp._kept_or_asked(1, None, ask, client, None, None)
-    closed = sp._kept_or_asked(1, None, ask, client, None, None)
+        cut = sp._asked(1, ask, client, None)
+    closed = sp._asked(1, ask, client, None)
     assert (cut["status"], cut.get("unreached")) == ("transport_error", False)
     assert (closed["status"], closed.get("unreached")) == ("transport_error", True)
 
@@ -263,7 +264,7 @@ class Gateway(Away):
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("status", [503, 504])
-def test_a_gateway_that_finds_the_model_again(tmp_path, store, server, monkeypatch, route, status):
+def test_a_gateway_that_finds_the_model_again(tmp_path, server, monkeypatch, route, status):
     client, _ = server
     monkeypatch.setattr(second_look, "PAUSE_S", 0.2)
     monkeypatch.setattr(second_look, "WAIT_S", 60.0)            # a busy machine can need more than a second
@@ -272,7 +273,6 @@ def test_a_gateway_that_finds_the_model_again(tmp_path, store, server, monkeypat
     result = _result(_post(client, route, _upload(tmp_path)), route)
     assert result["processing_log"]["failed_pages"] == 0 and len(result["semantic_chunks"]) == 4
     assert "retry_after" not in json.dumps(result) and "lost_at" not in json.dumps(result)
-    assert _wait_until_empty(store)
 
 
 @pytest.mark.parametrize("pages, reason", [(4, None), (2, "model_backend_unavailable")])
@@ -348,7 +348,7 @@ def test_a_504_after_a_long_time_is_a_page_that_took_too_long(status, seconds, a
     def ask():
         time.sleep(seconds)
         raise said(status)
-    assert second_look.is_lost(sp._kept_or_asked(1, None, ask, Model(), None, None)) is again
+    assert second_look.is_lost(sp._asked(1, ask, Model(), None)) is again
 
 
 def test_a_question_without_an_answer_costs_its_own_time(monkeypatch):

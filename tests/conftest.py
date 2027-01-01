@@ -19,12 +19,6 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 
-@pytest.fixture(autouse=True)
-def no_kept_pages(monkeypatch):
-    """Tests give other answers for the same picture: no page of one test for the next (see test_page_store)."""
-    monkeypatch.setenv("SHREW_KEEP_PAGES_HOURS", "0")
-
-
 @pytest.fixture
 def v0315_env(monkeypatch):
     """The v0.3.x greedy decode ladder, restored the way an operator would
