@@ -416,7 +416,6 @@ Configure in `docker/.env` or pass with `-e`:
 | `VLM_API_KEY` | API key for the VLM server (necessary for OpenRouter) | — |
 | `VLM_CONCURRENCY` | Max in-flight VLM calls **across all uvicorn workers combined** (cross-process flock gate) | `4` |
 | `PIPELINE_CONCURRENCY` | Max concurrent document pipelines **per uvicorn worker** (one gate shared by `/v1/convert` and `/v1/convert/stream`). The documents that wait get their turn in the order of arrival | `3` |
-| `SHREW_SMALL_FILE_MB` | One more place **per uvicorn worker**, only for a file up to this size in MB. So a small file does not wait for minutes behind long documents. Its pages are drawn beside those of one long document. The number of model calls at once does not change. `0` = no such place | `1` |
 | `SHREW_PAGE_MAX_MB` | The most memory in MB that the drawing of one PDF page may use. A page that needs more is drawn at 72 dpi, or not at all; the other pages are converted. `processing_log.page_notes` names it. The smaller one of this value and `SHREW_RASTER_MAX_MB` counts. `0` = no limit | `2048` |
 | `SHREW_PAGE_MAX_S` | The same for the processor time of one drawing, in seconds | `30` |
 | `SHREW_RASTER_MAX_MB` | The most memory in MB that the drawing of one document may use, and also its conversion by LibreOffice. A document that needs more ends with an error, and the others go on. `0` = no limit | `4096` |
@@ -687,7 +686,6 @@ Scaling is linear: the 449 MB scan used 5.0× the scratch of the 89 MB one for 5
 ```
 scratch ≈ PIPELINE_CONCURRENCY × SHREW_WORKERS × peak_per_doc
         + waiting_uploads × 2 × MAX_UPLOAD_MB
-        + SHREW_WORKERS × 0.4 GB         the place for small files (a text PDF of 1 MB, about 300 pages)
 peak_per_doc ≈ k × MAX_UPLOAD_MB      k = 9.8 scanned PDF, 9.4 DOCX, 2.0 XLSX
              ≈ 1.3 MB × pages         born-digital PDF (bytes say little about its pages)
 ```
@@ -993,7 +991,7 @@ activity aggregated across all uvicorn workers:
 {
   "concurrency": {
     "workers": 2,
-    "pipeline": {"per_worker_limit": 3, "effective_limit": 6, "small_file_places": 2},
+    "pipeline": {"per_worker_limit": 3, "effective_limit": 6},
     "vlm": {"limit": 4, "cross_process": true, "in_flight": 2},
     "conversions": {"running": 2, "queued": 1}
   }

@@ -223,40 +223,28 @@ def prune_stale() -> None:
     snapshot(prune=True)
 
 
-class Ticket:
-    """One waiting document. ``small``: it may also take the place for small files."""
-
-    def __init__(self, small: bool = False):
-        self.small = small
-
-
 class WaitingLine:
     """The documents of this worker that wait for a place, in the order of arrival.
 
-    Only the first in line may take a place, so nobody is overtaken. The place for small
-    files goes to the first small one: it takes no turn away from a document before it. A place is
+    Only the first in line may take a place, so nobody is overtaken. A place is
     never handed to a waiting document: one that is gone cannot keep it. Who joins
     must leave in a ``finally``, else all documents behind it wait for ever."""
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._line: list[Ticket] = []
+        self._line: list[object] = []
 
-    def join(self, small: bool = False) -> Ticket:
-        ticket = Ticket(small)
+    def join(self) -> object:
+        ticket = object()
         with self._lock:
             self._line.append(ticket)
         return ticket
 
-    def is_first(self, ticket: Ticket) -> bool:
+    def is_first(self, ticket: object) -> bool:
         with self._lock:
             return bool(self._line) and self._line[0] is ticket
 
-    def is_first_small(self, ticket: Ticket) -> bool:
-        with self._lock:
-            return next((t for t in self._line if t.small), None) is ticket
-
-    def leave(self, ticket: Ticket) -> None:
+    def leave(self, ticket: object) -> None:
         with self._lock:
             if ticket in self._line:
                 self._line.remove(ticket)
@@ -364,7 +352,7 @@ def acquire_vlm_slot(limit: int, block: bool = True,
 
     The calls of this process that wait stand in one line, and only the first may
     take a slot. Else the threads of a long document take each slot again at once,
-    and one call of a small file waits for minutes.
+    and one call of a short document waits for minutes.
     """
     if limit <= 0:
         return None
