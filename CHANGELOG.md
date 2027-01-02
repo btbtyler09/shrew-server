@@ -3,6 +3,7 @@
 ## v0.7.1 — 2027-01-02
 
 - **Pillow 13.1.0** in place of 13.0.0. It repairs faults in reading and writing pictures, one critical and six high. It writes the picture of a page with other bytes, so the model gets another seed: the text of a page can differ a little from 0.7.0, as between two tries.
+- **A TIFF without a resolution is read as a normal page.** Before, such a page counted as a large drawing, and the answer got a picture of the whole page that nobody needs.
 
 ## v0.7.0 — 2027-01-01
 
