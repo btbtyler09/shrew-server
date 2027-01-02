@@ -710,7 +710,7 @@ _UPRIGHT = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4
 
 def _on_paper(img) -> Image.Image:
     """The picture in RGB. What is transparent becomes white, and black under a light text."""
-    if not (img.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in img.info):
+    if not img.has_transparency_data:
         return img if img.mode == "RGB" else img.convert("RGB")
     if img.mode not in ("RGBA", "LA"):
         img = img.convert("RGBA")
