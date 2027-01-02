@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.1 — 2027-01-02
+
+- **Pillow 13.1.0** in place of 13.0.0. It repairs faults in reading and writing pictures, one critical and six high. Nothing else is changed.
+
 ## v0.7.0 — 2027-01-01
 
 - **Only what is on the page is in the answer.** Before, the server compared each page with the text that the PDF or Office file holds, and added lines that the model left out. But a file can hold text that nobody sees: the cut-off part of a pasted form, text under a white area, the text layer of a scan. Such lines came into the answer. Now the text of the file is not used for a page that is read as a picture.

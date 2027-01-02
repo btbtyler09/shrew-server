@@ -54,7 +54,7 @@ olefile==0.47
 opencv-python-headless==5.0.0.93
 openpyxl==3.1.5
 packaging==26.3
-pillow==13.0.0
+pillow==13.1.0
 pydantic==2.13.5
 pydantic_core==2.46.5
 Pygments==2.21.0
